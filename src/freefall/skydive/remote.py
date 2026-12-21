@@ -14,6 +14,7 @@ with outcome "screen_locked". Nothing ever tries to unlock.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import re
 import secrets
@@ -46,6 +47,23 @@ AUTOFILL_ROLES = frozenset({"AXMenuItem", "AXButton", "AXRow", "AXCell", "AXStat
 # process (`owner`, read from AX/CGWindow, never from the app's content); without it there is no bypass.
 AUTOFILL_OWNERS = frozenset({"com.apple.AutoFillPanelService", "com.apple.Passwords", "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent"})
 ARMED_TTL_S = 60.0
+# The task a resume runs its one action for, bound to that call's context (never shared state).
+RESUMING: contextvars.ContextVar[int | None] = contextvars.ContextVar("freefall_resuming", default=None)
+
+
+def element_at(elements: dict | None, cmd: Command) -> dict | None:
+    """The element a line lands on in the given (current) table: by id for element commands, else the
+    smallest element under the line's pixel point. None when nothing can be resolved."""
+    from .guard import hit
+
+    if not elements:
+        return None
+    if command_element(cmd) is not None:
+        n = cmd.args.get("el")  # the element id as parsed; tables key elements by it
+        return elements.get(n) if isinstance(n, int) else None
+    if "x" in cmd.args and "y" in cmd.args:
+        return hit(elements, cmd.args["x"], cmd.args["y"])
+    return None
 
 
 def sensitive_text(text: str) -> bool:
@@ -104,7 +122,6 @@ class RemoteApprovals:
         self.pending: dict[str, Pending] = {}
         self.by_task: dict[int, Pending] = {}
         self.armed: dict[str, tuple[Pending, float]] = {}  # digest -> (the one approved action, armed at), once
-        self.resuming: int | None = None  # the task a resume runs its one action for
 
     def autofill_choice(self, cmd: Command, target: dict | None, app: str | None) -> bool:
         """Pressing macOS's own AutoFill suggestion: the element is owned by the system's AutoFill or
@@ -133,7 +150,7 @@ class RemoteApprovals:
         t = target or {}
         if (app or "") in CARLOS_APPS or t.get("role") in SECURE_ROLES or t.get("subrole") in SECURE_ROLES:
             return "needs_carlos"
-        if t.get("dialog") and CARLOS_ONLY.search(str(t["dialog"])):
+        if t.get("dialog") and sensitive_text(str(t["dialog"])):
             return "needs_carlos"
         if cmd.verb in ("type", "el_type"):
             names = " ".join(element_names(t)) if t else ""
@@ -150,7 +167,8 @@ class RemoteApprovals:
             if (
                 armed.kind == "needs_approval"
                 and time.time() - at <= ARMED_TTL_S
-                and armed.task_id == (self.resuming if self.resuming is not None else self.task_id())
+                and armed.task_id == (RESUMING.get() if RESUMING.get() is not None else self.task_id())
+                and armed.target is not None
                 and armed.app == self.app()
                 and target_still_there([armed.target] if armed.target else [], [self.target_of(cmd)] if armed.target else [])
             ):
@@ -189,6 +207,8 @@ class RemoteApprovals:
             raise ValueError("not approved; nothing ran")
         if p.kind != "needs_approval":
             raise ValueError("only Carlos can do this on the Mac itself (password, sign-in or a system dialog)")
+        if p.target is None:
+            raise ValueError("the action's target could not be named, so it cannot be approved remotely; nothing ran")
         self.armed[p.digest] = (p, time.time())
         return p
 

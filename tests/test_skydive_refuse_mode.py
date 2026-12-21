@@ -79,7 +79,8 @@ def _armed(task=1):
     from freefall.skydive.remote import RemoteApprovals
 
     t = {"id": task}
-    ap = RemoteApprovals(app=lambda: "Finder", task_id=lambda: t["id"])
+    target = {"role": "AXButton", "title": "Go", "x": 0, "y": 0, "w": 40, "h": 40}
+    ap = RemoteApprovals(app=lambda: "Finder", task_id=lambda: t["id"], target_of=lambda cmd: target)
     asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9")))
     (p,) = ap.pending.values()
     ap.resume(p.id, True)
@@ -116,5 +117,74 @@ def test_an_armed_approval_runs_once_in_its_task():
 def test_a_resume_runs_its_action_for_its_own_task_after_the_task_ended():
     ap, t = _armed()
     t["id"] = None  # the task is no longer active
-    ap.resuming = 1
-    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is True
+    from freefall.skydive.remote import RESUMING
+
+    async def go():
+        RESUMING.set(1)  # bound to this call's context only
+        return await ap(SEND, Verdict("confirm", "risk 0.9"))
+
+    assert asyncio.run(go()) is True
+
+
+# -------------------------------------------------- through the real WireGate wiring (re-review 2)
+from freefall.elements import ElementStore, ElementTable  # noqa: E402
+
+
+def _wired(table_elements):
+    g, s, asked = gate("hermes", False)
+    s.state["frontmost_app"] = "Finder"
+    s.elements = ElementStore()
+    s.elements.put(ElementTable("t", 1, 100, 100, dict(table_elements)))
+    return g, s
+
+
+BUTTON = {1: {"role": "AXButton", "title": "Move to Trash", "x": 0, "y": 0, "w": 40, "h": 40}}
+
+
+def test_a_pixel_click_is_approved_then_refused_when_the_content_under_it_changed():
+    g, s = _wired(BUTTON)
+    asyncio.run(g.finalize(SEND, Verdict("confirm", "target is button \"Move to Trash\"")))
+    (p,) = s.remote.pending.values()
+    assert p.target and p.target["title"] == "Move to Trash"
+    s.remote.resume(p.id, True)
+    s.elements.put(ElementTable("t2", 2, 100, 100, {1: dict(BUTTON[1], title="Empty Trash")}))
+    from freefall.skydive.remote import RESUMING
+
+    tok = RESUMING.set(p.task_id)
+    try:
+        v = asyncio.run(g.finalize(SEND, Verdict("confirm", "target is button \"Empty Trash\"")))
+    finally:
+        RESUMING.reset(tok)
+    assert v.action == "deny"
+
+
+def test_a_pixel_click_with_nothing_resolvable_under_it_cannot_be_resumed():
+    g, s = _wired({})
+    asyncio.run(g.finalize(SEND, Verdict("confirm", "risk 0.9")))
+    (p,) = s.remote.pending.values()
+    with pytest.raises(ValueError, match="target"):
+        s.remote.resume(p.id, True)
+
+
+def test_a_permission_dialog_in_another_language_needs_carlos():
+    from freefall.skydive.remote import RemoteApprovals
+
+    ap = RemoteApprovals(app=lambda: "Finder", task_id=lambda: 1)
+    t = {"role": "AXButton", "title": "OK", "x": 0, "y": 0, "w": 40, "h": 40, "dialog": "Introduzca su contraseña para continuar"}
+    ap.target_of = lambda cmd: t
+    asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9")))
+    assert next(iter(ap.pending.values())).kind == "needs_carlos"
+
+
+def test_element_commands_resolve_against_the_current_real_table():
+    from freefall.commands import parse_line
+    from freefall.elements import parse_table
+    from freefall.skydive.remote import element_at
+
+    data = {"table": "t", "frame_seq": 1, "frame": [100, 100],
+            "elements": [{"n": 5, "role": "AXButton", "title": "Go", "x": 0, "y": 0, "w": 40, "h": 40}]}
+    t = parse_table(data)
+    cmd = parse_line("press #5", width=100, height=100, elements=t)
+    assert element_at(t.elements, cmd)["title"] == "Go"
+    data["elements"][0]["title"] = "Delete"
+    assert element_at(parse_table(data).elements, cmd)["title"] == "Delete"

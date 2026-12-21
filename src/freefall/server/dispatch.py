@@ -174,8 +174,22 @@ class WireGate(SafetyGate):
             from ..skydive.remote import RemoteApprovals
 
             if s.remote is None:
-                active = lambda: (s.tasks.active().id if s.tasks.active() is not None else None)  # noqa: E731
-                s.remote = RemoteApprovals(app=lambda: s.state.get("frontmost_app"), task_id=active)
+                from ..skydive.remote import element_at
+
+                def active():
+                    t = s.tasks.active()
+                    return t.id if t is not None else None
+
+                def table():
+                    t = getattr(getattr(s, "elements", None), "latest", None)
+                    return t.elements if t is not None else None
+
+                s.remote = RemoteApprovals(
+                    app=lambda: s.state.get("frontmost_app"),
+                    task_id=active,
+                    target_of=lambda cmd: element_at(table(), cmd),
+                    table=table,
+                )
             return await s.remote(cmd, verdict)
         if getattr(s.cfg, "approval", "app") == "refuse":
             # Fork: nothing ever asks. What the gate would confirm (send, delete, pay, credentials,

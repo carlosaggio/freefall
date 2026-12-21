@@ -1801,11 +1801,13 @@ class Session:
                 self.idle()
                 self.validate_mode(self.mode)
                 await self.fresh()
-                self.remote.resuming = p.task_id
+                from ..skydive.remote import RESUMING
+
+                token = RESUMING.set(p.task_id)  # this call only
                 try:
                     confirmed = await self.brain().raw([p.line])
                 finally:
-                    self.remote.resuming = None
+                    RESUMING.reset(token)
                 last = confirmed[-1] if confirmed else ""
                 return dict(ran="(ok" in last, lines=[last] if last else [])
             case "run_task":
