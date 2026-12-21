@@ -37,6 +37,12 @@ from typing import Sequence
 from .base import Answer, Decider, Frame, MalformedDecision, Question
 
 
+# The recommended safety decider on the Claude subscription: Haiku at low effort, cached; when it is slow
+# or unreachable, Sonnet at medium effort. Set it as `decider` in the user's config (with risk_timeout_s
+# long enough for the fallback). The gate's threshold stays at its conservative default.
+RECOMMENDED = "fast:claude-cli:haiku@low||structured:claude-cli:sonnet@medium"
+
+
 def _key(questions: Sequence[Question], text: str, images: Sequence[Frame], state: dict | None) -> str:
     h = hashlib.sha256()
     spec = [(q.name, q.kind, q.instructions, q.options, q.levels) for q in questions]

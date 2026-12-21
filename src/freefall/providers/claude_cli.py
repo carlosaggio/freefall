@@ -25,8 +25,8 @@ and waits, with nothing sent, until it is needed. `warm()` starts the first
 spare when a session opens. One spare at most; it is closed with the provider.
 
 Specs: `claude-cli:<model>` (also `claude-code:<model>`), e.g.
-`claude-cli:sonnet`, `claude-cli:haiku`. The effort level comes from
-FREEFALL_CLAUDE_EFFORT or the `effort` argument (default low).
+`claude-cli:sonnet`, `claude-cli:haiku@low`, `claude-cli:sonnet@medium`. The effort is the
+@suffix, else FREEFALL_CLAUDE_EFFORT, else low.
 """
 
 from __future__ import annotations
@@ -409,5 +409,7 @@ class ClaudeCliProvider:
 
 
 def create(model: str, config: Any) -> ClaudeCliProvider:
-    effort = (os.environ.get("FREEFALL_CLAUDE_EFFORT") or "low").strip().lower()
+    """`claude-cli:<model>[@<effort>]`; without @effort, FREEFALL_CLAUDE_EFFORT or low."""
+    model, _, effort = model.partition("@")
+    effort = (effort or os.environ.get("FREEFALL_CLAUDE_EFFORT") or "low").strip().lower()
     return ClaudeCliProvider(model, claude_bin=find_claude(config), effort=effort)

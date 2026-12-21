@@ -10,9 +10,9 @@ benchmark in `scripts/bench_tasks.py`.
 |---|---|---|
 | Planner on the Claude subscription | `provider = "claude-cli:sonnet"` | the official `claude` CLI, `-p` stream-json, no tools, no MCP, no settings, no API key in its environment; a spare process is kept warm for the next turn |
 | Planner on the ChatGPT plan | `provider = "chatgpt:"` | upstream, the official Codex CLI |
-| Safety check, fast slot | `decider = "fast:claude-cli:haiku"` (optionally `||<fallback decider>`) | JSON answers from the CLI at low effort, cached per exact line and pixels; timeout or error goes to the fallback, an unusable answer makes the gate ask |
+| Safety check, fast slot | `decider = "fast:claude-cli:haiku@low||structured:claude-cli:sonnet@medium"` (recommended; `decide/fast.py` RECOMMENDED) | JSON answers from the CLI at low effort, cached per exact line and pixels; timeout or error goes to the fallback, an unusable answer makes the gate ask |
 
-`FREEFALL_CLAUDE_EFFORT` sets the effort (default `low`). `claude_bin` (user config only) pins the CLI path.
+A spec may name its effort (`claude-cli:sonnet@medium`); otherwise `FREEFALL_CLAUDE_EFFORT`, else `low`. Keep `risk_threshold` at its default 0.6 and raise `risk_timeout_s` (e.g. 8) so the fallback can answer before the gate's offline check takes over. `claude_bin` (user config only) pins the CLI path.
 Both CLIs are remote for the egress check: an MCP caller can pick them only if the user allows them.
 
 ## Speed switches (config, on by default in the app and server)

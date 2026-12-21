@@ -165,3 +165,20 @@ def test_a_real_child_process_speaks_stream_json(tmp_path):
     stub.chmod(0o755)
     p = ClaudeCliProvider("haiku", claude_bin=str(stub), env={"PATH": "/usr/bin:/bin"}, keep_spare=False)
     assert asyncio.run(collect(p, MSGS)) == "press tab\n"
+
+
+def test_a_spec_can_name_its_effort():
+    p = get_provider("claude-cli:sonnet@medium")
+    assert p.model == "sonnet" and p.effort == "medium" and p.name == "claude-cli:sonnet"
+    assert get_provider("claude-cli:haiku").effort == "low"
+    with pytest.raises(ProviderError):
+        get_provider("claude-cli:haiku@turbo")
+
+
+def test_the_recommended_fast_decider_has_a_stronger_fallback():
+    from freefall.decide import get_decider
+    from freefall.decide.fast import RECOMMENDED
+
+    d = get_decider(RECOMMENDED)
+    assert d.primary.provider.name == "claude-cli:haiku" and d.primary.provider.effort == "low"
+    assert d.fallback.provider.name == "claude-cli:sonnet" and d.fallback.provider.effort == "medium"
