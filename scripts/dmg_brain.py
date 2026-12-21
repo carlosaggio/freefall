@@ -667,7 +667,8 @@ def codesign_args(identity: str | None, entitlements: Path | None = None) -> lis
 def sign(app: Path, identity: str | None, work: Path) -> None:
     brain = app / BRAIN_DIR
     libs, exes = macho_files(brain)
-    ents = brain_entitlements(identity is None, work)
+    # Fork: a local self-signed identity has no team ID either, so it needs the ad-hoc brain entitlements.
+    ents = brain_entitlements(identity is None or os.environ.get("FREEFALL_SIGN_LOCAL") == "1", work)
     for chunk in range(0, len(libs), 64):
         subprocess.run(
             codesign_args(identity) + [str(p) for p in libs[chunk : chunk + 64]],
