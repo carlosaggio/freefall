@@ -218,7 +218,7 @@ class Config:
     batch_predictable: bool = True  # the planner writes every predictable line of a step at once
     learned_routines: bool = True  # replay a request seen before with no model call (in memory, per session)
     claude_bin: str = ""  # absolute path to a trusted `claude` CLI; "" = the usual install folders
-    approval: str = "app"  # app: confirm in the app; remote: one-time codes through the approval channel
+    approval: str = "app"  # app: confirm in the app; remote: one-time codes; refuse: never ask, refuse what would ask
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

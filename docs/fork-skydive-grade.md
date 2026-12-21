@@ -47,3 +47,9 @@ the same line may run once more and is then refused, and the run hands back to t
 ```json
 {"command": "<path to the app's brain python>", "args": ["-I", "-m", "freefall", "mcp"], "trust": "untrusted"}
 ```
+
+## No prompts (`approval = "refuse"`, Carlos 21 Dec 2026)
+
+Nothing asks. Ordinary actions run; whatever the gate would have confirmed (sending, deleting, paying, entering credentials,
+quitting or closing) is refused quietly, with the reason in the task result, even if the app's confirmations switch is off.
+The user interrupts by touching the mouse (takeover stop) or saying stop.

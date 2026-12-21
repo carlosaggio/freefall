@@ -134,7 +134,9 @@ class WireGate(SafetyGate):
             # are always risk-checked, whatever the config file says; they ask
             # first unless the user turned confirmations off in the app.
             mode=cfg.risk_check if not live else "mutating",
-            confirmations=getattr(session, "confirmations", True),
+            # Fork: approval = "refuse" keeps every confirmation in force so it can be refused (never
+            # turned into an allow by the app's confirmations switch).
+            confirmations=getattr(session, "confirmations", True) or getattr(cfg, "approval", "app") == "refuse",
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
         )
@@ -167,6 +169,11 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if getattr(s.cfg, "approval", "app") == "refuse":
+            # Fork: nothing ever asks. What the gate would confirm (send, delete, pay, credentials,
+            # quit) is refused quietly; the reason goes into the task result.
+            verdict.reason += " (refused without asking: approval is off)"
+            return False
         if getattr(s.cfg, "approval", "app") == "remote":
             # Fork: one-time code through the approval channel (skydive/approver.py).
             from ..skydive.approver import approver_for
