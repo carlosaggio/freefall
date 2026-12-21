@@ -73,7 +73,9 @@ def test_the_code_never_reaches_the_gate_verdict_or_the_model():
     assert ch.outbox[0].code not in v.reason
 
 
-def test_default_channel_delivers_nowhere_so_confirmations_are_denied():
+def test_default_channel_delivers_nowhere_so_confirmations_are_denied(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_APPROVAL_SOCKET", str(tmp_path / "no-door.sock"))
+
     class S:
         pass
 

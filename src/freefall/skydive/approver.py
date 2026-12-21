@@ -109,6 +109,11 @@ class RemoteApprover:
                 except TimeoutError:
                     self.log.append((request_id, "expired"))
                     return False
+                from .door_channel import DENY
+
+                if answer == DENY:  # the channel said no (or could not ask): no at once
+                    self.log.append((request_id, "denied"))
+                    return False
                 attempts += 1
                 # Still the same action (nothing swapped the pending line).
                 if self.pending.get(request_id) != digest:
@@ -125,11 +130,17 @@ class RemoteApprover:
 
 def approver_for(session) -> RemoteApprover:
     """The session's remote approver. Its channel is whatever was plugged in
-    (`session.approval_channel`); by default a StubChannel, which delivers
-    nowhere, so every confirmation expires and counts as no."""
+    (`session.approval_channel`), else the Hermes door when its socket is there
+    (door_channel.py), else a StubChannel, which delivers nowhere, so every
+    confirmation expires and counts as no."""
     approver = getattr(session, "remote_approver", None)
     if approver is None:
-        channel = getattr(session, "approval_channel", None) or StubChannel()
+        from .door_channel import DoorChannel, door_socket
+
+        channel = getattr(session, "approval_channel", None)
+        if channel is None:
+            sock = door_socket()
+            channel = DoorChannel(sock) if sock is not None else StubChannel()
         approver = RemoteApprover(channel)
         session.remote_approver = approver
     return approver
