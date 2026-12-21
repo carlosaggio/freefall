@@ -131,6 +131,7 @@ def _key_vendor(spec: str) -> str | None:
         "codex",
         "claude-cli",  # fork: the user's Claude subscription through the official CLI, no key
         "claude-code",
+        "routes",  # fork: each route reads its own key
         "parakeet",
         "canary",
         "whisper",

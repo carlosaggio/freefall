@@ -10,7 +10,9 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 API_VERSION = "2023-06-01"
 
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+def build_payload(
+    model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int, effort: str = ""
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
     for m in messages:
@@ -27,7 +29,12 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        # Fork: the system prompt is the stable prefix of every turn; cache it.
+        payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    # Fork: tag Freefall's requests, so its use can be told apart from other users of the same key.
+    payload["metadata"] = {"user_id": "freefall"}
+    if effort:
+        payload["output_config"] = {"effort": effort}
     return payload
 
 
@@ -35,8 +42,9 @@ class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = ""):
         self.model = model
+        self.effort = effort
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -54,7 +62,7 @@ class AnthropicProvider:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens, self.effort)
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,
@@ -92,4 +100,6 @@ class AnthropicProvider:
 
 
 def create(model: str, config) -> AnthropicProvider:
-    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"))
+    # Fork: `<model>@<effort>` (low, medium, high, xhigh, max); default low for screen-control speed.
+    model, _, effort = model.partition("@")
+    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"), effort or "low")
