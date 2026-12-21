@@ -216,8 +216,11 @@ def run(http):
     if os.environ.get("FREEFALL_MCP_ALLOW_HTTP") != "1":
         raise ValueError("MCP over HTTP is off in this build; use `freefall mcp` over stdio")
     host, port = http.rsplit(":", 1)
-    if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+    # Fork: loopback, or this Mac's own Tailscale address (Hermes on the Mac mini), never anything else.
+    from ..skydive.tailnet import allowed_listen_host
+
+    if not allowed_listen_host(host):
+        raise ValueError("MCP HTTP requires 127.0.0.1 or this Mac's own Tailscale address")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
