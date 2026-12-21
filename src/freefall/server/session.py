@@ -1041,6 +1041,7 @@ class Session:
                 ax_first=getattr(cfg, "ax_first", False),
                 batch_predictable=getattr(cfg, "batch_predictable", False),
                 learned_routines=getattr(cfg, "learned_routines", False),
+                keep_awake=getattr(cfg, "keep_awake", False),
             ),
         )
         from ..skydive.remote import screen_locked

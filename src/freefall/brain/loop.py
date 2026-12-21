@@ -246,6 +246,8 @@ class BrainConfig:
     no_change_hints: bool = True
     # Stop when the pointer moves away from where Freefall left it (guard.py).
     takeover_mode: str | None = "sensitive"
+    # Keep the display awake while a live run acts (skydive/awake.py).
+    keep_awake: bool = False
 
 
 BATCH_NOTE = (
@@ -575,6 +577,7 @@ class Brain:
         self.screen_locked: Callable[[], bool | None] | None = None
         self.progress: list[str] = []
         self.on_progress: Callable[[str], None] | None = None
+        self.keep_awake_spawn = None  # tests replace how caffeinate is started
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2518,7 +2521,14 @@ class Brain:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
-        with self.acting():
+        from ..skydive.awake import KeepAwake
+
+        awake = (
+            KeepAwake(self.cfg.max_seconds, self.keep_awake_spawn)
+            if self.cfg.keep_awake and not self.cfg.dry_run
+            else nullcontext()
+        )
+        with self.acting(), awake:
             try:
                 if self.cfg.learned_routines and self.routines is not None:
                     return await self._run_learned(task)

@@ -223,6 +223,7 @@ class Config:
     mcp_allowed_sources: list[str] = field(default_factory=list)
     route_order: list[str] = field(default_factory=list)  # provider specs for `routes:`, first that is not resting
     claude_bin: str = ""  # absolute path to a trusted `claude` CLI; "" = the usual install folders
+    keep_awake: bool = True  # keep the display awake while a live task acts (caffeinate, fork)
     approval: str = "app"  # app: confirm in the app; remote: one-time codes; refuse: never ask, refuse what would ask;
     # hermes: hand it to the MCP caller (needs_approval / needs_carlos, skydive/remote.py)
 
