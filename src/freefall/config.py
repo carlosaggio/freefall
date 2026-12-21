@@ -220,7 +220,8 @@ class Config:
     learned_routines: bool = True  # replay a request seen before with no model call (in memory, per session)
     route_order: list[str] = field(default_factory=list)  # provider specs for `routes:`, first that is not resting
     claude_bin: str = ""  # absolute path to a trusted `claude` CLI; "" = the usual install folders
-    approval: str = "app"  # app: confirm in the app; remote: one-time codes; refuse: never ask, refuse what would ask
+    approval: str = "app"  # app: confirm in the app; remote: one-time codes; refuse: never ask, refuse what would ask;
+    # hermes: hand it to the MCP caller (needs_approval / needs_carlos, skydive/remote.py)
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

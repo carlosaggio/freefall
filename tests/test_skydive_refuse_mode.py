@@ -3,6 +3,8 @@ credentials, quit) is refused quietly with a one-line note, even if the app turn
 
 import asyncio
 
+import pytest
+
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.safety.gate import Verdict
@@ -52,3 +54,22 @@ def test_app_mode_still_asks_in_the_app():
     g, s, asked = gate("app", True)
     v = asyncio.run(g.finalize(SEND, Verdict("confirm", "risk 0.9")))
     assert v.action == "allow" and len(asked) == 1
+
+
+def test_hermes_mode_hands_the_action_back_and_asks_nothing_on_screen():
+    g, s, asked = gate("hermes", False)
+    s.state["frontmost_app"] = "Finder"
+    v = asyncio.run(g.finalize(SEND, Verdict("confirm", "target is button \"Move to Trash\"")))
+    assert v.action == "deny" and asked == []
+    (p,) = s.remote.pending.values()
+    assert p.kind == "needs_approval" and p.app == "Finder" and p.line == "click 10 10"
+
+
+def test_hermes_mode_never_approves_a_password_field():
+    g, s, asked = gate("hermes", True)
+    s.state["frontmost_app"] = "SecurityAgent"
+    asyncio.run(g.finalize(SEND, Verdict("confirm", "risk 0.9")))
+    (p,) = s.remote.pending.values()
+    assert p.kind == "needs_carlos"
+    with pytest.raises(ValueError, match="only Carlos"):
+        s.remote.resume(p.id, True)

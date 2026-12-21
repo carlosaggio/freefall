@@ -196,6 +196,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("decide", questions=[q.model_dump() for q in questions])
 
     @m.tool()
+    async def freefall_resume(approval_id: str, approve: bool) -> dict:
+        """Fork (approval = "hermes"): answer a task that ended with outcome "needs_approval". With
+        approve true, exactly that one action runs, once, only if its app and target are unchanged.
+        Anything else refuses. A "needs_carlos" outcome (password, sign-in, a system dialog) cannot be
+        approved here: Carlos does it on the Mac."""
+        return await bridge.call("resume", approval_id=approval_id, approve=approve)
+
+    @m.tool()
     async def freefall_stop() -> dict:
         """Cancel the current task and pending commands. A fresh frame is required to resume."""
         return await bridge.call("stop")

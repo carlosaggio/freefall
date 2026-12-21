@@ -571,6 +571,10 @@ class Brain:
         self._front_at_plan: str | None = None  # the frontmost app when this turn's planning began
         self._front_checked = True  # the first action of the turn compared it already
         self._ran: list[Command] = []  # lines sent this run, in order (fork: Go to Folder rule)
+        # Fork (skydive/remote.py): a locked or asleep screen ends the run; progress lines for a remote caller.
+        self.screen_locked: Callable[[], bool | None] | None = None
+        self.progress: list[str] = []
+        self.on_progress: Callable[[str], None] | None = None
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1591,6 +1595,14 @@ class Brain:
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
+    def _progress(self, line: str) -> None:
+        self.progress.append(line)
+        if self.on_progress is not None:
+            try:
+                self.on_progress(line)
+            except Exception:
+                pass
+
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
         """Fork: a Return or Space the gate asked about only because the focused field was unknown
         (assessed while the lines before it had not run) is judged again on what is focused now:
@@ -2578,6 +2590,10 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
+            if not self.cfg.dry_run and self.screen_locked is not None and self.screen_locked() is True:
+                result.status = "screen_locked"
+                result.summary = "the screen is locked or asleep; nothing more was done"
+                break
             if self.clock.now() - start > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
@@ -2621,7 +2637,9 @@ class Brain:
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            ran_before = len(self.confirmed)
             turn_task = asyncio.create_task(self._turn(turn))
+            turn_task.add_done_callback(lambda _t, n=turn, k=ran_before: self._progress(f"step {n}: " + "; ".join(self.confirmed[k:])[:400]))
             if early is not None:
                 try:
                     p = await early
@@ -2794,6 +2812,7 @@ class Brain:
         if released:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
         result.timings = self.timings
+        self._progress(f"result: {result.status}" + (f": {result.summary}" if result.summary else ""))
         for t in self.timings:
             self._log("timing", **t.to_dict())
         self._log(

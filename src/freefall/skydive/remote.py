@@ -1,0 +1,144 @@
+"""Remote jobs for Hermes: approvals handed back to the caller, Carlos-only moments, a locked
+screen, and progress. Fork addition (carlos/skydive-grade).
+
+`approval = "hermes"` (not the default; "refuse" stays the default until Carlos approves the chain):
+- a line the safety gate would confirm does not run and is not asked on screen. The task ends with
+  outcome "needs_approval" and the caller gets the action, the app and the target;
+- `resume(id, approve=True)` arms exactly that one action, once. It runs only if its target is
+  unchanged (same app in front, same element under it); anything else refuses;
+- passwords, credentials, sign-in, and macOS permission or authentication dialogs are never typed into
+  or clicked: the task ends with outcome "needs_carlos", and resume cannot approve it.
+`screen_locked()` reads whether the screen is locked or the display asleep (macOS); a task then ends
+with outcome "screen_locked". Nothing ever tries to unlock.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from ..commands import Command, command_element, describe_command, element_describe
+from .guard import target_still_there
+
+# What only Carlos does: secrets, signing in, and the system's own permission and authentication dialogs.
+CARLOS_ONLY = re.compile(
+    r"pass(?:word|code|phrase)|credential|secret|api[\s_-]?key|\btoken\b|one[\s-]?time code|\botp\b|2fa|"
+    r"sign(?:ing)?[\s-]?in|log(?:ging)?[\s-]?in|touch id|keychain|authenticat|administrator|"
+    r"privacy (?:&|and) security|screen (?:& system audio )?recording|accessibility|full disk access|"
+    r"wants to (?:make changes|control|access)",
+    re.I,
+)
+CARLOS_APPS = frozenset({"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow"})
+SECURE_ROLES = ("AXSecureTextField",)
+
+
+@dataclass
+class Pending:
+    id: str
+    task_id: int | None
+    kind: str  # needs_approval | needs_carlos
+    action: str  # describe_command, untrusted app text quoted
+    line: str  # the exact command line
+    app: str | None
+    target: dict | None
+    reason: str
+    digest: str
+    at: float = field(default_factory=time.time)
+
+    def public(self) -> dict:
+        t = self.target
+        return {
+            "approval_id": self.id,
+            "kind": self.kind,
+            "action": self.action,
+            "app": self.app,
+            "target": element_describe(t) if t else None,
+            "reason": self.reason,
+        }
+
+
+def _digest(line: str) -> str:
+    return hashlib.sha256(line.encode()).hexdigest()
+
+
+class RemoteApprovals:
+    """The gate's `confirm` in "hermes" mode, and the resume side for the MCP caller.
+
+    `app()`: the frontmost app's name; `task_id()`: the task in progress; `target_of(cmd)`: the element
+    the line lands on in the newest table (None when unknown)."""
+
+    def __init__(
+        self,
+        app: Callable[[], str | None] = lambda: None,
+        task_id: Callable[[], int | None] = lambda: None,
+        target_of: Callable[[Command], dict | None] = lambda cmd: command_element(cmd),
+        ttl_s: float = 3600.0,
+    ):
+        self.app, self.task_id, self.target_of, self.ttl_s = app, task_id, target_of, ttl_s
+        self.pending: dict[str, Pending] = {}
+        self.by_task: dict[int, Pending] = {}
+        self.armed: dict[str, Pending] = {}  # digest -> the one approved action, once
+
+    def classify(self, cmd: Command, verdict, target: dict | None, app: str | None) -> str:
+        text = " ".join(
+            filter(None, [cmd.raw, getattr(verdict, "reason", ""), element_describe(target) if target else "", app or ""])
+        )
+        if (app or "") in CARLOS_APPS or (target or {}).get("role") in SECURE_ROLES or CARLOS_ONLY.search(text):
+            return "needs_carlos"
+        return "needs_approval"
+
+    async def __call__(self, cmd: Command, verdict) -> bool:
+        digest = _digest(cmd.raw)
+        armed = self.armed.pop(digest, None)
+        if armed is not None and armed.kind == "needs_approval":
+            if armed.app == self.app() and target_still_there(
+                [armed.target] if armed.target else [], [self.target_of(cmd)] if armed.target else []
+            ):
+                return True
+            return False  # the target changed since the approval: refuse
+        target, app = self.target_of(cmd), self.app()
+        p = Pending(
+            secrets.token_hex(6), self.task_id(), self.classify(cmd, verdict, target, app), describe_command(cmd),
+            cmd.raw, app, target, getattr(verdict, "reason", ""), digest,
+        )
+        self.pending[p.id] = p
+        if p.task_id is not None:
+            self.by_task[p.task_id] = p
+        return False
+
+    def outcome(self, task_id: int | None) -> dict | None:
+        p = self.by_task.get(task_id) if task_id is not None else None
+        return p.public() if p is not None else None
+
+    def resume(self, approval_id: str, approve: bool) -> Pending:
+        """Arms the one action for the next attempt, or drops it. Raises ValueError when it cannot."""
+        p = self.pending.pop(approval_id, None)
+        if p is None or time.time() - p.at > self.ttl_s:
+            raise ValueError("unknown or expired approval")
+        if p.task_id is not None:
+            self.by_task.pop(p.task_id, None)
+        if not approve:
+            raise ValueError("not approved; nothing ran")
+        if p.kind != "needs_approval":
+            raise ValueError("only Carlos can do this on the Mac itself (password, sign-in or a system dialog)")
+        self.armed[p.digest] = p
+        return p
+
+
+def screen_locked() -> bool | None:
+    """True when the screen is locked or the main display is asleep; None when unknown (not macOS)."""
+    try:
+        import Quartz  # type: ignore
+
+        info = Quartz.CGSessionCopyCurrentDictionary() or {}
+        if info.get("CGSSessionScreenIsLocked"):
+            return True
+        if Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID()):
+            return True
+        return False
+    except Exception:
+        return None

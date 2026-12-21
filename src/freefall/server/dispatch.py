@@ -136,7 +136,7 @@ class WireGate(SafetyGate):
             mode=cfg.risk_check if not live else "mutating",
             # Fork: approval = "refuse" keeps every confirmation in force so it can be refused (never
             # turned into an allow by the app's confirmations switch).
-            confirmations=getattr(session, "confirmations", True) or getattr(cfg, "approval", "app") == "refuse",
+            confirmations=getattr(session, "confirmations", True) or getattr(cfg, "approval", "app") in ("refuse", "hermes"),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
         )
@@ -169,6 +169,14 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if getattr(s.cfg, "approval", "app") == "hermes":
+            # Fork (skydive/remote.py): the MCP caller decides; nothing is asked on screen.
+            from ..skydive.remote import RemoteApprovals
+
+            if s.remote is None:
+                active = lambda: (s.tasks.active().id if s.tasks.active() is not None else None)  # noqa: E731
+                s.remote = RemoteApprovals(app=lambda: s.state.get("frontmost_app"), task_id=active)
+            return await s.remote(cmd, verdict)
         if getattr(s.cfg, "approval", "app") == "refuse":
             # Fork: nothing ever asks. What the gate would confirm (send, delete, pay, credentials,
             # quit) is refused quietly; the reason goes into the task result.

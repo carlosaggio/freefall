@@ -38,6 +38,7 @@ class FixtureTask:
     plan: list[list[str]]  # the lines a planner writes, one list per turn
     batched: list[list[str]] = field(default_factory=list)  # the same task when told to batch
     frames_dir: Path | None = None
+    app: str = "Finder"  # the app in front while this fixture runs
 
     @classmethod
     def load(cls, path: str | Path) -> "FixtureTask":
@@ -52,6 +53,7 @@ class FixtureTask:
             d["plan"],
             d.get("batched", []),
             p.parent / "frames",
+            d.get("app", "Finder"),
         )
 
     def jpeg(self, screen: str) -> bytes:

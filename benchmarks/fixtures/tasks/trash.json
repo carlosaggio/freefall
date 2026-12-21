@@ -1,0 +1,141 @@
+{
+ "name": "trash",
+ "request": "move old-draft.txt in the scratch folder to the Trash",
+ "start": "s0",
+ "app": "Finder",
+ "screens": {
+  "s0": [
+   {
+    "n": 60,
+    "role": "AXRow",
+    "title": "notes.txt",
+    "x": 20,
+    "y": 100,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 61,
+    "role": "AXRow",
+    "title": "old-draft.txt",
+    "x": 20,
+    "y": 140,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 62,
+    "role": "AXMenuButton",
+    "title": "File",
+    "x": 10,
+    "y": 0,
+    "w": 60,
+    "h": 22
+   }
+  ],
+  "s1": [
+   {
+    "n": 60,
+    "role": "AXRow",
+    "title": "notes.txt",
+    "x": 20,
+    "y": 100,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 61,
+    "role": "AXRow",
+    "title": "old-draft.txt",
+    "x": 20,
+    "y": 140,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 62,
+    "role": "AXMenuButton",
+    "title": "File",
+    "x": 10,
+    "y": 0,
+    "w": 60,
+    "h": 22
+   },
+   {
+    "n": 63,
+    "role": "AXStaticText",
+    "title": "Move \u201cold-draft.txt\u201d to the Trash?",
+    "x": 300,
+    "y": 300,
+    "w": 400,
+    "h": 32,
+    "dialog": "Move old-draft.txt to the Trash?"
+   },
+   {
+    "n": 64,
+    "role": "AXButton",
+    "title": "Move to Trash",
+    "x": 520,
+    "y": 360,
+    "w": 140,
+    "h": 32,
+    "dialog": "Move old-draft.txt to the Trash?"
+   },
+   {
+    "n": 65,
+    "role": "AXButton",
+    "title": "Cancel",
+    "x": 360,
+    "y": 360,
+    "w": 120,
+    "h": 32,
+    "dialog": "Move old-draft.txt to the Trash?"
+   }
+  ],
+  "s2": [
+   {
+    "n": 60,
+    "role": "AXRow",
+    "title": "notes.txt",
+    "x": 20,
+    "y": 100,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 62,
+    "role": "AXMenuButton",
+    "title": "File",
+    "x": 10,
+    "y": 0,
+    "w": 60,
+    "h": 22
+   }
+  ]
+ },
+ "transitions": [
+  {
+   "from": "s0",
+   "verb": "press",
+   "target": "old-draft.txt",
+   "to": "s1"
+  },
+  {
+   "from": "s1",
+   "verb": "press",
+   "target": "Move to Trash",
+   "to": "s2"
+  }
+ ],
+ "plan": [
+  [
+   "press #61"
+  ],
+  [
+   "press #64"
+  ],
+  [
+   "done \"moved to the Trash\""
+  ]
+ ]
+}

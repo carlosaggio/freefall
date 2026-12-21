@@ -294,6 +294,9 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        # Fork (skydive/remote.py): approvals handed to an MCP caller, and per-task progress lines.
+        self.remote = None
+        self.progress: dict[int, list[str]] = {}
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -935,7 +938,14 @@ class Session:
         not read the task as done. "completed", "stopped", and None while it
         is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
-        if d["state"] == "stopped":
+        ap = self.remote.outcome(t.id) if self.remote is not None else None
+        if self.progress.get(t.id):
+            d["progress"] = list(self.progress[t.id][-50:])
+        if ap is not None:
+            d["outcome"], d["approval"] = ap["kind"], ap
+        elif any(p.startswith("result: screen_locked") for p in self.progress.get(t.id, [])):
+            d["outcome"] = "screen_locked"
+        elif d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
             d["outcome"] = "needs_input" if t.id in self.asked else "completed"
@@ -1033,6 +1043,13 @@ class Session:
                 learned_routines=getattr(cfg, "learned_routines", False),
             ),
         )
+        from ..skydive.remote import screen_locked
+
+        b.screen_locked = screen_locked
+        active = self.tasks.active()
+        if active is not None:
+            lines = self.progress.setdefault(active.id, [])
+            b.on_progress = lambda line, lines=lines: lines.append(line[:400])
         if getattr(cfg, "learned_routines", False):
             from ..skydive.learned import RoutineBook
 
@@ -1775,6 +1792,18 @@ class Session:
             case "stop":
                 await self.stop()
                 return dict(stopped=True)
+            case "resume":
+                # Fork: approval = "hermes". Arms exactly the one action, then runs it like `act`:
+                # through the gate again, which runs it only if its app and target are unchanged.
+                if self.remote is None:
+                    raise ValueError("nothing is waiting for approval")
+                p = self.remote.resume(args["approval_id"], args["approve"] is True)
+                self.idle()
+                self.validate_mode(self.mode)
+                await self.fresh()
+                confirmed = await self.brain().raw([p.line])
+                last = confirmed[-1] if confirmed else ""
+                return dict(ran="(ok" in last, lines=[last] if last else [])
             case "run_task":
                 args.pop("user", None)
                 # Fork: a task an MCP caller starts runs in Dry-run unless it
