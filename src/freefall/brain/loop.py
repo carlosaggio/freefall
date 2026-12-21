@@ -1902,9 +1902,6 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
-        # Fork: nothing of ours runs while the model plans; a different app in front at the first
-        # action means someone else brought it (user takeover), not the plan (skydive/guard.py).
-        self._front_at_plan, self._front_checked = self.frontmost_app(), False
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1945,9 +1942,18 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self._notes_for_turn() if self.app_notes else None,
+            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
+        from ..skydive.skills import skills_for
+
+        # Fork: nothing of ours runs while the model plans; a different app in front at the first
+        # action means someone else brought it (user takeover), not the plan (skydive/guard.py).
+        # Read once, after the turn's own reads, and shared with the desktop skills.
+        front = self.frontmost_app()
+        self._front_at_plan, self._front_checked = front, False
+        if (tips := skills_for(self.task, front)) and not self.cfg.guide:
+            context += "\nDesktop skills (Freefall's own hints): " + " ".join(tips)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
@@ -2444,22 +2450,6 @@ class Brain:
         except Exception:
             return None
         return bundles.pop() if len(bundles) == 1 and None not in bundles else None
-
-    def _notes_for_turn(self):
-        """The frontmost app's notes; else, fork, the notes of an app the task names (so the desktop
-        skills for Finder reach the first turn of "open Finder and ..."), else none."""
-        got = self.app_notes.for_app(self.notes_app())
-        if got:
-            return got
-        try:
-            names = list(self.app_notes.all())
-        except Exception:
-            return None
-        task = f" {(self.task or '').casefold()} "
-        for name in names:
-            if re.search(rf"\b{re.escape(name.casefold())}\b", task):
-                return self.app_notes.for_app(name)
-        return None
 
     def notes_app(self) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""

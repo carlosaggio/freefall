@@ -339,18 +339,24 @@ def test_return_on_a_fresh_send_button_focus_is_refused():
 
 
 def test_desktop_skills_reach_turn_one_by_the_task_app():
-    from freefall.app_notes import AppNotes
+    from freefall.skydive.skills import SKILLS
 
+    brain, provider, backend, _ = make(['done "x"\n'], verify_done=False)
+    asyncio.run(brain.run("open Finder and list the files"))
+    told = provider.calls[0]["messages"][1].content
+    assert SKILLS["Finder"][0] in told and SKILLS["Safari"][0] not in told
+
+
+def test_user_notes_still_reach_the_model_only_while_their_app_is_in_front():
     brain, provider, backend, _ = make(['done "x"\n'], verify_done=False)
 
     class Notes:
         def all(self):
-            return {"Finder": ["Go to a folder with open \"<path>\"."]}
+            return {"Finder": ["my private Finder note"]}
 
         def for_app(self, name):
             return (name, self.all()[name]) if name in self.all() else None
 
     brain.app_notes = Notes()
     asyncio.run(brain.run("open Finder and list the files"))
-    assert 'Go to a folder with open' in provider.calls[0]["messages"][1].content
-    _ = AppNotes
+    assert "my private Finder note" not in provider.calls[0]["messages"][1].content
