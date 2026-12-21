@@ -59,9 +59,17 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
     raise ValueError(f"{module.__name__} has no create() or *{suffix} class")
 
 
-def get_provider(spec: str, config: Config | None = None) -> Provider:
+def get_provider(spec: str, config: Config | None = None, *, chain: bool = True) -> Provider:
     config = config or Config()
     vendor, model = split_spec(spec)
+    order = list(getattr(config, "route_order", []) or [])
+    if chain and order and vendor != "routes" and vendor in {split_spec(s)[0] for s in order}:
+        # Fork: a route the user listed in route_order is used as a chain: the route asked for first
+        # (the app's pick), then the rest of the list in order (providers/routes.py).
+        picked = next((s for s in order if s == spec or split_spec(s)[0] == vendor), spec)
+        from .routes import create as chain_of
+
+        return chain_of(">".join([picked] + [s for s in order if s != picked]), config)
     mod_name = VENDORS.get(vendor)
     if mod_name is None:
         raise ConfigError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")

@@ -123,3 +123,11 @@ def test_a_billing_error_event_in_the_stream_reads_as_a_limit(monkeypatch):
 
 async def _collect(p):
     return "".join([d async for d in p.stream(MSGS)])
+
+
+def test_the_apps_pick_leads_the_chain():
+    cfg = Config(route_order=["anthropic:claude-haiku-5-5@low", "chatgpt:"])
+    assert [r.name for r in get_provider("anthropic:claude-haiku-5-5", cfg).routes] == ["anthropic:claude-haiku-5-5", "chatgpt:default"]
+    assert [r.name for r in get_provider("chatgpt:", cfg).routes] == ["chatgpt:default", "anthropic:claude-haiku-5-5"]
+    assert get_provider("openrouter:x/y", cfg).name == "openrouter:x/y"  # not listed: unchanged
+    assert get_provider("anthropic:claude-haiku-5-5", Config()).name == "anthropic:claude-haiku-5-5"

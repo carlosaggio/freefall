@@ -144,4 +144,4 @@ def create(rest: str, config) -> RouteChain:
     if any(s.split(":", 1)[0] == "routes" for s in order):
         raise ProviderError("routes: a route cannot be another route chain")
     book = RestBook(Path.home() / ".freefall" / "route-rest.json")
-    return RouteChain([get_provider(s, config) for s in order], book)
+    return RouteChain([get_provider(s, config, chain=False) for s in order], book)
