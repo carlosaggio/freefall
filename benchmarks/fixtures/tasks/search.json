@@ -1,0 +1,251 @@
+{
+ "name": "search",
+ "request": "search the web for cats and open the Wikipedia result",
+ "start": "s0",
+ "screens": {
+  "s0": [
+   {
+    "n": 20,
+    "role": "AXButton",
+    "title": "Back",
+    "x": 10,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 21,
+    "role": "AXButton",
+    "title": "Forward",
+    "x": 80,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 22,
+    "role": "AXButton",
+    "title": "Reload",
+    "x": 150,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 1,
+    "role": "AXSearchField",
+    "title": "Search",
+    "x": 240,
+    "y": 10,
+    "w": 700,
+    "h": 32
+   },
+   {
+    "n": 2,
+    "role": "AXButton",
+    "title": "Search",
+    "x": 950,
+    "y": 10,
+    "w": 100,
+    "h": 32
+   },
+   {
+    "n": 3,
+    "role": "AXLink",
+    "title": "News",
+    "x": 40,
+    "y": 120,
+    "w": 160,
+    "h": 32
+   },
+   {
+    "n": 4,
+    "role": "AXLink",
+    "title": "Images",
+    "x": 40,
+    "y": 170,
+    "w": 160,
+    "h": 32
+   }
+  ],
+  "s1": [
+   {
+    "n": 20,
+    "role": "AXButton",
+    "title": "Back",
+    "x": 10,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 21,
+    "role": "AXButton",
+    "title": "Forward",
+    "x": 80,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 22,
+    "role": "AXButton",
+    "title": "Reload",
+    "x": 150,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 1,
+    "role": "AXSearchField",
+    "title": "Search",
+    "x": 240,
+    "y": 10,
+    "w": 700,
+    "h": 32
+   },
+   {
+    "n": 2,
+    "role": "AXButton",
+    "title": "Search",
+    "x": 950,
+    "y": 10,
+    "w": 100,
+    "h": 32
+   },
+   {
+    "n": 5,
+    "role": "AXLink",
+    "title": "Cats - Wikipedia",
+    "x": 40,
+    "y": 120,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 6,
+    "role": "AXLink",
+    "title": "Cat care guide",
+    "x": 40,
+    "y": 170,
+    "w": 400,
+    "h": 32
+   },
+   {
+    "n": 7,
+    "role": "AXLink",
+    "title": "Next page",
+    "x": 40,
+    "y": 700,
+    "w": 160,
+    "h": 32
+   }
+  ],
+  "s2": [
+   {
+    "n": 20,
+    "role": "AXButton",
+    "title": "Back",
+    "x": 10,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 21,
+    "role": "AXButton",
+    "title": "Forward",
+    "x": 80,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 22,
+    "role": "AXButton",
+    "title": "Reload",
+    "x": 150,
+    "y": 10,
+    "w": 60,
+    "h": 32
+   },
+   {
+    "n": 8,
+    "role": "AXStaticText",
+    "title": "Cats - Wikipedia",
+    "x": 40,
+    "y": 80,
+    "w": 600,
+    "h": 32
+   },
+   {
+    "n": 9,
+    "role": "AXLink",
+    "title": "History",
+    "x": 40,
+    "y": 140,
+    "w": 160,
+    "h": 32
+   },
+   {
+    "n": 10,
+    "role": "AXLink",
+    "title": "Behaviour",
+    "x": 40,
+    "y": 190,
+    "w": 160,
+    "h": 32
+   },
+   {
+    "n": 11,
+    "role": "AXLink",
+    "title": "Edit",
+    "x": 900,
+    "y": 80,
+    "w": 80,
+    "h": 32
+   }
+  ]
+ },
+ "transitions": [
+  {
+   "from": "s0",
+   "verb": "press",
+   "target": "Search",
+   "to": "s1"
+  },
+  {
+   "from": "s1",
+   "verb": "press",
+   "target": "Cats - Wikipedia",
+   "to": "s2"
+  }
+ ],
+ "plan": [
+  [
+   "type #1 \"cats\""
+  ],
+  [
+   "press #2"
+  ],
+  [
+   "press #5"
+  ],
+  [
+   "done \"opened the Cats article\""
+  ]
+ ],
+ "batched": [
+  [
+   "type #1 \"cats\"",
+   "press #2"
+  ],
+  [
+   "press #5"
+  ],
+  [
+   "done \"opened the Cats article\""
+  ]
+ ]
+}

@@ -1,0 +1,211 @@
+"""Fork: reliability guards (skydive/guard.py), AX-first planning
+(skydive/ax_first.py) and their hooks in the brain. No screen, no model."""
+
+import asyncio
+
+from freefall.decide.fake import FakeDecider
+from freefall.elements import ElementStore, ElementTable
+from freefall.skydive import guard
+from freefall.skydive.ax_first import AxFirstPolicy, TEXT_ONLY_NOTE
+from freefall.types import Frame
+from test_brain import DISPLAY, make
+
+EL = {
+    1: {"n": 1, "role": "AXSearchField", "title": "Search", "x": 40, "y": 120, "w": 600, "h": 40},
+    2: {"n": 2, "role": "AXButton", "title": "Search", "x": 660, "y": 120, "w": 120, "h": 40},
+    3: {"n": 3, "role": "AXLink", "title": "Pricing", "x": 40, "y": 300, "w": 100, "h": 20},
+    4: {"n": 4, "role": "AXButton", "title": "Send", "x": 900, "y": 700, "w": 80, "h": 30},
+}
+
+
+def table(els=EL, seq=1):
+    return ElementTable("t%d" % seq, seq, 1280, 831, dict(els))
+
+
+# ---------------------------------------------------------------- takeover
+
+
+def test_takeover_trips_past_five_points_and_stays_tripped():
+    pos = [(100.0, 100.0)]
+    g = guard.TakeoverGuard(lambda: pos[0])
+    g.settle()
+    pos[0] = (103.0, 103.0)  # 4.2 points: drift, not a takeover
+    assert not g.moved()
+    pos[0] = (106.0, 100.0)
+    assert g.moved()
+    pos[0] = (100.0, 100.0)
+    assert g.moved()  # a takeover is not undone by moving back
+
+
+def test_takeover_limits_follow_opensky():
+    assert guard.LIMITS == {"sensitive": 5.0, "standard": 10.0, "controller": 16.0}
+
+
+def test_brain_stops_when_the_user_moves_the_pointer():
+    brain, provider, backend, _ = make(["click 10 10\n", "click 20 20\n", 'done "x"\n'], dry_run=False, early_done_threshold=None)
+    pos = [(5.0, 5.0)]
+    from freefall.skydive.guard import TakeoverGuard
+
+    brain.takeover = TakeoverGuard(lambda: pos[0])
+    stream = provider.stream
+
+    def grab(messages, **kw):
+        if len(provider.calls) == 1:
+            pos[0] = (400.0, 400.0)  # the user grabs the mouse while the model plans turn 2
+        return stream(messages, **kw)
+
+    provider.stream = grab
+    result = asyncio.run(brain.run("two clicks"))
+    downs = sum(e.kind == "mouse_down" for e in backend.posted)
+    assert downs == 1 and result.status == "stopped"
+    assert guard.TAKEOVER in (result.summary or "")
+
+
+# ---------------------------------------------------------- target re-check
+
+
+def test_target_still_there_compares_role_name_and_place():
+    a = EL[4]
+    assert guard.target_still_there([a], [dict(a)])
+    assert not guard.target_still_there([a], [dict(a, title="Delete")])
+    assert not guard.target_still_there([a], [dict(a, x=a["x"] + 40)])
+    assert not guard.target_still_there([a], [None])
+    assert guard.target_still_there([], [])
+
+
+def test_an_approved_click_whose_target_moved_is_refused():
+    approved = []
+
+    async def confirm(cmd, verdict):
+        # While the user reads the prompt, the app swaps Send for Delete.
+        brain.elements.put(table({**EL, 4: dict(EL[4], title="Delete all")}, seq=2))
+        approved.append(cmd.raw)
+        return True
+
+    brain, provider, backend, _ = make(["press #4\n", 'done "x"\n'], dry_run=False, decider=FakeDecider({"risk": 4}))
+    brain.elements = ElementStore()
+    brain.elements.put(table())
+    brain.gate.live, brain.gate.confirm = True, confirm
+    result = asyncio.run(brain.run("send it"))
+    assert approved == ["press #4"]
+    assert not [e for e in backend.posted if e.kind == "mouse_down"]
+    assert result.status == "stopped" and guard.TARGET_CHANGED in result.summary
+
+
+def test_an_approved_click_on_an_unchanged_target_runs():
+    async def confirm(cmd, verdict):
+        brain.elements.put(table(seq=2))  # a fresh table, same contents
+        return True
+
+    brain, provider, backend, _ = make(["press #4\n", 'done "x"\n'], dry_run=False, decider=FakeDecider({"risk": 4}))
+    brain.elements = ElementStore()
+    brain.elements.put(table())
+    brain.gate.live, brain.gate.confirm = True, confirm
+    asyncio.run(brain.run("send it"))
+    # It went on to the executor (this test client has no AX, so the executor names that).
+    assert brain.confirmed == ["press #4 (error: element commands need a client with an element table)"]
+
+
+# ------------------------------------------------ no visible change + retry
+
+
+def test_no_visible_change_tells_the_model_in_opensky_words():
+    brain, provider, backend, _ = make(
+        ["click 10 10\n", 'done "x"\n'],
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    asyncio.run(brain.run("click it"))
+    told = provider.calls[1]["messages"][1].content
+    assert "No visible change near the click (click 10 10)" in told
+    assert "Do not repeat the click or assume it worked." in told
+
+
+def test_one_bounded_retry_then_stop():
+    brain, provider, backend, _ = make(
+        ["click 10 10\n", "click 50 50\n", "click 10 10\n", "click 10 10\n", 'done "x"\n'],
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+        early_done_threshold=None,
+        max_turns=6,
+    )
+    result = asyncio.run(brain.run("click it"))
+    downs = sum(e.kind == "mouse_down" for e in backend.posted)
+    assert downs == 3  # 10,10 once, 50,50, 10,10 retried once; the third copy never ran
+    assert result.status == "stopped" and guard.RETRY_SPENT in result.summary
+
+
+def test_retry_budget():
+    b = guard.RetryBudget()
+    assert b.allows("x")
+    b.record_no_change("x")
+    assert b.allows("x")
+    b.record_no_change("x")
+    assert not b.allows("x")
+    b.record_change("x")
+    assert b.allows("x")
+
+
+# ------------------------------------------------------------------ AX-first
+
+
+def test_policy_needs_an_image_only_when_the_table_is_not_enough():
+    p = AxFirstPolicy(refresh_every=4)
+    t = table()
+    assert p.needs_image(turn=2, task="search cats", table=t) == (False, "the element table names the targets")
+    assert p.needs_image(turn=2, task="search cats", table=None)[0]
+    assert p.needs_image(turn=2, task="click this", table=t)[0]
+    assert p.needs_image(turn=2, task="search cats", table=table({1: EL[1]}))[0]
+    assert p.needs_image(turn=2, task="search cats", table=t, feedback=["click 1 1 failed: x"])[0]
+    assert p.needs_image(turn=5, task="search cats", table=t)[1] == "periodic check"
+    assert p.needs_image(turn=2, task="search cats", table=t, zooms_pending=True)[0]
+    trunc = table()
+    trunc.truncated = True
+    assert p.needs_image(turn=2, task="search cats", table=trunc)[0]
+
+
+def test_brain_plans_on_text_when_ax_first_is_on():
+    brain, provider, _, _ = make(['done "x"\n'], ax_first=True, verify_done=False)
+    brain.elements = ElementStore()
+    brain.elements.put(table(seq=brain.ring.newest().seq))
+    asyncio.run(brain.run("search cats"))
+    assert provider.calls[0]["images"] == 0
+    assert TEXT_ONLY_NOTE in provider.calls[0]["messages"][1].content
+
+
+def test_brain_still_sends_the_frame_with_ax_first_off():
+    brain, provider, _, _ = make(['done "x"\n'], verify_done=False)
+    brain.elements = ElementStore()
+    brain.elements.put(table(seq=brain.ring.newest().seq))
+    asyncio.run(brain.run("search cats"))
+    assert provider.calls[0]["images"] == 1
+
+
+def test_the_gate_still_sees_the_frame_on_a_text_only_turn():
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    brain, provider, _, _ = make(["press #2\n", 'done "x"\n'], decider=decider, ax_first=True, verify_done=False)
+    brain.elements = ElementStore()
+    brain.elements.put(table(seq=brain.ring.newest().seq))
+    brain.gate.fast_path = False
+    asyncio.run(brain.run("search cats"))
+    assert provider.calls[0]["images"] == 0
+    risk_calls = [c for c in decider.calls if "risk" in c["questions"]]
+    assert risk_calls and all(c["images"] == 1 for c in risk_calls)
+
+
+def test_batching_note_reaches_the_planner_only_when_on():
+    from freefall.brain.loop import BATCH_NOTE
+
+    on, p_on, _, _ = make(['done "x"\n'], batch_predictable=True, verify_done=False)
+    off, p_off, _, _ = make(['done "x"\n'], verify_done=False)
+    asyncio.run(on.run("x"))
+    asyncio.run(off.run("x"))
+    assert BATCH_NOTE in p_on.calls[0]["messages"][0].content
+    assert BATCH_NOTE not in p_off.calls[0]["messages"][0].content
+
+
+def _unused():
+    return Frame, DISPLAY

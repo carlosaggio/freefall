@@ -52,7 +52,10 @@ async def open_control(path: Path):
         reader, writer = await asyncio.open_connection("127.0.0.1", info["port"])
         return reader, writer, {"token": info["token"]}
     reader, writer = await asyncio.open_unix_connection(str(path))
-    return reader, writer, {}
+    # Fork: the Unix socket needs the per-session token too (skydive/control_auth.py).
+    from freefall.skydive.control_auth import read_token
+
+    return reader, writer, {"token": read_token(path)}
 
 
 def test_cancelling_the_brain_cancels_a_control_request_in_flight(monkeypatch):

@@ -1,0 +1,503 @@
+{
+ "latency": {
+  "_about": "Stand-in model latencies (ms) for scripts/bench_tasks.py. Assumptions, not measurements of Claude or ChatGPT. chatgpt ttft 1200 follows the audit's measured ~1.2 s planner time to first token; the Codex app-server is warm (no per-turn cold start). claude-cli cold_ms is the cost of starting a `claude -p` process, assumed 1000; image_ms is extra time per screenshot in the prompt, assumed.",
+  "app_react_ms": 150,
+  "claude-cli": {
+   "planner": {
+    "cold_ms": 1000,
+    "ttft_ms": 1500,
+    "image_ms": 300
+   },
+   "fast_decider": {
+    "cold_ms": 1000,
+    "ttft_ms": 500,
+    "image_ms": 150
+   }
+  },
+  "chatgpt": {
+   "planner": {
+    "cold_ms": 0,
+    "ttft_ms": 1200,
+    "image_ms": 250
+   }
+  }
+ },
+ "results": {
+  "claude-cli/before": {
+   "summary": {
+    "tasks_done": 8,
+    "runs": 8,
+    "steps": 24,
+    "wall_s": 143.81,
+    "steps_per_s": 0.167,
+    "round_trips_per_task": 9.25,
+    "planner_calls_per_task": 4,
+    "decider_calls_per_task": 5.25,
+    "planner_images_per_task": 4
+   },
+   "runs": [
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 17.271,
+     "steps": 3,
+     "steps_per_s": 0.174,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 5,
+     "round_trips": 9,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 17.275,
+     "steps": 3,
+     "steps_per_s": 0.174,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 5,
+     "round_trips": 9,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 14.317,
+     "steps": 2,
+     "steps_per_s": 0.14,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 14.32,
+     "steps": 2,
+     "steps_per_s": 0.14,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 14.32,
+     "steps": 2,
+     "steps_per_s": 0.14,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 14.319,
+     "steps": 2,
+     "steps_per_s": 0.14,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 25.994,
+     "steps": 5,
+     "steps_per_s": 0.192,
+     "planner_calls": 6,
+     "planner_images": 6,
+     "decider_calls": 8,
+     "round_trips": 14,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 25.995,
+     "steps": 5,
+     "steps_per_s": 0.192,
+     "planner_calls": 6,
+     "planner_images": 6,
+     "decider_calls": 8,
+     "round_trips": 14,
+     "screen": "s2",
+     "run": 2
+    }
+   ]
+  },
+  "claude-cli/after": {
+   "summary": {
+    "tasks_done": 8,
+    "runs": 8,
+    "steps": 24,
+    "wall_s": 63.35,
+    "steps_per_s": 0.379,
+    "round_trips_per_task": 5.88,
+    "planner_calls_per_task": 2.12,
+    "decider_calls_per_task": 3.75,
+    "planner_images_per_task": 1
+   },
+   "runs": [
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 9.131,
+     "steps": 3,
+     "steps_per_s": 0.329,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 3.612,
+     "steps": 3,
+     "steps_per_s": 0.831,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 9.121,
+     "steps": 2,
+     "steps_per_s": 0.219,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 3.461,
+     "steps": 2,
+     "steps_per_s": 0.578,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 9.122,
+     "steps": 2,
+     "steps_per_s": 0.219,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 3.459,
+     "steps": 2,
+     "steps_per_s": 0.578,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 12.723,
+     "steps": 5,
+     "steps_per_s": 0.393,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 6,
+     "round_trips": 10,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 12.721,
+     "steps": 5,
+     "steps_per_s": 0.393,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 6,
+     "round_trips": 10,
+     "screen": "s2",
+     "run": 2
+    }
+   ]
+  },
+  "chatgpt/before": {
+   "summary": {
+    "tasks_done": 8,
+    "runs": 8,
+    "steps": 24,
+    "wall_s": 76.25,
+    "steps_per_s": 0.315,
+    "round_trips_per_task": 9.25,
+    "planner_calls_per_task": 4,
+    "decider_calls_per_task": 5.25,
+    "planner_images_per_task": 4
+   },
+   "runs": [
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 9.164,
+     "steps": 3,
+     "steps_per_s": 0.327,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 5,
+     "round_trips": 9,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 9.168,
+     "steps": 3,
+     "steps_per_s": 0.327,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 5,
+     "round_trips": 9,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 7.564,
+     "steps": 2,
+     "steps_per_s": 0.264,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 7.563,
+     "steps": 2,
+     "steps_per_s": 0.264,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 7.563,
+     "steps": 2,
+     "steps_per_s": 0.264,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 7.563,
+     "steps": 2,
+     "steps_per_s": 0.264,
+     "planner_calls": 3,
+     "planner_images": 3,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 13.832,
+     "steps": 5,
+     "steps_per_s": 0.361,
+     "planner_calls": 6,
+     "planner_images": 6,
+     "decider_calls": 8,
+     "round_trips": 14,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 13.828,
+     "steps": 5,
+     "steps_per_s": 0.362,
+     "planner_calls": 6,
+     "planner_images": 6,
+     "decider_calls": 8,
+     "round_trips": 14,
+     "screen": "s2",
+     "run": 2
+    }
+   ]
+  },
+  "chatgpt/after": {
+   "summary": {
+    "tasks_done": 8,
+    "runs": 8,
+    "steps": 24,
+    "wall_s": 51.45,
+    "steps_per_s": 0.467,
+    "round_trips_per_task": 5.88,
+    "planner_calls_per_task": 2.12,
+    "decider_calls_per_task": 3.75,
+    "planner_images_per_task": 1
+   },
+   "runs": [
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 6.666,
+     "steps": 3,
+     "steps_per_s": 0.45,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "search",
+     "status": "done",
+     "wall_s": 3.608,
+     "steps": 3,
+     "steps_per_s": 0.832,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 6.662,
+     "steps": 2,
+     "steps_per_s": 0.3,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "settings",
+     "status": "done",
+     "wall_s": 3.456,
+     "steps": 2,
+     "steps_per_s": 0.579,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 6.665,
+     "steps": 2,
+     "steps_per_s": 0.3,
+     "planner_calls": 3,
+     "planner_images": 0,
+     "decider_calls": 4,
+     "round_trips": 7,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "menu",
+     "status": "done",
+     "wall_s": 3.456,
+     "steps": 2,
+     "steps_per_s": 0.579,
+     "planner_calls": 0,
+     "planner_images": 0,
+     "decider_calls": 2,
+     "round_trips": 2,
+     "screen": "s2",
+     "run": 2
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 10.466,
+     "steps": 5,
+     "steps_per_s": 0.478,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 6,
+     "round_trips": 10,
+     "screen": "s2",
+     "run": 1
+    },
+    {
+     "task": "compose",
+     "status": "done",
+     "wall_s": 10.467,
+     "steps": 5,
+     "steps_per_s": 0.478,
+     "planner_calls": 4,
+     "planner_images": 4,
+     "decider_calls": 6,
+     "round_trips": 10,
+     "screen": "s2",
+     "run": 2
+    }
+   ]
+  }
+ }
+}

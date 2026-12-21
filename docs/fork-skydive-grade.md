@@ -1,0 +1,49 @@
+# Fork: carlos/skydive-grade
+
+Additions on top of upstream `67d3757` (audited 21 Dec 2026). Code in `src/freefall/skydive/`,
+`src/freefall/providers/claude_cli.py`, `src/freefall/decide/fast.py`; tests in `tests/test_skydive_*.py`;
+benchmark in `scripts/bench_tasks.py`.
+
+## Models (no API key, no local model)
+
+| Slot | Spec | What runs |
+|---|---|---|
+| Planner on the Claude subscription | `provider = "claude-cli:sonnet"` | the official `claude` CLI, `-p` stream-json, no tools, no MCP, no settings, no API key in its environment; a spare process is kept warm for the next turn |
+| Planner on the ChatGPT plan | `provider = "chatgpt:"` | upstream, the official Codex CLI |
+| Safety check, fast slot | `decider = "fast:claude-cli:haiku"` (optionally `||<fallback decider>`) | JSON answers from the CLI at low effort, cached per exact line and pixels; timeout or error goes to the fallback, an unusable answer makes the gate ask |
+
+`FREEFALL_CLAUDE_EFFORT` sets the effort (default `low`). `claude_bin` (user config only) pins the CLI path.
+Both CLIs are remote for the egress check: an MCP caller can pick them only if the user allows them.
+
+## Speed switches (config, on by default in the app and server)
+
+- `ax_first`: plan on the element table alone when it names the targets; a screenshot only when the table is
+  missing, thin or truncated, the request is visual or deictic, the last turn had a problem, or every 4th turn.
+  The safety decider still gets the frame for every risk question.
+- `batch_predictable`: the planner is told to write every predictable line of a step in one reply.
+- `learned_routines`: a finished request whose steps are all element actions is replayed next time with no
+  model call. Every step goes through the gate, and the screen must change after each step, else the planner takes
+  over. In memory per session; nothing is written to disk by the server.
+
+## Reliability (from Opensky, MIT)
+
+Pointer takeover stops the run (5 point threshold, measured from where Freefall left the pointer); the target of an
+approved line is re-checked before it is sent; a line that changed nothing gets Opensky's "No visible change" hint;
+the same line may run once more and is then refused, and the run hands back to the user.
+
+## Running under the user's own account
+
+- The Unix control socket accepts only the same uid (kernel peer credentials) and a per-session token
+  (`~/.freefall/control-<port>.token`, 0600, new on each brain start). `freefall mcp` reads it.
+- `freefall mcp` is stdio only (HTTP refused unless `FREEFALL_MCP_ALLOW_HTTP=1`).
+- A task an MCP caller starts runs in Dry-run unless it names a mode; Drive needs the explicit mode and the app's
+  consent, as upstream.
+- `approval = "remote"`: every confirmation produces a one-time code delivered through the approval channel; only
+  that code, returned through the same channel, approves. The built-in channel is a stub that delivers nowhere, so
+  every confirmation is denied until the Hermes door plugs in a real channel (`session.approval_channel`).
+
+## Hermes
+
+```json
+{"command": "<path to the app's brain python>", "args": ["-I", "-m", "freefall", "mcp"], "trust": "untrusted"}
+```

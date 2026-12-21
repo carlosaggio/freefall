@@ -84,8 +84,10 @@ class Bridge:
             conn = await self._open_windows(path)
         else:
             try:
+                from ..skydive.control_auth import read_token
+
                 reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-                conn = reader, writer, None
+                conn = reader, writer, read_token(path)
             except (FileNotFoundError, ConnectionRefusedError):
                 pass
         if conn is not None:
@@ -209,6 +211,10 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def run(http):
     if not http:
         return build().run()
+    # Fork (carlos/skydive-grade): MCP over stdio only. The brain runs under the
+    # user's own account, so no listening port is opened for MCP.
+    if os.environ.get("FREEFALL_MCP_ALLOW_HTTP") != "1":
+        raise ValueError("MCP over HTTP is off in this build; use `freefall mcp` over stdio")
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")

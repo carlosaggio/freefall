@@ -100,6 +100,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        # Fork: the claude CLI path, and how confirmations are answered.
+        "claude_bin",
+        "approval",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -209,6 +212,13 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+
+    # fork (carlos/skydive-grade): skydive/*
+    ax_first: bool = True  # plan on the element table alone when it names the targets
+    batch_predictable: bool = True  # the planner writes every predictable line of a step at once
+    learned_routines: bool = True  # replay a request seen before with no model call (in memory, per session)
+    claude_bin: str = ""  # absolute path to a trusted `claude` CLI; "" = the usual install folders
+    approval: str = "app"  # app: confirm in the app; remote: one-time codes through the approval channel
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

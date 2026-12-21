@@ -167,6 +167,15 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if getattr(s.cfg, "approval", "app") == "remote":
+            # Fork: one-time code through the approval channel (skydive/approver.py).
+            from ..skydive.approver import approver_for
+
+            await s.label("Waiting for approval")
+            try:
+                return await approver_for(s)(cmd, verdict)
+            finally:
+                await s.label("Working")
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space

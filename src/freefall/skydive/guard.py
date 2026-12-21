@@ -1,0 +1,129 @@
+"""Reliability guards, adapted from Opensky (MIT, Copyright (c) 2026 Saad Kamal
+and Opensky contributors: app/input-guard.js and app/controls/guard.js at
+910c29d). Fork addition (carlos/skydive-grade).
+
+- TakeoverGuard: stop when the user moves the pointer. Distances are in
+  logical screen points; thresholds are Opensky's (sensitive 5, standard 10,
+  controller 16). Always measured from where Freefall left the pointer, so an
+  accepted offset never lets the next step drift farther.
+- target_still_there: after a slow approval, the element the user approved
+  must still be the one the action lands on; otherwise the action is refused
+  ("the target changed, ask again").
+- NO_CHANGE / NO_CHANGE_CLICK: the hints Opensky gives the model when an
+  input changed nothing, so it does not repeat the input blindly.
+- RetryBudget: one bounded retry of a line that changed nothing, then stop
+  and hand back to the user.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable
+
+from ..commands import element_name
+
+LIMITS = {"sensitive": 5.0, "standard": 10.0, "controller": 16.0}
+
+# Opensky app/controls/guard.js, verbatim apart from the product name.
+NO_CHANGE = "No visible change after {line}. Inspect the next image. Do not repeat this input or assume it worked."
+NO_CHANGE_CLICK = (
+    "No visible change near the click ({line}). Inspect the new image for effects elsewhere. "
+    "Do not repeat the click or assume it worked."
+)
+TARGET_CHANGED = "the target changed after approval; ask again"
+TAKEOVER = "you took control of the pointer"
+RETRY_SPENT = "no visible change after one retry"
+
+
+def no_change_hint(line: str, click: bool) -> str:
+    return (NO_CHANGE_CLICK if click else NO_CHANGE).format(line=line)
+
+
+def _distance(a: tuple[float, float], b: tuple[float, float]) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+@dataclass
+class TakeoverGuard:
+    """`cursor()` returns the pointer in logical screen points. `settle()`
+    after each of Freefall's own actions records where it left the pointer;
+    `moved()` before the next one says whether someone else moved it."""
+
+    cursor: Callable[[], tuple[float, float]]
+    mode: str = "sensitive"
+    expected: tuple[float, float] | None = None
+    tripped: bool = False
+
+    @property
+    def limit(self) -> float:
+        return LIMITS.get(self.mode, LIMITS["sensitive"])
+
+    def _read(self) -> tuple[float, float] | None:
+        try:
+            x, y = self.cursor()
+            return float(x), float(y)
+        except Exception:
+            return None
+
+    def settle(self) -> None:
+        self.expected = self._read()
+
+    def moved(self) -> bool:
+        if self.tripped:
+            return True
+        if self.expected is None:
+            self.settle()
+            return False
+        now = self._read()
+        if now is None:
+            return False
+        if _distance(self.expected, now) > self.limit:
+            self.tripped = True
+        return self.tripped
+
+
+def _same(a: dict, b: dict, tolerance: float = 5.0) -> bool:
+    if a.get("role") != b.get("role") or element_name(a) != element_name(b):
+        return False
+    ca = (a["x"] + a["w"] / 2, a["y"] + a["h"] / 2)
+    cb = (b["x"] + b["w"] / 2, b["y"] + b["h"] / 2)
+    return _distance(ca, cb) <= tolerance and abs(a["w"] - b["w"]) <= tolerance and abs(a["h"] - b["h"]) <= tolerance
+
+
+def target_still_there(before: list[dict], now_hits: list[dict | None]) -> bool:
+    """Each approved target (role, name, place) is still what the action
+    lands on in the newest table. `now_hits` is, per target, the element the
+    newest table has there (None when nothing). No targets known: True (the
+    caller has nothing to compare; the gate already asked)."""
+    if not before:
+        return True
+    if len(now_hits) != len(before):
+        return False
+    return all(h is not None and _same(b, h) for b, h in zip(before, now_hits))
+
+
+def hit(elements: dict[int, dict], x: float, y: float) -> dict | None:
+    hits = [
+        (el["w"] * el["h"], n, el)
+        for n, el in elements.items()
+        if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+    ]
+    return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
+
+
+@dataclass
+class RetryBudget:
+    """Lines (as written) that ran and changed nothing. The same line may run
+    once more (one bounded retry); a third time it is refused."""
+
+    no_change: dict[str, int] = field(default_factory=dict)
+
+    def record_no_change(self, line: str) -> None:
+        self.no_change[line] = self.no_change.get(line, 0) + 1
+
+    def record_change(self, line: str) -> None:
+        self.no_change.pop(line, None)
+
+    def allows(self, line: str) -> bool:
+        return self.no_change.get(line, 0) < 2

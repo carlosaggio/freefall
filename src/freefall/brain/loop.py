@@ -34,6 +34,7 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    command_element,
     coordinate_space,
     element_name,
     element_describe,
@@ -224,6 +225,28 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # --- Fork (carlos/skydive-grade), skydive/*. Speed switches are off by
+    # default here so upstream behaviour is unchanged; the CLI and server turn
+    # them on from the config file. The reliability guards are on.
+    # Plan on the element table alone when it names the targets (ax_first.py).
+    ax_first: bool = False
+    # Tell the planner to write every predictable line of a step in one reply.
+    batch_predictable: bool = False
+    # Replay a learned routine for a request seen before (learned.py).
+    learned_routines: bool = False
+    # After the user approves a line, its target must still be there (guard.py).
+    recheck_after_approval: bool = True
+    # Tell the model when an action changed nothing, and allow one retry (guard.py).
+    no_change_hints: bool = True
+    # Stop when the pointer moves away from where Freefall left it (guard.py).
+    takeover_mode: str | None = "sensitive"
+
+
+BATCH_NOTE = (
+    "Batch predictable steps: when the next lines do not depend on what the screen shows after the first "
+    "(focus a field, type, press return; open an app then type into the field you already know), write them "
+    "all in this reply. Stop the batch after a line whose result you need to see."
+)
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -524,6 +547,20 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Fork (skydive/*): see BrainConfig.
+        from ..skydive.ax_first import AxFirstPolicy
+        from ..skydive.guard import RetryBudget, TakeoverGuard
+
+        self.ax_policy = AxFirstPolicy()
+        self.retry = RetryBudget()
+        self.takeover = (
+            TakeoverGuard(cursor, self.cfg.takeover_mode)
+            if cursor is not None and self.cfg.takeover_mode and not self.cfg.dry_run
+            else None
+        )
+        self.routines = None  # skydive.learned.RoutineBook, set by the caller
+        self.learning = None  # tasks.routines.Recording of the run in progress (learned routines)
+        self.planner_calls = 0  # model round trips of the planner this run
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1423,6 +1460,16 @@ class Brain:
             self._not_run(cmd)  # the planned focus never happened
             self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
+        if cmd.verb in MUTATING and (why := self._fork_refusal(cmd, verdict)):
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            self.confirmed.append(f"{cmd.as_written} (denied: {why})")
+            self.feedback.append(f"{cmd.as_written} did not run: {why}.")
+            self.print(f"  DENIED {cmd.raw}: {why}")
+            self._finish_timing(timing)
+            self._not_run(cmd)
+            self.killswitch.trigger(why)  # hand back to the user
+            return
         self._send_to = None
         refocus_error = await self._refocus(cmd)
         if self._stopping():
@@ -1474,6 +1521,12 @@ class Brain:
                     self._skip_stopped(cmd, timing, held)
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
+        timing.extra["changes0"] = changes0
+        if self.takeover is not None and cmd.verb in MUTATING:
+            self.takeover.settle()  # where Freefall left the pointer
+        if self.learning is not None and res.error is None and cmd.verb in MUTATING:
+            hit = self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" and "x" in cmd.args else None
+            self.learning.acknowledge(cmd, hit)
         if moves_focus(cmd):
             self._note_focus_moved()
         if res.error is None:
@@ -1521,6 +1574,31 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    def _fork_refusal(self, cmd: Command, verdict: Verdict) -> str | None:
+        """Fork guards (skydive/guard.py) right before a gated line is sent:
+        the pointer was taken over, the approved target changed, or the line
+        already changed nothing twice. Each only refuses, never allows."""
+        from ..skydive import guard
+
+        if self.takeover is not None and self.takeover.moved():
+            return guard.TAKEOVER
+        if not self.cfg.dry_run and not self.retry.allows(cmd.raw):
+            return guard.RETRY_SPENT
+        if self.cfg.recheck_after_approval and "(confirmed by user)" in verdict.reason and self.elements:
+            newest = self.elements.latest
+            if newest is not None and (self.table is None or newest is not self.table):
+                before, now = [], []
+                el = command_element(cmd)
+                if el is not None:
+                    before.append(el)
+                    now.append(guard.hit(newest.elements, el["x"] + el["w"] / 2, el["y"] + el["h"] / 2))
+                elif cmd.verb in ("click", "double") and "x" in cmd.args and (b := self._hit(cmd.args["x"], cmd.args["y"])):
+                    before.append(b)
+                    now.append(guard.hit(newest.elements, cmd.args["x"], cmd.args["y"]))
+                if not guard.target_still_there(before, now):
+                    return guard.TARGET_CHANGED
+        return None
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1677,6 +1755,21 @@ class Brain:
         if f is not None:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
+            self.retry.record_change(timing.command)
+        elif (
+            self.cfg.no_change_hints
+            and not timing.extra.get("error")
+            and timing.extra.get("verdict") != "deny"
+            # Counted, not timed (see _after_repeat): a changed frame can carry the dispatch's clock reading.
+            and not (
+                (c0 := timing.extra.get("changes0")) is not None and getattr(self.ring, "changes", c0) > c0
+            )
+        ):
+            from ..skydive.guard import no_change_hint
+
+            timing.extra["no_change"] = True
+            self.retry.record_no_change(timing.command)
+            self.feedback.append(no_change_hint(timing.command, timing.command.startswith(("click", "press #"))))
 
     # ------------------------------------------------------------------- turn
     async def _wait_frames(self) -> str | None:
@@ -1782,8 +1875,18 @@ class Brain:
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
-        self.feedback = []
         images = list(frames) + self.extra_images
+        if self.cfg.ax_first and not self.cfg.guide:
+            from ..skydive.ax_first import TEXT_ONLY_NOTE
+
+            need, why = self.ax_policy.needs_image(
+                turn=turn, task=self.task, table=table, feedback=self.feedback, zooms_pending=bool(self.extra_images)
+            )
+            if not need:
+                images = []
+                context += "\n" + TEXT_ONLY_NOTE
+            self._log("ax_first", image=need, why=why)
+        self.feedback = []
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1796,7 +1899,10 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        if self.cfg.batch_predictable and not self.cfg.guide:
+            prompt += "\n\n" + BATCH_NOTE
         messages = [Message("system", prompt), Message("user", context)]
+        self.planner_calls += 1
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -2331,6 +2437,8 @@ class Brain:
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         with self.acting():
             try:
+                if self.cfg.learned_routines and self.routines is not None:
+                    return await self._run_learned(task)
                 return await self._run(task)
             except BaseException:
                 for w in self._watchers:
@@ -2341,6 +2449,28 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 raise
+
+    async def _run_learned(self, task: str) -> RunResult:
+        """Fork (skydive/learned.py): replay a routine learned for this
+        request with no model call; otherwise, or when the replay hands off,
+        plan as usual and learn the run if it finishes."""
+        from ..skydive.learned import handoff_hint, replay
+        from ..tasks.routines import Recording
+
+        routine = self.routines.lookup(task)
+        if routine is not None and self.elements is not None:
+            result, done = await replay(self, routine)
+            if result is not None:
+                return result
+            self.hints.append(handoff_hint(routine, done))
+            return await self._run(task)
+        self.learning = Recording(task, self.frontmost_app() or "screen")
+        try:
+            result = await self._run(task)
+        finally:
+            learning, self.learning = self.learning, None
+        self.routines.learn(learning, result.status)
+        return result
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or

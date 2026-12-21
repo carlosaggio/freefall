@@ -1,0 +1,11 @@
+{
+  "_about": "Stand-in model latencies (ms) for scripts/bench_tasks.py. Assumptions, not measurements of Claude or ChatGPT. chatgpt ttft 1200 follows the audit's measured ~1.2 s planner time to first token; the Codex app-server is warm (no per-turn cold start). claude-cli cold_ms is the cost of starting a `claude -p` process, assumed 1000; image_ms is extra time per screenshot in the prompt, assumed.",
+  "app_react_ms": 150,
+  "claude-cli": {
+    "planner": {"cold_ms": 1000, "ttft_ms": 1500, "image_ms": 300},
+    "fast_decider": {"cold_ms": 1000, "ttft_ms": 500, "image_ms": 150}
+  },
+  "chatgpt": {
+    "planner": {"cold_ms": 0, "ttft_ms": 1200, "image_ms": 250}
+  }
+}

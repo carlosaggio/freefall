@@ -221,7 +221,8 @@ async def run_tasks(ws, s, texts, via="user"):
         if via == "user":
             await send(ws, "input.text.append", text=text)
         else:
-            await s.call("run_task", text=text)
+            # Fork: an MCP task names its mode (the default is Dry-run).
+            await s.call("run_task", text=text, mode=s.mode)
         await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
         await until(ws, "task.updated", state="done", title=text)
         await until(ws, "computer.label.updated", label="Listening")

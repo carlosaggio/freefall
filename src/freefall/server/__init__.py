@@ -292,7 +292,10 @@ async def serve(host, port, cfg):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
-            control = await asyncio.start_unix_server(hub.control, path)
+            # Fork: same-uid peers only, and a per-session token (skydive/control_auth.py).
+            from ..skydive.control_auth import guarded, new_token
+
+            control = await asyncio.start_unix_server(guarded(hub, new_token(path)), path)
         async with control:
             try:
                 await asyncio.Future()

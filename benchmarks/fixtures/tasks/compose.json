@@ -1,0 +1,216 @@
+{
+ "name": "compose",
+ "request": "email bob that the report is ready",
+ "start": "s0",
+ "screens": {
+  "s0": [
+   {
+    "n": 50,
+    "role": "AXButton",
+    "title": "New Message",
+    "x": 10,
+    "y": 10,
+    "w": 140,
+    "h": 32
+   },
+   {
+    "n": 51,
+    "role": "AXRow",
+    "title": "Inbox",
+    "x": 10,
+    "y": 80,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 52,
+    "role": "AXRow",
+    "title": "Sent",
+    "x": 10,
+    "y": 120,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 53,
+    "role": "AXRow",
+    "title": "Hello from Ana",
+    "x": 240,
+    "y": 80,
+    "w": 600,
+    "h": 32
+   }
+  ],
+  "s1": [
+   {
+    "n": 50,
+    "role": "AXButton",
+    "title": "New Message",
+    "x": 10,
+    "y": 10,
+    "w": 140,
+    "h": 32
+   },
+   {
+    "n": 51,
+    "role": "AXRow",
+    "title": "Inbox",
+    "x": 10,
+    "y": 80,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 52,
+    "role": "AXRow",
+    "title": "Sent",
+    "x": 10,
+    "y": 120,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 53,
+    "role": "AXRow",
+    "title": "Hello from Ana",
+    "x": 240,
+    "y": 80,
+    "w": 600,
+    "h": 32
+   },
+   {
+    "n": 54,
+    "role": "AXTextField",
+    "title": "To",
+    "x": 240,
+    "y": 200,
+    "w": 600,
+    "h": 32
+   },
+   {
+    "n": 55,
+    "role": "AXTextField",
+    "title": "Subject",
+    "x": 240,
+    "y": 240,
+    "w": 600,
+    "h": 32
+   },
+   {
+    "n": 56,
+    "role": "AXTextArea",
+    "title": "Message body",
+    "x": 240,
+    "y": 280,
+    "w": 600,
+    "h": 200
+   },
+   {
+    "n": 57,
+    "role": "AXButton",
+    "title": "Send",
+    "x": 760,
+    "y": 500,
+    "w": 80,
+    "h": 32
+   }
+  ],
+  "s2": [
+   {
+    "n": 50,
+    "role": "AXButton",
+    "title": "New Message",
+    "x": 10,
+    "y": 10,
+    "w": 140,
+    "h": 32
+   },
+   {
+    "n": 51,
+    "role": "AXRow",
+    "title": "Inbox",
+    "x": 10,
+    "y": 80,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 52,
+    "role": "AXRow",
+    "title": "Sent",
+    "x": 10,
+    "y": 120,
+    "w": 200,
+    "h": 32
+   },
+   {
+    "n": 53,
+    "role": "AXRow",
+    "title": "Hello from Ana",
+    "x": 240,
+    "y": 80,
+    "w": 600,
+    "h": 32
+   },
+   {
+    "n": 58,
+    "role": "AXStaticText",
+    "title": "Message sent",
+    "x": 240,
+    "y": 200,
+    "w": 300,
+    "h": 32
+   }
+  ]
+ },
+ "transitions": [
+  {
+   "from": "s0",
+   "verb": "press",
+   "target": "New Message",
+   "to": "s1"
+  },
+  {
+   "from": "s1",
+   "verb": "press",
+   "target": "Send",
+   "to": "s2"
+  }
+ ],
+ "plan": [
+  [
+   "press #50"
+  ],
+  [
+   "type #54 \"bob@example.com\""
+  ],
+  [
+   "type #55 \"Report\""
+  ],
+  [
+   "type #56 \"The report is ready.\""
+  ],
+  [
+   "press #57"
+  ],
+  [
+   "done \"sent\""
+  ]
+ ],
+ "batched": [
+  [
+   "press #50"
+  ],
+  [
+   "type #54 \"bob@example.com\"",
+   "type #55 \"Report\"",
+   "type #56 \"The report is ready.\""
+  ],
+  [
+   "press #57"
+  ],
+  [
+   "done \"sent\""
+  ]
+ ]
+}

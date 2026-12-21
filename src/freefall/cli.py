@@ -129,6 +129,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "claude-cli",  # fork: the user's Claude subscription through the official CLI, no key
+        "claude-code",
         "parakeet",
         "canary",
         "whisper",
@@ -136,6 +138,9 @@ def _key_vendor(spec: str) -> str | None:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
+    if vendor == "fast":  # fork: fast:<provider spec>[||<fallback decider>]
+        inner = rest.partition("||")[0].strip()
+        return _key_vendor(inner) if ":" in inner else None
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
@@ -1013,6 +1018,7 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            batch_predictable=getattr(cfg, "batch_predictable", False),
         ),
     )
 

@@ -347,7 +347,8 @@ def test_per_task_scripted_provider_refused_outside_dry_run():
     async def run():
         async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (_, s):
             with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", provider="fake:demo")
+                # Fork: an MCP task runs in Dry-run unless it names a mode.
+                await s.call("run_task", text="hi", provider="fake:demo", mode="background")
             assert s.job is None
 
     asyncio.run(run())

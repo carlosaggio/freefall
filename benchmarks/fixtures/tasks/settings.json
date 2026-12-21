@@ -1,0 +1,231 @@
+{
+ "name": "settings",
+ "request": "turn on bluetooth in settings",
+ "start": "s0",
+ "screens": {
+  "s0": [
+   {
+    "n": 30,
+    "role": "AXButton",
+    "title": "General",
+    "x": 10,
+    "y": 80,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 31,
+    "role": "AXButton",
+    "title": "Wi-Fi",
+    "x": 10,
+    "y": 120,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 32,
+    "role": "AXButton",
+    "title": "Bluetooth",
+    "x": 10,
+    "y": 160,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 33,
+    "role": "AXButton",
+    "title": "Displays",
+    "x": 10,
+    "y": 200,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 34,
+    "role": "AXStaticText",
+    "title": "General",
+    "x": 260,
+    "y": 80,
+    "w": 300,
+    "h": 32
+   }
+  ],
+  "s1": [
+   {
+    "n": 30,
+    "role": "AXButton",
+    "title": "General",
+    "x": 10,
+    "y": 80,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 31,
+    "role": "AXButton",
+    "title": "Wi-Fi",
+    "x": 10,
+    "y": 120,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 32,
+    "role": "AXButton",
+    "title": "Bluetooth",
+    "x": 10,
+    "y": 160,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 33,
+    "role": "AXButton",
+    "title": "Displays",
+    "x": 10,
+    "y": 200,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 35,
+    "role": "AXStaticText",
+    "title": "Bluetooth",
+    "x": 260,
+    "y": 80,
+    "w": 300,
+    "h": 32
+   },
+   {
+    "n": 36,
+    "role": "AXCheckBox",
+    "title": "Bluetooth",
+    "x": 260,
+    "y": 130,
+    "w": 200,
+    "h": 32,
+    "value": "0"
+   },
+   {
+    "n": 37,
+    "role": "AXButton",
+    "title": "Advanced\u2026",
+    "x": 260,
+    "y": 400,
+    "w": 160,
+    "h": 32
+   }
+  ],
+  "s2": [
+   {
+    "n": 30,
+    "role": "AXButton",
+    "title": "General",
+    "x": 10,
+    "y": 80,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 31,
+    "role": "AXButton",
+    "title": "Wi-Fi",
+    "x": 10,
+    "y": 120,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 32,
+    "role": "AXButton",
+    "title": "Bluetooth",
+    "x": 10,
+    "y": 160,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 33,
+    "role": "AXButton",
+    "title": "Displays",
+    "x": 10,
+    "y": 200,
+    "w": 180,
+    "h": 32
+   },
+   {
+    "n": 35,
+    "role": "AXStaticText",
+    "title": "Bluetooth",
+    "x": 260,
+    "y": 80,
+    "w": 300,
+    "h": 32
+   },
+   {
+    "n": 36,
+    "role": "AXCheckBox",
+    "title": "Bluetooth",
+    "x": 260,
+    "y": 130,
+    "w": 200,
+    "h": 32,
+    "value": "1"
+   },
+   {
+    "n": 38,
+    "role": "AXStaticText",
+    "title": "Nearby devices",
+    "x": 260,
+    "y": 180,
+    "w": 300,
+    "h": 32
+   },
+   {
+    "n": 37,
+    "role": "AXButton",
+    "title": "Advanced\u2026",
+    "x": 260,
+    "y": 400,
+    "w": 160,
+    "h": 32
+   }
+  ]
+ },
+ "transitions": [
+  {
+   "from": "s0",
+   "verb": "press",
+   "target": "Bluetooth",
+   "to": "s1"
+  },
+  {
+   "from": "s1",
+   "verb": "press",
+   "target": "Bluetooth",
+   "to": "s2"
+  }
+ ],
+ "plan": [
+  [
+   "press #32"
+  ],
+  [
+   "press #36"
+  ],
+  [
+   "done \"Bluetooth is on\""
+  ]
+ ],
+ "batched": [
+  [
+   "press #32"
+  ],
+  [
+   "press #36"
+  ],
+  [
+   "done \"Bluetooth is on\""
+  ]
+ ]
+}

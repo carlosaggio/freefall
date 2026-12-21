@@ -11,6 +11,8 @@ Specs:
   jev[:<model>]                  TypeSafe Jev (optional)
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
+  fast:<provider>[||<decider>]   fork: fast slot with cache and fallback,
+                                 e.g. fast:claude-cli:haiku||openai:gpt-6-luna
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
 """
@@ -40,6 +42,8 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    # Fork: a fast slot (any provider, e.g. the claude CLI at low effort) with a cache and a fallback.
+    "fast": "fast",
 }
 
 

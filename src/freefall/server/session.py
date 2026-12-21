@@ -1028,8 +1028,17 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                ax_first=getattr(cfg, "ax_first", False),
+                batch_predictable=getattr(cfg, "batch_predictable", False),
+                learned_routines=getattr(cfg, "learned_routines", False),
             ),
         )
+        if getattr(cfg, "learned_routines", False):
+            from ..skydive.learned import RoutineBook
+
+            if getattr(self, "routine_book", None) is None:
+                self.routine_book = RoutineBook()  # this session only, never written to disk
+            b.routines = self.routine_book
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1768,6 +1777,11 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                # Fork: a task an MCP caller starts runs in Dry-run unless it
+                # names a mode; Drive only by that explicit switch (and the
+                # app's consent, as before).
+                if args.get("mode") is None:
+                    args["mode"] = "dry-run"
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.
