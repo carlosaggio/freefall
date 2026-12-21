@@ -568,6 +568,9 @@ class Brain:
         self.learning = None  # tasks.routines.Recording of the run in progress (learned routines)
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
+        self._front_at_plan: str | None = None  # the frontmost app when this turn's planning began
+        self._front_checked = True  # the first action of the turn compared it already
+        self._ran: list[Command] = []  # lines sent this run, in order (fork: Go to Folder rule)
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1442,7 +1445,7 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = await self._finalize(cmd, await self._focus_recheck(cmd, frame, await assessment, plan))
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1529,6 +1532,8 @@ class Brain:
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         timing.extra["changes0"] = changes0
+        if res.error is None:
+            self._ran.append(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
         if self.learning is not None and res.error is None and cmd.verb in MUTATING:
@@ -1586,6 +1591,41 @@ class Brain:
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
+    async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
+        """Fork: a Return or Space the gate asked about only because the focused field was unknown
+        (assessed while the lines before it had not run) is judged again on what is focused now:
+        the client's fresh report, waited for briefly. Without one, only Finder's Go to Folder box
+        (cmd+shift+g, then a typed path) is taken as known. Otherwise the verdict stands."""
+        from ..skydive import guard
+
+        if v.action != "confirm" or "focused element is unknown" not in v.reason or self.cfg.dry_run:
+            return v
+        loop = asyncio.get_running_loop()
+        end = loop.time() + guard.FOCUS_WAIT_S
+        focus = self.client_focus()
+        while focus is None and loop.time() < end:
+            await asyncio.sleep(0.05)
+            focus = self.client_focus()
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        if focus is not None:
+            kw = dict(plan or {})
+            kw["targets"] = [focus]
+            kw["under"] = element_describe(focus) if focus.get("role") else ""
+            return await self.gate.assess(cmd, frame, context, **kw)
+        last = self._ran[-2:]
+        if (
+            self.frontmost_app() == "Finder"
+            and cmd.verb == "press"
+            and cmd.args.get("keys") == ["return"]
+            and len(last) == 2
+            and last[0].verb == "press"
+            and sorted(last[0].args.get("keys") or []) == ["cmd", "g", "shift"]
+            and last[1].verb == "type"
+            and guard.PATH_TEXT.fullmatch(last[1].args.get("text", ""))
+        ):
+            return Verdict("allow", "Return in Finder's Go to Folder box", v.risk, v.decision_ms, v.backend)
+        return v
+
     def _fork_refusal(self, cmd: Command, verdict: Verdict) -> str | None:
         """Fork guards (skydive/guard.py) right before a gated line is sent:
         the pointer was taken over, the approved target changed, or the line
@@ -1594,6 +1634,11 @@ class Brain:
 
         if self.takeover is not None and self.takeover.moved():
             return guard.TAKEOVER
+        if not self._front_checked:
+            self._front_checked = True
+            now = self.frontmost_app()
+            if not self.cfg.dry_run and self._front_at_plan and now and now != self._front_at_plan:
+                return guard.FRONT_TAKEOVER
         if not self.cfg.dry_run and not self.retry.allows(cmd.raw):
             return guard.RETRY_SPENT
         if self.cfg.recheck_after_approval and "(confirmed by user)" in verdict.reason and self.elements:
@@ -1839,6 +1884,9 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
+        # Fork: nothing of ours runs while the model plans; a different app in front at the first
+        # action means someone else brought it (user takeover), not the plan (skydive/guard.py).
+        self._front_at_plan, self._front_checked = self.frontmost_app(), False
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1879,7 +1927,7 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=self._notes_for_turn() if self.app_notes else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2378,6 +2426,22 @@ class Brain:
         except Exception:
             return None
         return bundles.pop() if len(bundles) == 1 and None not in bundles else None
+
+    def _notes_for_turn(self):
+        """The frontmost app's notes; else, fork, the notes of an app the task names (so the desktop
+        skills for Finder reach the first turn of "open Finder and ..."), else none."""
+        got = self.app_notes.for_app(self.notes_app())
+        if got:
+            return got
+        try:
+            names = list(self.app_notes.all())
+        except Exception:
+            return None
+        task = f" {(self.task or '').casefold()} "
+        for name in names:
+            if re.search(rf"\b{re.escape(name.casefold())}\b", task):
+                return self.app_notes.for_app(name)
+        return None
 
     def notes_app(self) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""

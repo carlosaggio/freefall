@@ -258,3 +258,88 @@ def test_background_bring_forward_question_gets_one_more_turn():
 def test_outside_background_a_question_still_hands_over():
     brain, provider, backend, _ = make(['say "Please bring it to the front."\n', 'done "x"\n'], dry_run=False)
     assert asyncio.run(brain.run("x")).status == "asked"
+
+
+# ---------------------------------------------------------------- batch of 21 Dec, from the clean mini run
+
+
+def test_another_app_coming_forward_while_planning_stops_as_user_takeover():
+    from freefall.skydive import guard as g
+
+    brain, provider, backend, _ = make(["click 10 10\n", 'done "x"\n'], dry_run=False, early_done_threshold=None)
+    fronts = iter(["Finder", "Google Chrome"])  # turn start reads Finder; the user brings Chrome forward
+    brain.frontmost_app = lambda: next(fronts, "Google Chrome")
+    result = asyncio.run(brain.run("list files"))
+    assert result.status == "stopped" and g.FRONT_TAKEOVER in result.summary
+    assert not [e for e in backend.posted if e.kind == "mouse_down"]
+
+
+def test_the_same_app_in_front_runs_normally():
+    brain, provider, backend, _ = make(["click 10 10\n", 'done "x"\n'], dry_run=False, early_done_threshold=None)
+    brain.frontmost_app = lambda: "Finder"
+    asyncio.run(brain.run("list files"))
+    assert [e for e in backend.posted if e.kind == "mouse_down"]
+
+
+def _refusing(brain):
+    async def no(cmd, verdict):
+        return False
+
+    brain.gate.live, brain.gate.confirm = True, no
+
+
+def test_recorded_go_to_folder_return_in_finder_is_allowed():
+    # The clean mini run (21 Dec): open Finder, cmd+shift+g, type a path, Return refused as "focus unknown".
+    script = ['open "Finder"\npress cmd+shift+g\ntype "~/dev/ed-platform/docs/research"\npress return\n', 'done "x"\n']
+    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
+    brain.frontmost_app = lambda: "Finder"
+    _refusing(brain)
+    asyncio.run(brain.run("open Finder, go to ~/dev/ed-platform/docs/research"))
+    assert brain.confirmed[-2].startswith("press return (ok")
+
+
+def test_return_after_typing_a_message_is_still_refused():
+    script = ['press cmd+shift+g\ntype "hello Bob, see you"\npress return\n', 'done "x"\n']
+    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
+    brain.frontmost_app = lambda: "Messages"
+    _refusing(brain)
+    asyncio.run(brain.run("say hello"))
+    # Nothing that could send runs: the typing itself is refused with focus unknown, so Return never goes.
+    assert not any(c.startswith(("press return (ok", "type \"hello Bob, see you\" (ok")) for c in brain.confirmed)
+
+
+def test_return_is_judged_on_a_fresh_focus_report():
+    script = ['type "cats"\npress return\n', 'done "x"\n']
+    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
+    _refusing(brain)
+    reports = iter([None, None, {"role": "AXSearchField", "title": "Search"}])
+    brain.client_focus = lambda: next(reports, {"role": "AXSearchField", "title": "Search"})
+    asyncio.run(brain.run("search cats"))
+    assert any(c.startswith("press return (ok") for c in brain.confirmed)
+
+
+def test_return_on_a_fresh_send_button_focus_is_refused():
+    script = ['press return\n', 'done "x"\n']
+    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
+    _refusing(brain)
+    brain.client_focus = lambda: {"role": "AXButton", "title": "Send"}
+    asyncio.run(brain.run("x"))
+    assert any(c.startswith("press return (denied") for c in brain.confirmed)
+
+
+def test_desktop_skills_reach_turn_one_by_the_task_app():
+    from freefall.app_notes import AppNotes
+
+    brain, provider, backend, _ = make(['done "x"\n'], verify_done=False)
+
+    class Notes:
+        def all(self):
+            return {"Finder": ["Go to a folder with open \"<path>\"."]}
+
+        def for_app(self, name):
+            return (name, self.all()[name]) if name in self.all() else None
+
+    brain.app_notes = Notes()
+    asyncio.run(brain.run("open Finder and list the files"))
+    assert 'Go to a folder with open' in provider.calls[0]["messages"][1].content
+    _ = AppNotes

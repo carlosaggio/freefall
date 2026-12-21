@@ -33,6 +33,9 @@ NO_CHANGE_CLICK = (
 )
 TARGET_CHANGED = "the target changed after approval; ask again"
 TAKEOVER = "you took control of the pointer"
+FRONT_TAKEOVER = "user took over: another app came to the front while I was planning"
+FOCUS_WAIT_S = 1.0  # how long Return or Space waits for the client to name the focused field
+PATH_TEXT = __import__("re").compile(r"[~/][^\n\r\t]{0,400}")
 RETRY_SPENT = "no visible change after one retry"
 
 
