@@ -37,6 +37,76 @@ FRONT_TAKEOVER = "user took over: another app came to the front while I was plan
 FOCUS_WAIT_S = 1.0  # how long Return or Space waits for the client to name the focused field
 PATH_TEXT = __import__("re").compile(r"[~/][^\n\r\t]{0,400}")
 RETRY_SPENT = "no visible change after one retry"
+ACTIVATE_WAIT_S = 2.0  # Drive: how long the brain waits for an app it brought forward to be frontmost
+DRIVE_FORWARD_TURNS = 2  # Drive: times per task the brain brings the app forward itself instead of asking
+DRIVE_FORWARD = (
+    'I brought "{app}" to the front myself (Drive mode). Carry on with the task. Never ask the user to bring an '
+    'app or window forward: write open "{app}" (or the app you need) and it comes to the front.'
+)
+# The only hard stops (they hold whatever the app's confirmation setting is): Freefall never types into a
+# password or credential field, and never acts on a macOS permission, admin or authentication prompt.
+HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
+HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
+SYSTEM_PROMPT_APPS = frozenset(
+    {"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow", "tccd", "universalAccessAuthWarn"}
+)
+_TYPING = frozenset({"type", "el_type", "paste"})
+SECRET_FIELD = __import__("re").compile(
+    r"pass(?:word|code|phrase)|kata ?sandi|contrase|\bpin\b|one[- ]time|verification code|security code|\b2fa\b|\botp\b"
+    r"|\bcvv\b|\bcvc\b|card number|private key|seed phrase|recovery (?:key|phrase|code)",
+    __import__("re").I,
+)
+
+
+def hard_stop(cmd, front: str | None, elements: list[dict]) -> str | None:
+    """Why `cmd` must not run whatever the confirmation setting, or None. `elements`: what the line
+    lands on and, for keys and typing, the focused field (as the client or the plan knows them)."""
+    from .remote import SECURE_ROLES
+
+    if (front or "") in SYSTEM_PROMPT_APPS:
+        return HARD_STOP_PROMPT
+    for el in elements:
+        if not el:
+            continue
+        if (el.get("owner") or "") in SYSTEM_PROMPT_APPS:
+            return HARD_STOP_PROMPT
+        if cmd.verb in _TYPING or (cmd.verb == "press" and cmd.args.get("keys") not in (["return"], ["tab"], ["escape"])):
+            if el.get("role") in SECURE_ROLES or el.get("subrole") in SECURE_ROLES:
+                return HARD_STOP_SECRET
+            if cmd.verb in _TYPING and SECRET_FIELD.search(" ".join(str(el.get(k) or "") for k in ("title", "label", "placeholder", "description"))):
+                return HARD_STOP_SECRET
+    return None
+
+
+# Drive: Return in a known field runs unless the field or its app is a send, pay, delete or sign-in context.
+SEND_APPS = frozenset(
+    {"messages", "mail", "slack", "whatsapp", "telegram", "discord", "microsoft teams", "teams", "signal", "outlook", "messenger", "wechat", "line"}
+)
+SEND_CONTEXT = __import__("re").compile(
+    r"\b(message|reply|comment|chat|compose|send|post|tweet|pay|payment|purchase|buy|checkout|order|transfer|delete|remove|erase"
+    r"|sign ?in|log ?in|password|kirim|balas|pesan|bayar|hapus)\b",
+    __import__("re").I,
+)
+
+
+def ordinary_return(field: dict | None, front: str | None) -> bool:
+    """A known focused field where Return just confirms (Go to Folder, a search box, a name field)."""
+    if not field or not field.get("role") or (front or "").strip().lower() in SEND_APPS:
+        return False
+    if field.get("role") in ("AXSecureTextField",) or field.get("subrole") == "AXSecureTextField":
+        return False
+    text = " ".join(str(field.get(k) or "") for k in ("title", "label", "placeholder", "description", "dialog", "context"))
+    return not SEND_CONTEXT.search(text)
+
+
+def app_of(opened: str | None) -> str | None:
+    """The app an `open` brought up: a folder or file path opens in Finder; a URL names no app."""
+    if not opened:
+        return None
+    t = opened.strip()
+    if "://" in t or t.startswith(("mailto:", "tel:")):
+        return None
+    return "Finder" if t.startswith(("/", "~")) else t
 
 
 def no_change_hint(line: str, click: bool) -> str:

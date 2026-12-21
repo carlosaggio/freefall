@@ -569,7 +569,7 @@ FORK_APP_DEFAULTS = (
     ("allowed_providers", ["chatgpt", "anthropic"]),
     ("allowed_deciders", [FORK_DECIDER]),
     ("risk_timeout_s", 8.0),
-    ("approval", "refuse"),
+    ("approval", "app"),  # upstream: confirm on screen only what is risky; the app's Safety toggle rules
     ("drive_allowed", True),
 )
 

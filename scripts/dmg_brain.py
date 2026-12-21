@@ -654,7 +654,9 @@ def brain_entitlements(adhoc: bool, out_dir: Path) -> Path:
 def codesign_args(identity: str | None, entitlements: Path | None = None) -> list[str]:
     args = ["codesign", "--force", "--options", "runtime"]
     if identity:
-        args += ["--timestamp", "--sign", identity]
+        # Fork: a local self-signed identity (FREEFALL_SIGN_LOCAL=1) takes no Apple timestamp.
+        stamp = "--timestamp=none" if os.environ.get("FREEFALL_SIGN_LOCAL") == "1" else "--timestamp"
+        args += [stamp, "--sign", identity]
     else:
         args += ["--sign", "-"]
     if entitlements:

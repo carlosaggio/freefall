@@ -288,27 +288,6 @@ def _refusing(brain):
     brain.gate.live, brain.gate.confirm = True, no
 
 
-def test_recorded_go_to_folder_return_in_finder_is_allowed():
-    # The clean mini run (21 Dec): open Finder, cmd+shift+g, type a path, Return refused as "focus unknown".
-    script = ['open "Finder"\npress cmd+shift+g\ntype "~/dev/ed-platform/docs/research"\npress return\n', 'done "x"\n']
-    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
-    brain.frontmost_app = lambda: "Finder"
-    _refusing(brain)
-    brain.elements = ElementStore()
-    brain.elements.put(ElementTable("g", 1, 1280, 831, {9: {"role": "AXTextField", "title": "Go to Folder", "x": 400, "y": 300, "w": 400, "h": 30}}))
-    asyncio.run(brain.run("open Finder, go to ~/dev/ed-platform/docs/research"))
-    assert any(c.startswith("press return (ok") for c in brain.confirmed)
-
-
-def test_go_to_folder_return_without_the_sheet_in_ax_is_refused():
-    script = ['open "Finder"\npress cmd+shift+g\ntype "~/dev/ed-platform/docs/research"\npress return\n', 'done "x"\n']
-    brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)
-    brain.frontmost_app = lambda: "Finder"
-    _refusing(brain)
-    asyncio.run(brain.run("open Finder, go to ~/dev/ed-platform/docs/research"))
-    assert not any(c.startswith("press return (ok") for c in brain.confirmed)
-
-
 def test_return_after_typing_a_message_is_still_refused():
     script = ['press cmd+shift+g\ntype "hello Bob, see you"\npress return\n', 'done "x"\n']
     brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None)

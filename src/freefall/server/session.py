@@ -1042,6 +1042,7 @@ class Session:
                 batch_predictable=getattr(cfg, "batch_predictable", False),
                 learned_routines=getattr(cfg, "learned_routines", False),
                 keep_awake=getattr(cfg, "keep_awake", False),
+                hard_stop_asks=getattr(cfg, "approval", "app") == "hermes",
             ),
         )
         from ..skydive.remote import screen_locked

@@ -54,7 +54,7 @@ class FixtureBridge:
         brain = Brain(
             provider=FakeProvider(script=["\n".join(t) + "\n" for t in task.plan]),
             decider=decider, ring=ring, executor=sink, gate=gate, clock=clock, killswitch=sink.killswitch,
-            config=BrainConfig(dry_run=False, max_turns=6, early_done_threshold=None, app_response_timeout_s=0.2),
+            config=BrainConfig(dry_run=False, max_turns=6, early_done_threshold=None, app_response_timeout_s=0.2, hard_stop_asks=True),
             printer=lambda m: None, elements=elements,
         )
         brain.acting = lambda: nullcontext()

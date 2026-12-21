@@ -324,9 +324,10 @@ def test_blocked_or_sensitive_tasks_do_not_offer_save(tmp_path, monkeypatch):
             await client.receive("task.finish", task_id=failed["task_id"])
             assert "routine" not in client.data("task.updated")[-1]
             client.approve = True
+            # Fork: Freefall never types into a password field, even approved (skydive/guard.hard_stop).
             client.frame(dict(FIELD, placeholder="Password"))
-            done = await client.ask("search for Jev")
-            assert done["state"] == "done" and "routine" not in done
+            refused = await client.ask("search for Jev")
+            assert refused["state"] == "stopped" and "routine" not in refused
 
     asyncio.run(run())
 

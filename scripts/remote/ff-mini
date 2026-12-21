@@ -1,0 +1,58 @@
+#!/bin/sh
+# Send a job from the MacBook to the Mac mini's Freefall over Tailscale (fork carlos/skydive-grade).
+#   ff-mini "open Finder and tell me the newest file in ~/Downloads"     [--mode drive|background|dry-run]
+# Runs with the MacBook's bundled Freefall Python (it has the MCP client). Reads the bearer token from the
+# MacBook's login Keychain (service freefall-mini-link, account mini); on first use it moves the 0600 copy
+# mini-link.sh sent (~/.freefall/mini-link.token.import) into the Keychain and deletes the file.
+# Run it in Carlos's own Terminal (an SSH session cannot open the Keychain).
+set -eu
+PY=/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3
+IMPORT="$HOME/.freefall/mini-link.token.import"
+if [ -s "$IMPORT" ]; then
+  awk 'NF==1 && length($0)>=32 {print "add-generic-password -U -s freefall-mini-link -a mini -w " $0}' "$IMPORT" | security -i >/dev/null && rm -f "$IMPORT"
+fi
+FREEFALL_MINI_TOKEN="$(security find-generic-password -s freefall-mini-link -a mini -w)" || { echo "no mini-link token in the Keychain (run mini-link.sh on the mini)"; exit 1; }
+export FREEFALL_MINI_TOKEN FREEFALL_MINI_URL="${FREEFALL_MINI_URL:-http://100.75.127.16:8781/mcp}"
+exec "$PY" -I - "$@" <<'PY'
+import asyncio, os, sys, time
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+args = sys.argv[1:]
+mode = None
+if "--mode" in args:
+    i = args.index("--mode"); mode = args[i + 1]; del args[i:i + 2]
+text = " ".join(args).strip()
+if not text:
+    sys.exit('usage: ff-mini "task" [--mode drive|background|dry-run]')
+headers = {"Authorization": "Bearer " + os.environ.pop("FREEFALL_MINI_TOKEN")}
+
+def body(res):
+    sc = res.structuredContent or {}
+    return sc["result"] if isinstance(sc.get("result"), dict) else sc
+
+
+async def main():
+    t0 = time.monotonic()
+    async with streamablehttp_client(os.environ["FREEFALL_MINI_URL"], headers=headers) as (r, w, _):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            res = await s.call_tool("freefall_run_task", {"text": text, **({"mode": mode} if mode else {})})
+            if res.isError:
+                sys.exit("mini refused: " + " ".join(getattr(c, "text", "") for c in res.content))
+            task = body(res)
+            tid = task.get("task_id")
+            print(f"started on the mini: task {tid} ({task.get('mode', 'app mode')})", flush=True)
+            last = None
+            while True:
+                st = body(await s.call_tool("freefall_task_status", {"id": tid}))
+                line = st.get("progress") or st.get("state")
+                if line and line != last:
+                    print(f"  {time.monotonic() - t0:5.1f}s  {line}", flush=True); last = line
+                if st.get("outcome"):
+                    print(f"{st['outcome']} in {time.monotonic() - t0:.1f}s: {st.get('summary') or st.get('notes') or ''}")
+                    return 0 if st["outcome"] == "completed" else 1
+                await asyncio.sleep(1.0)
+
+sys.exit(asyncio.run(main()))
+PY

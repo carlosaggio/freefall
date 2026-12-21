@@ -246,6 +246,9 @@ class BrainConfig:
     no_change_hints: bool = True
     # Stop when the pointer moves away from where Freefall left it (guard.py).
     takeover_mode: str | None = "sensitive"
+    # Fork: with approval = "hermes" a hard stop goes to the caller as needs_carlos (never approvable there)
+    # instead of a plain refusal.
+    hard_stop_asks: bool = False
     # Keep the display awake while a live run acts (skydive/awake.py).
     keep_awake: bool = False
 
@@ -343,6 +346,25 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
         return False
     keys = chord_keys(cmd.args["keys"])
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
+
+
+def guard_forward_turns():
+    from ..skydive.guard import DRIVE_FORWARD_TURNS
+
+    return DRIVE_FORWARD_TURNS
+
+
+def guard_app_of(opened):
+    from ..skydive.guard import app_of
+
+    return app_of(opened)
+
+
+def in_front(app: str, front: str) -> bool:
+    """Fork: strict form of same_app for Drive's bring-forward (no Finder wildcard)."""
+    a = app.strip().lower().removesuffix(".app").strip()
+    b = front.strip().lower().removesuffix(".app").strip()
+    return bool(a and b) and (a in b or b in a)
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -570,6 +592,7 @@ class Brain:
         self.learning = None  # tasks.routines.Recording of the run in progress (learned routines)
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
+        self._drive_forwards = 0  # Drive: times this task the brain brought the app forward itself
         self._front_at_plan: str | None = None  # the frontmost app when this turn's planning began
         self._front_checked = True  # the first action of the turn compared it already
         self._ran: list[Command] = []  # lines sent this run, in order (fork: Go to Folder rule)
@@ -1452,7 +1475,13 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await self._focus_recheck(cmd, frame, await assessment, plan))
+            checked = await self._focus_recheck(cmd, frame, await assessment, plan)
+            if (why := self._hard_stop(cmd, plan)) and self.cfg.hard_stop_asks:
+                checked = Verdict("confirm", why, checked.risk, checked.decision_ms, checked.backend)
+            elif why:
+                checked = Verdict("deny", why)
+                self.feedback.append(f"{cmd.as_written} did not run: {why}. Leave it for Carlos and carry on, or write done.")
+            verdict = await self._finalize(cmd, checked)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1477,6 +1506,10 @@ class Brain:
             self._not_run(cmd)  # the planned focus never happened
             self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
+        if cmd.verb in MUTATING and not self._front_checked and self._drive() and self._front_at_plan:
+            now = self.frontmost_app()
+            if now and now != self._front_at_plan and await self._activate(self._front_at_plan, frame):
+                self._front_checked = True  # Drive brings its app back to the front, Skydive-style
         if cmd.verb in MUTATING and (why := self._fork_refusal(cmd, verdict)):
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
@@ -1583,6 +1616,10 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            if self._drive() and (app := guard_app_of(self._opened)) is not None:
+                # Fork: Drive acts on the app in front, so the next line waits until the opened app is.
+                if not await self._wait_front(app, 1.0):
+                    await self._activate(app, frame)
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -1606,45 +1643,101 @@ class Brain:
             except Exception:
                 pass
 
-    async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
-        """Fork: a Return or Space the gate asked about only because the focused field was unknown
-        (assessed while the lines before it had not run) is judged again on what is focused now:
-        the client's fresh report, waited for briefly. Without one, only Finder's Go to Folder box
-        (cmd+shift+g, then a typed path) is taken as known. Otherwise the verdict stands."""
+    def _drive(self) -> bool:
+        """Fork: acting for real with the app brought forward (Drive), not Background or Dry-run."""
+        return not self.cfg.dry_run and not self.cfg.background
+
+    async def _wait_front(self, app: str, timeout: float) -> bool:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while True:
+            front = self.frontmost_app()
+            if front is None or in_front(app, front):
+                return True  # in front, or the client does not say (nothing to wait for)
+            if loop.time() >= end:
+                return False
+            await asyncio.sleep(0.05)
+
+    async def _activate(self, app: str | None, frame: Frame | None) -> bool:
+        """Fork (Drive): bring `app` forward the way the model would (`open "App"`, which activates it in
+        Drive), then wait until the client reports it frontmost. True when it is in front."""
         from ..skydive import guard
 
+        if not app or not self._drive() or self._stopping():
+            return False
+        front = self.frontmost_app()
+        if front and in_front(app, front):
+            return True
+        parsed = parse_line(f"open {quote(app)}")
+        cmd = getattr(parsed, "command", parsed)
+        if not isinstance(cmd, Command):
+            return False
+        res = await self.executor.execute(cmd, frame)
+        ok = res.error is None and await self._wait_front(app, guard.ACTIVATE_WAIT_S)
+        self._log("drive_activate", app=app, ok=ok, error=res.error)
+        if res.error is None:
+            self._note_focus_moved()
+        return ok
+
+    def _task_app(self) -> str | None:
+        from ..skydive import guard
+
+        return guard.app_of(self._opened) or self._front_at_plan
+
+    def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
+        """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
+        from ..skydive import guard
+
+        if self.cfg.dry_run or cmd.verb not in MUTATING:
+            return None
+        els = list((plan or {}).get("targets") or [])
+        if (el := command_element(cmd)) is not None:
+            els.append(el)
+        if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
+            els.append(focus)
+        return guard.hard_stop(cmd, self.frontmost_app(), els)
+
+    async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
+        """Fork: a Return or Space the gate asked about only because the focused field was unknown
+        (assessed while the lines before it had not run) is judged again on what is focused now: the
+        client's fresh report, waited for briefly. In Drive, with still no report, the task's app is
+        brought forward and the focus read again. Otherwise the verdict stands (the app's own
+        confirmation setting decides, as upstream)."""
+        from ..skydive import guard
+
+        if v.action == "confirm" and "where Return may send" in v.reason and not self.cfg.dry_run:
+            return self._drive_return(v, self.client_focus() or next(iter((plan or {}).get("targets") or []), None))
         if v.action != "confirm" or "focused element is unknown" not in v.reason or self.cfg.dry_run:
             return v
         loop = asyncio.get_running_loop()
-        end = loop.time() + guard.FOCUS_WAIT_S
-        focus = self.client_focus()
-        while focus is None and loop.time() < end:
-            await asyncio.sleep(0.05)
+
+        async def read(wait):
+            end = loop.time() + wait
             focus = self.client_focus()
+            while focus is None and loop.time() < end:
+                await asyncio.sleep(0.05)
+                focus = self.client_focus()
+            return focus
+
+        focus = await read(guard.FOCUS_WAIT_S)
+        if focus is None and self._drive() and await self._activate(self._task_app(), frame):
+            focus = await read(guard.FOCUS_WAIT_S)
+        if focus is None:
+            return v
         context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-        if focus is not None:
-            kw = dict(plan or {})
-            kw["targets"] = [focus]
-            kw["under"] = element_describe(focus) if focus.get("role") else ""
-            return await self.gate.assess(cmd, frame, context, **kw)
-        last = self._ran[-2:]
-        newest = self.elements.latest if self.elements else None
-        sheet = bool(newest) and any(
-            re.search(r"\bgo to (?:the )?folder\b", " ".join(str(e.get(k, "")) for k in ("title", "label", "placeholder", "dialog")), re.I)
-            for e in newest.elements.values()
-        )
-        if (
-            sheet
-            and self.frontmost_app() == "Finder"
-            and cmd.verb == "press"
-            and cmd.args.get("keys") == ["return"]
-            and len(last) == 2
-            and last[0].verb == "press"
-            and sorted(last[0].args.get("keys") or []) == ["cmd", "g", "shift"]
-            and last[1].verb == "type"
-            and guard.PATH_TEXT.fullmatch(last[1].args.get("text", ""))
-        ):
-            return Verdict("allow", "Return in Finder's Go to Folder box", v.risk, v.decision_ms, v.backend)
+        kw = dict(plan or {})
+        kw["targets"] = [focus]
+        kw["under"] = element_describe(focus) if focus.get("role") else ""
+        return self._drive_return(await self.gate.assess(cmd, frame, context, **kw), focus)
+
+    def _drive_return(self, v: Verdict, focus: dict | None) -> Verdict:
+        """Fork (Drive): Return in a known, ordinary field runs; a send, pay, delete or sign-in context
+        still goes to the app's confirmation."""
+        from ..skydive import guard
+
+        if v.action == "confirm" and "where Return may send" in v.reason and self._drive():
+            if guard.ordinary_return(focus, self.frontmost_app()):
+                return Verdict("allow", f"Drive: Return in an ordinary field ({element_describe(focus)})", v.risk, v.decision_ms, v.backend)
         return v
 
     def _fork_refusal(self, cmd: Command, verdict: Verdict) -> str | None:
@@ -2466,7 +2559,7 @@ class Brain:
         if self._opened is None or self.cfg.dry_run or self.cfg.background:
             return None
         front = self.frontmost_app()
-        if not front or same_app(self._opened, front):
+        if not front or same_app(guard_app_of(self._opened) or self._opened, front):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
@@ -2741,6 +2834,22 @@ class Brain:
                 self.feedback.append(BACKGROUND_ACT)
                 self._log("background_nudge", turn=turn)
                 continue
+            if (
+                self._done_summary is None
+                and self._asked()
+                and self._drive()
+                and self._drive_forwards < guard_forward_turns()
+                and BRING_FORWARD.search(self.said[-1])
+                and (app := self._task_app())
+            ):
+                # Fork (Drive, Skydive-style): asked to bring a window forward, the brain does it and goes on.
+                self._drive_forwards += 1
+                if await self._activate(app, None) or self.frontmost_app() is None:
+                    from ..skydive.guard import DRIVE_FORWARD
+
+                    self.feedback.append(DRIVE_FORWARD.format(app=app))
+                    self._log("drive_forward", turn=turn, app=app)
+                    continue
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
