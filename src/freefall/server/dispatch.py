@@ -673,7 +673,15 @@ class SessionBrain(Brain):
         return result
 
     async def run(self, task):
-        result = await super().run(task)
+        try:
+            result = await super().run(task)
+        finally:
+            # Fork (skydive/remote.py): approvals armed for this task end with it.
+            s = self.executor.s
+            remote = getattr(s, "remote", None)
+            if remote is not None:
+                active = s.tasks.active()
+                remote.end_task(active.id if active is not None else None)
         await self.report_updates()
         return result
 

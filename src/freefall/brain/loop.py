@@ -1625,8 +1625,14 @@ class Brain:
             kw["under"] = element_describe(focus) if focus.get("role") else ""
             return await self.gate.assess(cmd, frame, context, **kw)
         last = self._ran[-2:]
+        newest = self.elements.latest if self.elements else None
+        sheet = bool(newest) and any(
+            re.search(r"\bgo to (?:the )?folder\b", " ".join(str(e.get(k, "")) for k in ("title", "label", "placeholder", "dialog")), re.I)
+            for e in newest.elements.values()
+        )
         if (
-            self.frontmost_app() == "Finder"
+            sheet
+            and self.frontmost_app() == "Finder"
             and cmd.verb == "press"
             and cmd.args.get("keys") == ["return"]
             and len(last) == 2

@@ -1801,7 +1801,11 @@ class Session:
                 self.idle()
                 self.validate_mode(self.mode)
                 await self.fresh()
-                confirmed = await self.brain().raw([p.line])
+                self.remote.resuming = p.task_id
+                try:
+                    confirmed = await self.brain().raw([p.line])
+                finally:
+                    self.remote.resuming = None
                 last = confirmed[-1] if confirmed else ""
                 return dict(ran="(ok" in last, lines=[last] if last else [])
             case "run_task":

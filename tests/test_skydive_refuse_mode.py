@@ -73,3 +73,48 @@ def test_hermes_mode_never_approves_a_password_field():
     assert p.kind == "needs_carlos"
     with pytest.raises(ValueError, match="only Carlos"):
         s.remote.resume(p.id, True)
+
+
+def _armed(task=1):
+    from freefall.skydive.remote import RemoteApprovals
+
+    t = {"id": task}
+    ap = RemoteApprovals(app=lambda: "Finder", task_id=lambda: t["id"])
+    asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9")))
+    (p,) = ap.pending.values()
+    ap.resume(p.id, True)
+    return ap, t
+
+
+def test_an_armed_approval_does_not_replay_in_another_task():
+    ap, t = _armed()
+    t["id"] = 2
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is False
+
+
+def test_an_armed_approval_expires_after_60_seconds(monkeypatch):
+    import time as _time
+
+    ap, t = _armed()
+    now = _time.time()
+    monkeypatch.setattr("freefall.skydive.remote.time.time", lambda: now + 61)
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is False
+
+
+def test_an_armed_approval_is_cleared_when_its_task_ends():
+    ap, t = _armed()
+    ap.end_task(1)
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is False
+
+
+def test_an_armed_approval_runs_once_in_its_task():
+    ap, t = _armed()
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is True
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is False
+
+
+def test_a_resume_runs_its_action_for_its_own_task_after_the_task_ended():
+    ap, t = _armed()
+    t["id"] = None  # the task is no longer active
+    ap.resuming = 1
+    assert asyncio.run(ap(SEND, Verdict("confirm", "risk 0.9"))) is True

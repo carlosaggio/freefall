@@ -32,12 +32,29 @@ CARLOS_ONLY = re.compile(
     r"wants to (?:make changes|control|access)",
     re.I,
 )
+# Wider than the English list: the gate's own multilingual detector, and money and wallet secrets.
+EXTRA_SENSITIVE = re.compile(
+    r"\b(pin|cvv|cvc|csc|iban|ssn|social security|seed phrase|recovery phrase|recovery key|mnemonic|wallet|private key)\b", re.I
+)
 CARLOS_APPS = frozenset({"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow"})
 SECURE_ROLES = ("AXSecureTextField",)
 # macOS's own autofill suggestions (Passwords, iCloud Keychain): choosing one makes macOS fill the field,
 # so the secret never passes through Freefall, a screenshot or the model.
 AUTOFILL = re.compile(r"^(?:use (?:password|passkey) for\b|(?:icloud )?keychain\b|passwords\b|use strong password\b|autofill\b)", re.I)
 AUTOFILL_ROLES = frozenset({"AXMenuItem", "AXButton", "AXRow", "AXCell", "AXStaticText"})
+# Processes that draw macOS's own AutoFill and Passwords UI. The client names an element's owning
+# process (`owner`, read from AX/CGWindow, never from the app's content); without it there is no bypass.
+AUTOFILL_OWNERS = frozenset({"com.apple.AutoFillPanelService", "com.apple.Passwords", "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent"})
+ARMED_TTL_S = 60.0
+
+
+def sensitive_text(text: str) -> bool:
+    from ..decide.local import readings
+    from ..safety.gate import SENSITIVE_FIELD
+
+    return bool(
+        CARLOS_ONLY.search(text) or EXTRA_SENSITIVE.search(text) or any(SENSITIVE_FIELD.search(r) for r in readings(text))
+    )
 
 
 @dataclass
@@ -81,42 +98,64 @@ class RemoteApprovals:
         task_id: Callable[[], int | None] = lambda: None,
         target_of: Callable[[Command], dict | None] = lambda cmd: command_element(cmd),
         ttl_s: float = 3600.0,
+        table: Callable[[], dict | None] = lambda: None,
     ):
-        self.app, self.task_id, self.target_of, self.ttl_s = app, task_id, target_of, ttl_s
+        self.app, self.task_id, self.target_of, self.ttl_s, self.table = app, task_id, target_of, ttl_s, table
         self.pending: dict[str, Pending] = {}
         self.by_task: dict[int, Pending] = {}
-        self.armed: dict[str, Pending] = {}  # digest -> the one approved action, once
+        self.armed: dict[str, tuple[Pending, float]] = {}  # digest -> (the one approved action, armed at), once
+        self.resuming: int | None = None  # the task a resume runs its one action for
 
-    @staticmethod
-    def autofill_choice(cmd: Command, target: dict | None, app: str | None) -> bool:
-        """Pressing macOS's autofill suggestion in an ordinary app (not in a system or authentication
-        dialog, where Touch ID or a password would be asked)."""
+    def autofill_choice(self, cmd: Command, target: dict | None, app: str | None) -> bool:
+        """Pressing macOS's own AutoFill suggestion: the element is owned by the system's AutoFill or
+        Passwords process (as the client read it from AX/CGWindow, not from the page), a real password
+        field is focused in the same table, and no system or authentication dialog is in front.
+        Anything else, a page that draws a lookalike included, is not this."""
         from ..commands import element_name
 
         if cmd.verb not in ("el_press", "click") or not target or (app or "") in CARLOS_APPS:
             return False
-        if target.get("role") not in AUTOFILL_ROLES or target.get("dialog"):
+        if target.get("owner") not in AUTOFILL_OWNERS or target.get("role") not in AUTOFILL_ROLES or target.get("dialog"):
             return False
-        return bool(AUTOFILL.search(element_name(target)))
+        if not AUTOFILL.search(element_name(target)):
+            return False
+        els = self.table() or {}
+        return any(
+            e.get("focused") is True and (e.get("subrole") in SECURE_ROLES or e.get("role") in SECURE_ROLES)
+            for e in els.values()
+        )
 
     def classify(self, cmd: Command, verdict, target: dict | None, app: str | None) -> str:
-        text = " ".join(
-            filter(None, [cmd.raw, getattr(verdict, "reason", ""), element_describe(target) if target else "", app or ""])
-        )
+        """needs_carlos: a system, permission or authentication dialog, a password field, or typing into
+        any field that reads as sensitive (in any language the gate knows). Else needs_approval."""
+        from ..commands import element_names
+
         t = target or {}
-        if (app or "") in CARLOS_APPS or t.get("role") in SECURE_ROLES or t.get("subrole") in SECURE_ROLES or CARLOS_ONLY.search(text):
+        if (app or "") in CARLOS_APPS or t.get("role") in SECURE_ROLES or t.get("subrole") in SECURE_ROLES:
             return "needs_carlos"
+        if t.get("dialog") and CARLOS_ONLY.search(str(t["dialog"])):
+            return "needs_carlos"
+        if cmd.verb in ("type", "el_type"):
+            names = " ".join(element_names(t)) if t else ""
+            if sensitive_text(" ".join(filter(None, [names, getattr(verdict, "reason", "")]))) or not t:
+                return "needs_carlos"  # typing where the field is sensitive, or not known at all
         return "needs_approval"
 
     async def __call__(self, cmd: Command, verdict) -> bool:
         digest = _digest(cmd.raw)
-        armed = self.armed.pop(digest, None)
-        if armed is not None and armed.kind == "needs_approval":
-            if armed.app == self.app() and target_still_there(
-                [armed.target] if armed.target else [], [self.target_of(cmd)] if armed.target else []
+        entry = self.armed.pop(digest, None)
+        if entry is not None:
+            armed, at = entry
+            # Bound to its task, its app, its target and this exact line, for ARMED_TTL_S, once.
+            if (
+                armed.kind == "needs_approval"
+                and time.time() - at <= ARMED_TTL_S
+                and armed.task_id == (self.resuming if self.resuming is not None else self.task_id())
+                and armed.app == self.app()
+                and target_still_there([armed.target] if armed.target else [], [self.target_of(cmd)] if armed.target else [])
             ):
                 return True
-            return False  # the target changed since the approval: refuse
+            return False  # another task, stale, or the target changed since the approval: refuse
         target, app = self.target_of(cmd), self.app()
         if self.autofill_choice(cmd, target, app):
             return True
@@ -150,8 +189,13 @@ class RemoteApprovals:
             raise ValueError("not approved; nothing ran")
         if p.kind != "needs_approval":
             raise ValueError("only Carlos can do this on the Mac itself (password, sign-in or a system dialog)")
-        self.armed[p.digest] = p
+        self.armed[p.digest] = (p, time.time())
         return p
+
+    def end_task(self, task_id: int | None) -> None:
+        """A task ended: its approvals, armed or waiting, go with it."""
+        self.armed = {d: (p, at) for d, (p, at) in self.armed.items() if p.task_id != task_id}
+
 
 
 def screen_locked() -> bool | None:

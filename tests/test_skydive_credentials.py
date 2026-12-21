@@ -24,13 +24,33 @@ def approvals(app="Safari"):
 
 def ask(ap, line, table=LOGIN, reason="target is risky"):
     t = ElementTable("t", 1, W, H, dict(table))
+    ap.table = lambda: t.elements
     cmd = parse_line(line, width=W, height=H, elements=t)
     return asyncio.run(ap(cmd, Verdict("confirm", reason)))
 
 
-def test_choosing_the_autofill_suggestion_is_allowed():
+SYSTEM_AUTOFILL = dict(LOGIN)
+SYSTEM_AUTOFILL[2] = dict(LOGIN[2], focused=True)
+SYSTEM_AUTOFILL[3] = dict(LOGIN[3], owner="com.apple.AutoFillPanelService")
+
+
+def test_choosing_the_system_autofill_suggestion_is_allowed():
     ap = approvals()
-    assert ask(ap, "press #3") is True and not ap.pending
+    assert ask(ap, "press #3", table=SYSTEM_AUTOFILL) is True and not ap.pending
+
+
+def test_page_content_imitating_the_suggestion_needs_approval():
+    # A web page draws its own "Use password for ..." item: no system owner, so no bypass.
+    ap = approvals()
+    assert ask(ap, "press #3") is False
+    assert next(iter(ap.pending.values())).kind == "needs_approval"
+
+
+def test_a_page_claiming_a_system_owner_without_a_focused_password_field_needs_approval():
+    table = dict(SYSTEM_AUTOFILL)
+    table[2] = dict(LOGIN[2])  # no focused secure field
+    ap = approvals()
+    assert ask(ap, "press #3", table=table) is False
 
 
 def test_typing_into_the_password_field_needs_carlos():
@@ -58,7 +78,16 @@ def test_a_tcc_like_dialog_needs_carlos():
 
 def test_an_autofill_lookalike_in_a_system_dialog_is_not_allowed():
     ap = approvals(app="SecurityAgent")
-    assert ask(ap, "press #3") is False
+    assert ask(ap, "press #3", table=SYSTEM_AUTOFILL) is False
+
+
+@pytest.mark.parametrize("name", ["Contraseña", "Mot de passe", "Passwort", "PIN", "CVV", "IBAN", "SSN", "Recovery phrase", "Seed phrase", "Mnemonic", "Wallet"])
+def test_sensitive_fields_in_any_language_need_carlos_and_keep_no_text(name):
+    table = {8: {"role": "AXTextField", "title": name, "x": 100, "y": 100, "w": 300, "h": 30}}
+    ap = approvals()
+    assert ask(ap, 'type #8 "secret-value-123"', table=table) is False
+    (p,) = ap.pending.values()
+    assert p.kind == "needs_carlos" and p.line == "" and "secret-value-123" not in str(p.public())
 
 
 def test_a_secure_field_value_never_reaches_the_table():

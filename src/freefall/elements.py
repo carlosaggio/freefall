@@ -183,6 +183,12 @@ def parse_table(data: dict) -> ElementTable:
                 el[k] = v
         if e.get("enabled") is False:
             el["enabled"] = False
+        # Fork: set by the client from AX/CGWindow (owning process, focus), never from the app's content.
+        owner = _clean_text(e.get("owner"))
+        if owner:
+            el["owner"] = owner[:128]
+        if e.get("focused") is True:
+            el["focused"] = True
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el
