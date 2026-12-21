@@ -3,6 +3,8 @@
 #   sh macbook-setup.sh            make the token (once) and install the launch agent, not started
 #   sh macbook-setup.sh --start    also start it (needs a Freefall build with the Tailscale listen check)
 #   sh macbook-setup.sh --off      stop and remove the launch agent (the token stays in the Keychain)
+# --start also writes mcp_allowed_sources (the mini's Tailscale address, FREEFALL_MCP_PEER to change it) to the
+# user config if it is missing: any other peer is refused before its token is looked at.
 # The link is Freefall's own MCP server over streamable HTTP, listening only on this Mac's Tailscale
 # address (Freefall refuses any other address), behind a 43-character bearer token. The mini makes the
 # token (mini-pair.sh), keeps it in its Keychain and sends it here through SSH into a 0600 file, which
@@ -47,6 +49,11 @@ with open(plist, "wb") as f:
                    "StandardOutPath": home + "/.freefall/remote-mcp.log", "StandardErrorPath": home + "/.freefall/remote-mcp.log"}, f)
 PY
 if [ "${1:-}" = "--start" ]; then
+  # Only the mini's Tailscale address may connect (refused before the token is checked).
+  PEER="${FREEFALL_MCP_PEER:-100.75.127.16}"
+  CFG="$HOME/.config/freefall/config.toml"
+  mkdir -p "$(dirname "$CFG")"; touch "$CFG"; chmod 600 "$CFG"
+  grep -q '^mcp_allowed_sources' "$CFG" || printf 'mcp_allowed_sources = ["%s"]   # the Mac mini (Hermes), Tailscale only\n' "$PEER" >> "$CFG"
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
   echo "remote link on: http://$IP:8766/mcp (tailnet only, token in the Keychain)"

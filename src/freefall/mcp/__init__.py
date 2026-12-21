@@ -22,15 +22,24 @@ Mode = Literal["dry-run", "background", "drive", "guide"]
 
 
 class LocalHTTP(FastMCP):
+    # Fork: peers allowed to connect (exact IP addresses); None = any peer (loopback binding only).
+    allowed_sources: list[str] | None = None
+
     def streamable_http_app(self):
         token = os.environ.get("FREEFALL_MCP_TOKEN", "")
         if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
             raise ValueError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
         expected = ("Bearer " + token).encode()
+        allowed = set(self.allowed_sources) if self.allowed_sources is not None else None
         app = super().streamable_http_app()
 
         def authenticate(next_app):
             async def handle(scope, receive, send):
+                if scope["type"] == "http" and allowed is not None:
+                    peer = (scope.get("client") or ("", 0))[0]
+                    if peer not in allowed:
+                        # Fork: an unlisted peer is refused before its token is looked at.
+                        return await Response(status_code=403)(scope, receive, send)
                 if scope["type"] == "http":
                     values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
                     if len(values) != 1 or not hmac.compare_digest(values[0], expected):
@@ -113,7 +122,7 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
-def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
+def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sources=None):
     bridge = bridge or Bridge()
 
     @asynccontextmanager
@@ -133,6 +142,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         stateless_http=http,
         lifespan=None if http else lifespan,
     )
+    if http:
+        m.allowed_sources = list(allowed_sources) if allowed_sources is not None else None
 
     @m.tool()
     async def freefall_observe():
@@ -229,12 +240,17 @@ def run(http):
 
     if not allowed_listen_host(host):
         raise ValueError("MCP HTTP requires 127.0.0.1 or this Mac's own Tailscale address")
+    sources = list(getattr(load_config(), "mcp_allowed_sources", []) or [])
+    if host != "127.0.0.1" and not sources:
+        raise ValueError("a Tailscale binding needs mcp_allowed_sources (the peers' Tailscale addresses) in the user config")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
         bridge = Bridge()
         try:
-            await build(bridge, host, int(port), http=True).run_streamable_http_async()
+            await build(
+                bridge, host, int(port), http=True, allowed_sources=sources if host != "127.0.0.1" else None
+            ).run_streamable_http_async()
         finally:
             await bridge.close()
 

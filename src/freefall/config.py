@@ -104,6 +104,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "claude_bin",
         "approval",
         "route_order",
+        "mcp_allowed_sources",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -218,6 +219,8 @@ class Config:
     ax_first: bool = True  # plan on the element table alone when it names the targets
     batch_predictable: bool = True  # the planner writes every predictable line of a step at once
     learned_routines: bool = True  # replay a request seen before with no model call (in memory, per session)
+    # Fork: peers (Tailscale IP addresses) that may reach `freefall mcp --http <tailnet ip>`; refused before the token.
+    mcp_allowed_sources: list[str] = field(default_factory=list)
     route_order: list[str] = field(default_factory=list)  # provider specs for `routes:`, first that is not resting
     claude_bin: str = ""  # absolute path to a trusted `claude` CLI; "" = the usual install folders
     approval: str = "app"  # app: confirm in the app; remote: one-time codes; refuse: never ask, refuse what would ask;
