@@ -131,3 +131,19 @@ def test_the_apps_pick_leads_the_chain():
     assert [r.name for r in get_provider("chatgpt:", cfg).routes] == ["chatgpt:default", "anthropic:claude-haiku-5-5"]
     assert get_provider("openrouter:x/y", cfg).name == "openrouter:x/y"  # not listed: unchanged
     assert get_provider("anthropic:claude-haiku-5-5", Config()).name == "anthropic:claude-haiku-5-5"
+
+
+def test_the_app_brain_starts_with_carloss_defaults(monkeypatch, tmp_path):
+    import sys
+
+    from freefall import config as c
+
+    monkeypatch.setattr(c, "CONFIG_PATHS", [tmp_path / "none.toml"])
+    assert c.load_config().approval == "app"  # a checkout: upstream defaults
+    monkeypatch.setattr(sys, "executable", "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3")
+    cfg = c.load_config()
+    assert cfg.provider == "chatgpt:" and cfg.route_order[0] == "chatgpt:" and cfg.approval == "refuse"
+    assert cfg.drive_allowed is True and cfg.decider == "fast:chatgpt:"
+    (tmp_path / "user.toml").write_text('approval = "app"\n')
+    monkeypatch.setattr(c, "CONFIG_PATHS", [tmp_path / "user.toml"])
+    assert c.load_config().approval == "app"  # a config file still wins

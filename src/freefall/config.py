@@ -548,6 +548,29 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
     cfg.provider = app
 
 
+# Fork (carlos/skydive-grade): what the app's bundled brain starts with when no config file says
+# otherwise (Carlos, 21 Dec 2026). The ChatGPT plan through his Codex sign-in first, then the Anthropic
+# API on his plan credit (key in Settings > Models), each moving on quietly at a billing or usage limit.
+# Nothing asks: what the gate would confirm is refused. Drive may be picked in the app.
+FORK_APP_DEFAULTS = (
+    ("provider", "chatgpt:"),
+    ("route_order", ["chatgpt:", "anthropic:claude-haiku-5-5@low"]),
+    ("decider", "fast:chatgpt:"),
+    ("allowed_providers", ["chatgpt", "anthropic"]),
+    ("allowed_deciders", ["fast:chatgpt:"]),
+    ("risk_timeout_s", 8.0),
+    ("approval", "refuse"),
+    ("drive_allowed", True),
+)
+
+
+def bundled_brain() -> bool:
+    """True in the brain bundled inside Freefall.app (never in a checkout's venv)."""
+    import sys
+
+    return "/Contents/Resources/brain/" in (sys.executable or "") + "/"
+
+
 def load_config(
     path: str | Path | None = None,
     overrides: dict[str, Any] | None = None,
@@ -558,6 +581,9 @@ def load_config(
     --app-provider`): see `_app_provider`."""
     cfg = Config()
     named: set[str] = set()
+    if path is None and bundled_brain():
+        # Fork: the app's own defaults for Carlos's build, below every config file and variable.
+        _apply(cfg, dict(FORK_APP_DEFAULTS))
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if not p.is_file():
