@@ -27,13 +27,17 @@ from .guard import target_still_there
 # What only Carlos does: secrets, signing in, and the system's own permission and authentication dialogs.
 CARLOS_ONLY = re.compile(
     r"pass(?:word|code|phrase)|credential|secret|api[\s_-]?key|\btoken\b|one[\s-]?time code|\botp\b|2fa|"
-    r"sign(?:ing)?[\s-]?in|log(?:ging)?[\s-]?in|touch id|keychain|authenticat|administrator|"
+    r"touch id|keychain|authenticat|administrator|"
     r"privacy (?:&|and) security|screen (?:& system audio )?recording|accessibility|full disk access|"
     r"wants to (?:make changes|control|access)",
     re.I,
 )
 CARLOS_APPS = frozenset({"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow"})
 SECURE_ROLES = ("AXSecureTextField",)
+# macOS's own autofill suggestions (Passwords, iCloud Keychain): choosing one makes macOS fill the field,
+# so the secret never passes through Freefall, a screenshot or the model.
+AUTOFILL = re.compile(r"^(?:use (?:password|passkey) for\b|(?:icloud )?keychain\b|passwords\b|use strong password\b|autofill\b)", re.I)
+AUTOFILL_ROLES = frozenset({"AXMenuItem", "AXButton", "AXRow", "AXCell", "AXStaticText"})
 
 
 @dataclass
@@ -83,11 +87,24 @@ class RemoteApprovals:
         self.by_task: dict[int, Pending] = {}
         self.armed: dict[str, Pending] = {}  # digest -> the one approved action, once
 
+    @staticmethod
+    def autofill_choice(cmd: Command, target: dict | None, app: str | None) -> bool:
+        """Pressing macOS's autofill suggestion in an ordinary app (not in a system or authentication
+        dialog, where Touch ID or a password would be asked)."""
+        from ..commands import element_name
+
+        if cmd.verb not in ("el_press", "click") or not target or (app or "") in CARLOS_APPS:
+            return False
+        if target.get("role") not in AUTOFILL_ROLES or target.get("dialog"):
+            return False
+        return bool(AUTOFILL.search(element_name(target)))
+
     def classify(self, cmd: Command, verdict, target: dict | None, app: str | None) -> str:
         text = " ".join(
             filter(None, [cmd.raw, getattr(verdict, "reason", ""), element_describe(target) if target else "", app or ""])
         )
-        if (app or "") in CARLOS_APPS or (target or {}).get("role") in SECURE_ROLES or CARLOS_ONLY.search(text):
+        t = target or {}
+        if (app or "") in CARLOS_APPS or t.get("role") in SECURE_ROLES or t.get("subrole") in SECURE_ROLES or CARLOS_ONLY.search(text):
             return "needs_carlos"
         return "needs_approval"
 
@@ -101,9 +118,17 @@ class RemoteApprovals:
                 return True
             return False  # the target changed since the approval: refuse
         target, app = self.target_of(cmd), self.app()
+        if self.autofill_choice(cmd, target, app):
+            return True
+        kind = self.classify(cmd, verdict, target, app)
+        action, line = describe_command(cmd), cmd.raw
+        if kind == "needs_carlos" or cmd.verb in ("type", "el_type"):
+            # Typed text may be a secret the model guessed or copied: it never leaves in the outcome.
+            what = element_describe(target) if target else "the focused field"
+            action = f"type {len(cmd.args.get('text', ''))} characters into {what}" if cmd.verb in ("type", "el_type") else action
+            line = line if kind == "needs_approval" else ""
         p = Pending(
-            secrets.token_hex(6), self.task_id(), self.classify(cmd, verdict, target, app), describe_command(cmd),
-            cmd.raw, app, target, getattr(verdict, "reason", ""), digest,
+            secrets.token_hex(6), self.task_id(), kind, action, line, app, target, getattr(verdict, "reason", ""), digest,
         )
         self.pending[p.id] = p
         if p.task_id is not None:
