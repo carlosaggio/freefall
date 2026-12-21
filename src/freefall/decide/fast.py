@@ -141,6 +141,8 @@ def create(spec_rest: str, config):
         from ..config import ConfigError
 
         raise ConfigError("fast: needs a provider spec, e.g. fast:claude-cli:haiku")
-    primary = StructuredDecider(get_provider(primary_spec, config))
+    # No route chain under the safety check: the ChatGPT plan's Codex lock-down returns command lines,
+    # not JSON answers (measured 21 Dec). A failed check goes to the fallback, else the offline check.
+    primary = StructuredDecider(get_provider(primary_spec, config, chain=False))
     fallback = get_decider(fallback_spec.strip(), config) if fallback_spec.strip() else None
     return FastSlotDecider(primary, fallback)

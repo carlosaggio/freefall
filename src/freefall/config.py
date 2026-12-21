@@ -549,13 +549,15 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
 
 
 # Fork (carlos/skydive-grade): what the app's bundled brain starts with when no config file says
-# otherwise (Carlos, 21 Dec 2026). The ChatGPT plan through his Codex sign-in first, then the Anthropic
-# API on his plan credit (key in Settings > Models), each moving on quietly at a billing or usage limit.
+# otherwise (Carlos, 21 Dec 2026). The Anthropic API on his plan credit first (key in Settings > Models),
+# then the ChatGPT plan through his Codex sign-in, each moving on quietly at a billing or usage limit.
 # Nothing asks: what the gate would confirm is refused. Drive may be picked in the app.
-FORK_DECIDER = "fast:anthropic:claude-haiku-5-5@low||structured:chatgpt:"
+FORK_DECIDER = "fast:anthropic:claude-haiku-5-5@low"
 FORK_APP_DEFAULTS = (
-    ("provider", "chatgpt:"),
-    ("route_order", ["chatgpt:", "anthropic:claude-haiku-5-5@low"]),
+    # Measured 21 Dec on the MacBook: the ChatGPT plan answers a one-line planner turn in 4.3-8.1 s (first
+    # token 2.7-6.1 s), so the credit-funded Haiku 5.5 leads and the plan takes over when the credit runs out.
+    ("provider", "anthropic:claude-haiku-5-5@low"),
+    ("route_order", ["anthropic:claude-haiku-5-5@low", "chatgpt:"]),
     # The safety check: Haiku 5.5 on the credit (fast, about USD 0.10 per million input tokens), the
     # ChatGPT plan when it cannot answer.
     ("decider", FORK_DECIDER),
