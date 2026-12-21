@@ -589,6 +589,8 @@ def load_config(
     if path is None and bundled_brain():
         # Fork: the app's own defaults for Carlos's build, below every config file and variable.
         _apply(cfg, dict(FORK_APP_DEFAULTS))
+        # The app starts the brain with / as its folder (read-only): run logs go to an absolute folder.
+        cfg.runs_dir = str(Path.home() / "Library" / "Application Support" / "Freefall" / "runs")
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if not p.is_file():
@@ -635,6 +637,8 @@ def load_config(
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():
         raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if bundled_brain() and cfg.runs_dir.strip() and not Path(cfg.runs_dir).expanduser().is_absolute():
+        cfg.runs_dir = str(Path.home() / "Library" / "Application Support" / "Freefall" / cfg.runs_dir)
     if not cfg.runs_dir.strip():
         raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
     # A zero-length deque silently drops every frame. A turn needs at least one.

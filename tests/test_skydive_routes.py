@@ -172,3 +172,15 @@ def test_the_last_route_without_a_key_still_reports_it():
     chain = RouteChain([Stub("a", error=ProviderError("no Anthropic API key"))], RestBook(None))
     with pytest.raises(ProviderError, match="no Anthropic API key"):
         run(chain)
+
+
+def test_the_app_brain_writes_run_logs_to_an_absolute_folder(monkeypatch, tmp_path):
+    import sys
+    from pathlib import Path
+
+    from freefall import config as c
+
+    (tmp_path / "user.toml").write_text('log_sessions = true\nruns_dir = "runs"\n')
+    monkeypatch.setattr(c, "CONFIG_PATHS", [tmp_path / "user.toml"])
+    monkeypatch.setattr(sys, "executable", "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3")
+    assert Path(c.load_config().runs_dir).is_absolute()

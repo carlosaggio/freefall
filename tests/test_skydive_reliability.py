@@ -209,3 +209,52 @@ def test_batching_note_reaches_the_planner_only_when_on():
 
 def _unused():
     return Frame, DISPLAY
+
+
+def test_a_line_after_open_waits_for_the_app_to_show():
+    import time as _t
+
+    brain, provider, backend, _ = make(['open "Calculator"\nclick 10 10\n', 'done "x"\n'], dry_run=False, early_done_threshold=None)
+    run = brain.executor.execute
+    seen = {}
+
+    async def execute(cmd, frame):
+        if cmd.verb == "open":
+            from freefall.act.executor import ExecResult
+
+            async def show():
+                await asyncio.sleep(0.3)
+                brain.ring.push(Frame(b"\xff\xd8calc", 1280, 831, brain.clock.now(), display=DISPLAY))
+
+            asyncio.ensure_future(show())
+            seen["open"] = _t.monotonic()
+            return ExecResult(cmd, posted_t=brain.clock.now())
+        seen.setdefault("click", _t.monotonic())
+        return await run(cmd, frame)
+
+    brain.executor.execute = execute
+    asyncio.run(brain.run("open Calculator"))
+    assert seen["click"] - seen["open"] >= 0.25  # waited for the window, not the full 1.5 s cap
+    assert seen["click"] - seen["open"] < 1.4
+
+
+def test_background_bring_forward_question_gets_one_more_turn():
+    # The recorded live run (21 Dec): open, then "bring it to the front", then the task ended with nothing done.
+    script = [
+        'open "Calculator"\n',
+        'say "Calculator opened behind the other windows. Please bring it to the front so I can click its buttons."\n',
+        'type "12*34"\npress return\n',
+        'done "12 x 34 = 408"\n',
+    ]
+    brain, provider, backend, _ = make(script, dry_run=False, background=True, early_done_threshold=None, max_turns=6,
+                                       decider=FakeDecider({"risk": 0, "step_done": 0.95}))
+    result = asyncio.run(brain.run("open Calculator and compute 12 times 34"))
+    assert result.status == "done"
+    assert any(e.kind == "unicode" for e in backend.posted)
+    told = provider.calls[2]["messages"][1].content
+    assert "in Background mode it stays behind on purpose" in told
+
+
+def test_outside_background_a_question_still_hands_over():
+    brain, provider, backend, _ = make(['say "Please bring it to the front."\n', 'done "x"\n'], dry_run=False)
+    assert asyncio.run(brain.run("x")).status == "asked"

@@ -103,6 +103,12 @@ RETARGET_POLL_S = 0.05
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
+OPEN_SETTLE_S = 1.5
+BRING_FORWARD = re.compile(r"\b(bring|brought|switch|move)\b.{0,40}\b(front|forward|foreground)\b|\bbehind\b", re.I)
+BACKGROUND_ACT = (
+    "Do not ask the user to bring the app forward: in Background mode it stays behind on purpose, and your "
+    "keys and typing go to it. Do the task with the keyboard (type, press) or with element ids, then write done."
+)  # fork: the longest a line after a successful `open` waits for the screen to change
 REFUSED_STUCK = "every line was refused"
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
@@ -561,6 +567,7 @@ class Brain:
         self.routines = None  # skydive.learned.RoutineBook, set by the caller
         self.learning = None  # tasks.routines.Recording of the run in progress (learned routines)
         self.planner_calls = 0  # model round trips of the planner this run
+        self._background_nudged = False  # one extra turn after "bring it forward" in Background
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1554,6 +1561,10 @@ class Brain:
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
+        if cmd.verb == "open" and res.error is None and not self.cfg.dry_run and cmd.verb in MUTATING:
+            # Fork: wait (bounded) for the opened app to show, so the next line does not click into a
+            # window that is not there yet (live test, 21 Dec: the first click after open failed).
+            await self.ring.wait_change_after(timing.dispatched_t, OPEN_SETTLE_S)
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -2629,6 +2640,19 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if (
+                self._done_summary is None
+                and self._asked()
+                and self.cfg.background
+                and not self._background_nudged
+                and BRING_FORWARD.search(self.said[-1])
+            ):
+                # Fork (live run, 21 Dec): in Background the app stays behind by design; asking the user
+                # to bring it forward ended the task with nothing done. One more turn, told how to act.
+                self._background_nudged = True
+                self.feedback.append(BACKGROUND_ACT)
+                self._log("background_nudge", turn=turn)
+                continue
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
