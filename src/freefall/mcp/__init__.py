@@ -126,13 +126,18 @@ class Bridge:
                 response = json.loads(await reader.readline())
             finally:
                 writer.close()
-            if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
+            # Fork: a running brain whose app is not connected (offline, reconnecting) or that
+            # refuses the token is an error, never a silent local dry-run that reports false success.
+            if response.get("error") == "unauthorized":
+                raise ValueError("app not connected: the brain refused this link's token (restart the link)")
+            if response.get("offline"):
+                raise ValueError("app not connected: open Freefall, then try again")
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:
                 await self.close()
                 return response["value"]
+            raise ValueError("app not connected: no answer from the brain")
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)

@@ -3,6 +3,9 @@ socket's uid and token checks, MCP over stdio only, and Dry-run as the MCP
 default. No network, no real channel."""
 
 import asyncio
+import json
+import tempfile
+from pathlib import Path
 import os
 import socket
 import sys
@@ -184,7 +187,7 @@ def test_mcp_http_is_refused(monkeypatch):
         mcp.run("127.0.0.1:8766")
 
 
-def test_mcp_run_task_defaults_to_dry_run(monkeypatch):
+def test_mcp_run_task_uses_the_apps_current_mode(monkeypatch):
     from freefall.config import Config
     from freefall.server.session import Session
 
@@ -196,8 +199,78 @@ def test_mcp_run_task_defaults_to_dry_run(monkeypatch):
         return {"task_id": 1}
 
     monkeypatch.setattr(s, "start", start)
-    s.local = False
+    s.local, s.mode = False, "drive"
     asyncio.run(s.call("run_task", text="open notes"))
-    assert seen["mode"] == "dry-run"
+    assert seen.get("mode") in (None, "drive")  # no mode named: the app's own mode applies
     asyncio.run(s.call("run_task", text="open notes", mode="background"))
     assert seen["mode"] == "background"
+
+
+def _bridge_with_socket(tmp_path, monkeypatch, reply):
+    from freefall import mcp
+
+    path = tmp_path / "control-8766.sock"
+    monkeypatch.setattr(mcp, "socket_path", lambda port: path)
+
+    async def go():
+        async def handle(r, w):
+            await r.readline()
+            w.write((json.dumps(reply) + "\n").encode())
+            await w.drain()
+            w.close()
+
+        server = await asyncio.start_unix_server(handle, str(path))
+        async with server:
+            b = mcp.Bridge()
+            try:
+                return await b.call("run_task", text="x")
+            finally:
+                await b.close()
+
+    return asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets")
+def test_an_offline_app_is_an_error_never_a_silent_dry_run(tmp_path, monkeypatch):
+    short = Path(tempfile.mkdtemp(dir="/tmp"))
+    with pytest.raises(ValueError, match="app not connected"):
+        _bridge_with_socket(short, monkeypatch, {"offline": True})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets")
+def test_a_refused_token_is_an_error_never_a_silent_dry_run(tmp_path, monkeypatch):
+    short = Path(tempfile.mkdtemp(dir="/tmp"))
+    with pytest.raises(ValueError, match="app not connected"):
+        _bridge_with_socket(short, monkeypatch, {"error": "unauthorized"})
+
+
+def test_drive_over_mcp_needs_the_apps_consent_and_drive_allowed(monkeypatch):
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    def session(allowed, consent):
+        s = Session(Config(drive_allowed=allowed))
+        s.local, s.modes, s.consent = False, {"dry-run", "drive", "background"}, consent
+        seen = {}
+
+        real = s.start
+
+        async def start(**kw):
+            seen.update(kw)
+            s.validate_mode(kw.get("mode") or s.mode)
+            if kw.get("mcp") and kw.get("mode") == "drive" and not s.cfg.drive_allowed:
+                return await real(**kw)  # the real check raises
+            return {"task_id": 1}
+
+        monkeypatch.setattr(s, "start", start)
+        return s, seen
+
+    s, seen = session(True, True)
+    asyncio.run(s.call("run_task", text="x", mode="drive"))
+    assert seen["mode"] == "drive"
+    s, seen = session(True, False)
+    with pytest.raises(ValueError, match="consent"):
+        asyncio.run(s.call("run_task", text="x", mode="drive"))
+    s, seen = session(False, True)
+    with pytest.raises(ValueError, match="drive_allowed"):
+        asyncio.run(s.call("run_task", text="x", mode="drive"))

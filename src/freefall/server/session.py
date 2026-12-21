@@ -1120,7 +1120,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1128,6 +1128,14 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if (
+            mcp
+            and mode == "drive"
+            and getattr(self.cfg, "drive_allowed", False) is not True
+            and not scripted(provider or self.cfg.provider)  # a scripted model is refused below (DryRunOnly)
+        ):
+            # Fork: Drive asked by an MCP caller also needs drive_allowed in the user's config.
+            raise ValueError("drive over MCP needs drive_allowed = true in the user config")
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1813,11 +1821,10 @@ class Session:
                 return dict(ran="(ok" in last, lines=[last] if last else [])
             case "run_task":
                 args.pop("user", None)
-                # Fork: a task an MCP caller starts runs in Dry-run unless it
-                # names a mode; Drive only by that explicit switch (and the
-                # app's consent, as before).
-                if args.get("mode") is None:
-                    args["mode"] = "dry-run"
+                # Fork: no mode named means the app's current mode (upstream). Drive asked by an
+                # MCP caller also needs drive_allowed in the user's config, besides the app's
+                # own Drive consent (validate_mode).
+                args["mcp"] = True
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.
