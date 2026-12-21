@@ -1,22 +1,34 @@
 #!/bin/sh
 # Hermes-to-Freefall link, MacBook side (fork carlos/skydive-grade).
-#   sh macbook-setup.sh            make the token (once) and install the launch agent, not started
+#   sh macbook-setup.sh [--port N]           install the launch agent, not started (link port, default 8781)
 #   sh macbook-setup.sh --start    also start it (needs a Freefall build with the Tailscale listen check)
 #   sh macbook-setup.sh --off      stop and remove the launch agent (the token stays in the Keychain)
-# --start also writes mcp_allowed_sources (the mini's Tailscale address, FREEFALL_MCP_PEER to change it) to the
-# user config if it is missing: any other peer is refused before its token is looked at.
+# The link allows only the mini's Tailscale address (FREEFALL_MCP_PEER), checked before the token, and only
+# the Host <tailnet ip>:<port>. FREEFALL_PORT names the app's brain port (8765 on the MacBook).
 # The link is Freefall's own MCP server over streamable HTTP, listening only on this Mac's Tailscale
 # address (Freefall refuses any other address), behind a 43-character bearer token. The mini makes the
 # token (mini-pair.sh), keeps it in its Keychain and sends it here through SSH into a 0600 file, which
 # the launch agent moves into this Mac's login Keychain on its first start. Never printed.
 set -eu
+LINK_PORT="${FREEFALL_MCP_LINK_PORT:-8781}"   # the MCP link (8766 is taken on the MacBook)
+BRAIN_PORT="${FREEFALL_PORT:-8765}"           # the app's brain, whose control socket the link uses
+PEER="${FREEFALL_MCP_PEER:-100.75.127.16}"    # the Mac mini (Hermes): the only peer allowed
+ACTION=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --port) LINK_PORT="$2"; shift 2;;
+    --start|--off) ACTION="$1"; shift;;
+    *) echo "unknown argument: $1"; exit 2;;
+  esac
+done
+case "$LINK_PORT" in ''|*[!0-9]*) echo "bad port"; exit 2;; esac
 SVC=freefall-remote-mcp
 LABEL=com.carlos.freefall-remote-mcp
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APP=/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 [ -x "$TS" ] || TS="$(command -v tailscale || true)"
-if [ "${1:-}" = "--off" ]; then
+if [ "$ACTION" = "--off" ]; then
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   rm -f "$PLIST" "$HOME/.freefall/remote-mcp.sh"
   echo "remote link off"; exit 0
@@ -36,8 +48,8 @@ if [ -s "\$IMPORT" ]; then
   awk 'NF==1 && length(\$0)>=32 {print "add-generic-password -U -s $SVC -a freefall -w " \$0}' "\$IMPORT" | security -i >/dev/null && rm -f "\$IMPORT"
 fi
 FREEFALL_MCP_TOKEN="\$(security find-generic-password -s $SVC -a freefall -w)" || exit 1
-export FREEFALL_MCP_TOKEN FREEFALL_MCP_ALLOW_HTTP=1
-exec "$APP" -I -m freefall mcp --http $IP:8766
+export FREEFALL_MCP_TOKEN FREEFALL_MCP_ALLOW_HTTP=1 FREEFALL_PORT=$BRAIN_PORT FREEFALL_MCP_ALLOW_FROM=$PEER
+exec "$APP" -I -m freefall mcp --http $IP:$LINK_PORT
 SH
 chmod 700 "$HOME/.freefall/remote-mcp.sh"
 "$APP" -I - "$PLIST" "$LABEL" "$HOME" <<'PY'
@@ -48,15 +60,10 @@ with open(plist, "wb") as f:
                    "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 15,
                    "StandardOutPath": home + "/.freefall/remote-mcp.log", "StandardErrorPath": home + "/.freefall/remote-mcp.log"}, f)
 PY
-if [ "${1:-}" = "--start" ]; then
-  # Only the mini's Tailscale address may connect (refused before the token is checked).
-  PEER="${FREEFALL_MCP_PEER:-100.75.127.16}"
-  CFG="$HOME/.config/freefall/config.toml"
-  mkdir -p "$(dirname "$CFG")"; touch "$CFG"; chmod 600 "$CFG"
-  grep -q '^mcp_allowed_sources' "$CFG" || printf 'mcp_allowed_sources = ["%s"]   # the Mac mini (Hermes), Tailscale only\n' "$PEER" >> "$CFG"
+if [ "$ACTION" = "--start" ]; then
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
-  echo "remote link on: http://$IP:8766/mcp (tailnet only, token in the Keychain)"
+  echo "remote link on: http://$IP:$LINK_PORT/mcp (tailnet only, peer $PEER only, token in the Keychain)"
 else
   echo "remote link installed, not started (run with --start after the next Freefall build)"
 fi

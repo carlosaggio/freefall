@@ -11,6 +11,7 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
@@ -31,10 +32,16 @@ class LocalHTTP(FastMCP):
             raise ValueError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
         expected = ("Bearer " + token).encode()
         allowed = set(self.allowed_sources) if self.allowed_sources is not None else None
+        bind = f"{self.settings.host}:{self.settings.port}".encode()
         app = super().streamable_http_app()
 
         def authenticate(next_app):
             async def handle(scope, receive, send):
+                if scope["type"] == "http":
+                    hosts = [v for k, v in scope["headers"] if k.lower() == b"host"]
+                    if len(hosts) != 1 or hosts[0] != bind:
+                        # Fork: DNS rebinding check, the bind address and port exactly (also before auth).
+                        return await Response(status_code=421)(scope, receive, send)
                 if scope["type"] == "http" and allowed is not None:
                     peer = (scope.get("client") or ("", 0))[0]
                     if peer not in allowed:
@@ -52,6 +59,15 @@ class LocalHTTP(FastMCP):
 
         app.add_middleware(authenticate)
         return app
+
+
+def allow_from() -> list[str] | None:
+    """Fork: FREEFALL_MCP_ALLOW_FROM, a comma list of peer addresses checked before the token;
+    None when unset (no peer check)."""
+    raw = os.environ.get("FREEFALL_MCP_ALLOW_FROM")
+    if raw is None:
+        return None
+    return [p.strip() for p in raw.split(",") if p.strip()]
 
 
 class Decision(BaseModel):
@@ -141,6 +157,10 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         port=port,
         stateless_http=http,
         lifespan=None if http else lifespan,
+        # Fork: the DNS-rebinding Host check allows exactly the bind address and port.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=[f"{host}:{port}"])
+        if http
+        else None,
     )
     if http:
         m.allowed_sources = list(allowed_sources) if allowed_sources is not None else None
@@ -240,16 +260,19 @@ def run(http):
 
     if not allowed_listen_host(host):
         raise ValueError("MCP HTTP requires 127.0.0.1 or this Mac's own Tailscale address")
-    sources = list(getattr(load_config(), "mcp_allowed_sources", []) or [])
+    env_sources = allow_from()
+    sources = env_sources if env_sources is not None else list(getattr(load_config(), "mcp_allowed_sources", []) or [])
     if host != "127.0.0.1" and not sources:
-        raise ValueError("a Tailscale binding needs mcp_allowed_sources (the peers' Tailscale addresses) in the user config")
+        raise ValueError(
+            "a Tailscale binding needs FREEFALL_MCP_ALLOW_FROM or mcp_allowed_sources (the peers' Tailscale addresses)"
+        )
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
         bridge = Bridge()
         try:
             await build(
-                bridge, host, int(port), http=True, allowed_sources=sources if host != "127.0.0.1" else None
+                bridge, host, int(port), http=True, allowed_sources=sources if sources else None
             ).run_streamable_http_async()
         finally:
             await bridge.close()
