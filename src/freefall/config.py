@@ -552,12 +552,15 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
 # otherwise (Carlos, 21 Dec 2026). The ChatGPT plan through his Codex sign-in first, then the Anthropic
 # API on his plan credit (key in Settings > Models), each moving on quietly at a billing or usage limit.
 # Nothing asks: what the gate would confirm is refused. Drive may be picked in the app.
+FORK_DECIDER = "fast:anthropic:claude-haiku-5-5@low||structured:chatgpt:"
 FORK_APP_DEFAULTS = (
     ("provider", "chatgpt:"),
     ("route_order", ["chatgpt:", "anthropic:claude-haiku-5-5@low"]),
-    ("decider", "fast:chatgpt:"),
+    # The safety check: Haiku 5.5 on the credit (fast, about USD 0.10 per million input tokens), the
+    # ChatGPT plan when it cannot answer.
+    ("decider", FORK_DECIDER),
     ("allowed_providers", ["chatgpt", "anthropic"]),
-    ("allowed_deciders", ["fast:chatgpt:"]),
+    ("allowed_deciders", [FORK_DECIDER]),
     ("risk_timeout_s", 8.0),
     ("approval", "refuse"),
     ("drive_allowed", True),

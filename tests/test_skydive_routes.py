@@ -143,7 +143,17 @@ def test_the_app_brain_starts_with_carloss_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "executable", "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3")
     cfg = c.load_config()
     assert cfg.provider == "chatgpt:" and cfg.route_order[0] == "chatgpt:" and cfg.approval == "refuse"
-    assert cfg.drive_allowed is True and cfg.decider == "fast:chatgpt:"
+    assert cfg.drive_allowed is True and cfg.decider == "fast:anthropic:claude-haiku-5-5@low||structured:chatgpt:"
     (tmp_path / "user.toml").write_text('approval = "app"\n')
     monkeypatch.setattr(c, "CONFIG_PATHS", [tmp_path / "user.toml"])
     assert c.load_config().approval == "app"  # a config file still wins
+
+
+def test_the_fast_check_is_haiku_on_the_credit_then_the_chatgpt_plan():
+    from freefall.config import FORK_DECIDER
+    from freefall.decide import get_decider
+
+    cfg = Config(route_order=["chatgpt:", "anthropic:claude-haiku-5-5@low"])
+    d = get_decider(FORK_DECIDER, cfg)
+    assert [r.name for r in d.primary.provider.routes] == ["anthropic:claude-haiku-5-5", "chatgpt:default"]
+    assert d.fallback.provider.routes[0].name == "chatgpt:default"
