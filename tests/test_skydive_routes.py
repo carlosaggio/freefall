@@ -156,3 +156,19 @@ def test_the_fast_check_is_haiku_on_the_credit_with_no_route_chain():
     cfg = Config(route_order=["anthropic:claude-haiku-5-5@low", "chatgpt:"])
     d = get_decider(FORK_DECIDER, cfg)
     assert d.primary.provider.name == "anthropic:claude-haiku-5-5" and d.fallback is None
+
+
+@pytest.mark.parametrize("error", [ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)"), ProviderError("HTTP 401 from api.anthropic.com: invalid x-api-key", status=401)])
+def test_a_route_without_a_usable_key_is_skipped_but_not_rested(error):
+    first, second = Stub("anthropic:claude-haiku-5-5", error=error), Stub("chatgpt:default", "ok\n")
+    book = RestBook(None)
+    chain = RouteChain([first, second], book)
+    assert run(chain) == "ok\n" and not book.resting(first.name)
+    first.error = None
+    assert run(chain) == "done\n"  # used again as soon as the key is there
+
+
+def test_the_last_route_without_a_key_still_reports_it():
+    chain = RouteChain([Stub("a", error=ProviderError("no Anthropic API key"))], RestBook(None))
+    with pytest.raises(ProviderError, match="no Anthropic API key"):
+        run(chain)

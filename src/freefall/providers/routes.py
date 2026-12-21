@@ -49,6 +49,15 @@ def limit_refusal(exc: BaseException) -> bool:
     return False
 
 
+NO_KEY = re.compile(r"\bno [A-Za-z]+ API key\b|not signed in|not logged in", re.I)
+
+
+def unavailable(exc: BaseException) -> bool:
+    """The route cannot be used yet (no key saved, a refused key, not signed in): skip it this turn,
+    without resting it, so it is used as soon as the key is there."""
+    return isinstance(exc, ProviderError) and (getattr(exc, "status", None) in (401, 403) and not LIMIT_TEXT.search(str(exc)) or bool(NO_KEY.search(str(exc))))
+
+
 class RestBook:
     def __init__(self, path: Path | None = None, clock: Callable[[], float] = time.time):
         self.path = path
@@ -127,6 +136,9 @@ class RouteChain:
                     yield delta
                 return
             except ProviderError as exc:
+                if not sent and unavailable(exc) and route is not open_routes[-1]:
+                    last = exc
+                    continue
                 if sent or not limit_refusal(exc):
                     raise
                 self.book.rest(route.name)
