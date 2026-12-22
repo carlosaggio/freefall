@@ -39,11 +39,6 @@ def link_error(name: str) -> str | None:
     name = name.strip()
     if not SCHEME.match(name):
         return None
-    from .skydive.settings_panes import SCHEME as SETTINGS_SCHEME, settings_url_ok
-
-    if name.partition(":")[0].lower() == SETTINGS_SCHEME:
-        # Fork: a System Settings pane by its URL (skydive/settings_panes.py); nothing else under that scheme.
-        return None if settings_url_ok(name) else INVALID
     if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
         return REFUSED
     if re.search(r'[\s\\"<>]|%(?![0-9a-fA-F]{2})', name) or not unquote(name).isprintable():

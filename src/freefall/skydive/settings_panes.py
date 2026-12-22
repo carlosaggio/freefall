@@ -3,11 +3,13 @@
 Live (Mac mini, 22 Dec 2026, build e3ef421): "In System Settings, switch on 'Automatically hide and show
 the Dock' ..." spent most of 191 s typing into Settings' search field, scrolling the sidebar and
 inspecting, then stopped on a failed press. macOS opens any pane directly from an
-`x-apple.systempreferences:` URL, so Drive tells the planner the exact `open` line for the panes a task
-names, and the client may open those URLs (and nothing else under that scheme).
+`x-apple.systempreferences:` URL. The planner writes `open "System Settings > Desktop & Dock"` (a plain
+name: the shared line grammar, and its Rust parity fixture, still refuse every scheme but http, https
+and mailto), and the brain sends the Mac client the pane's URL instead (`wire_open`). The client opens
+those URLs and nothing else under that scheme (OpenTarget.isSettingsPane, the same rule as
+`settings_url_ok`).
 
-Pure: no I/O. `settings_url_ok` is the only rule for which such URLs may be opened; the Swift client
-keeps the same rule (OpenTarget.settingsURL).
+Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -90,6 +92,36 @@ PRIVACY_SECTIONS: dict[str, str] = {
 SETTINGS_WORDS = re.compile(r"\b(system settings|system preferences|settings|preferences|privacy)\b", re.I)
 
 
+PREFIX = re.compile(r"^\s*system (?:settings|preferences)\s*(?:>|›|/)\s*", re.I)
+
+
+def pane_target(text: str) -> str | None:
+    """The pane URL for `System Settings > <pane>[ > <section>]`, else None (also for an unknown pane)."""
+    m = PREFIX.match(text or "")
+    if not m:
+        return None
+    rest = re.sub(r"\s*(?:>|›|/)\s*", " ", text[m.end() :]).strip()
+    if not rest:
+        return None
+    # "Privacy & Security > Accessibility" names the section; panes_in reads it the same way.
+    hits = panes_in(rest)
+    if not hits:
+        return None
+    if _has(_norm(rest), "privacy & security") and len(hits) > 1:
+        sections = [u for _, u in hits if "?" in u]
+        if sections:
+            return sections[0]
+    return hits[0][1]
+
+
+def wire_open(text: str) -> str | None:
+    """Fork: what the brain sends the Mac client for `open "<text>"`: a known pane's URL, plain
+    "System Settings" for an unknown one, None for anything that is not `System Settings > ...`."""
+    if not PREFIX.match(text or ""):
+        return None
+    return pane_target(text) or "System Settings"
+
+
 def settings_url_ok(text: str) -> bool:
     """True for an `x-apple.systempreferences:` URL that only names a pane (and a section)."""
     return bool(URL.fullmatch((text or "").strip()))
@@ -140,7 +172,8 @@ SETTINGS_HINT = (
     "use Settings' search field or scroll the sidebar to find it). In a pane, a switch or checkbox is an "
     "AXCheckBox named by its label; its value is 1 when on and 0 when off. press #N flips it; read the "
     "new value in the next list before you say it is on or off. If the switch is not in the list, scroll "
-    "the pane's right side (not the sidebar) and look again."
+    "the pane's right side (not the sidebar) and look again. Any other pane: open \"System Settings > "
+    '<pane name as in the sidebar>".'
 )
 
 
@@ -156,5 +189,5 @@ def settings_hint(task: str) -> str | None:
         if not re.search(r"\b(system settings|system preferences)\b", task or "", re.I):
             return None
         return SETTINGS_HINT
-    routes = "; ".join(f'{name}: open "{url}"' for name, url in panes[:6])
+    routes = "; ".join(f'open "System Settings > {name}"' for name, _ in panes[:6])
     return f"{SETTINGS_HINT} Panes in this task: {routes}."

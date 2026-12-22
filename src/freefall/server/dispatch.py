@@ -13,7 +13,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -358,9 +358,16 @@ class WireSink(Executor):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
+        line = cmd.raw
+        if cmd.verb == "open" and s.mode == "drive" and resolve_platform(getattr(s, "platform", None)) == "macos":
+            from ..skydive.settings_panes import wire_open
+
+            # Fork: `open "System Settings > Desktop & Dock"` goes to the Mac client as the pane's URL.
+            if (pane := wire_open(cmd.args.get("text", ""))) is not None:
+                line = f"open {quote(pane)}"
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=line,
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,

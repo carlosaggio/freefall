@@ -2,9 +2,10 @@
 
 Live (Mac mini, 22 Dec 2026, build e3ef421): "In System Settings, switch on 'Automatically hide and show
 the Dock', then switch it off again" spent its time in Settings' search field and sidebar, then stopped
-on a failed press at 191 s. Now the planner is told the exact `open "x-apple.systempreferences:..."` line
-for the panes a task names, the brain accepts those URLs (and only pane names under that scheme), and
-Drive waits for System Settings to be in front after one.
+on a failed press at 191 s. Now the planner is told the exact `open "System Settings > <pane>"` line for
+the panes a task names; the brain sends the Mac client the pane's `x-apple.systempreferences:` URL for
+it, and Drive waits for System Settings to be in front. The shared line grammar is unchanged: an
+`open` of that scheme written by the planner is still refused (tests/test_open_links_release_checks.py).
 """
 
 import asyncio
@@ -12,9 +13,16 @@ import asyncio
 import pytest
 
 from freefall.commands import Command, parse_line
-from freefall.open_links import INVALID, link_error
+from freefall.open_links import link_error
 from freefall.skydive.guard import app_of
-from freefall.skydive.settings_panes import SETTINGS_HINT, panes_in, settings_hint, settings_url_ok
+from freefall.skydive.settings_panes import (
+    SETTINGS_HINT,
+    pane_target,
+    panes_in,
+    settings_hint,
+    settings_url_ok,
+    wire_open,
+)
 
 from brain_host import as_brain_host
 from test_background_recovery import planner
@@ -30,11 +38,33 @@ LIVE_TASK = (
 
 
 @pytest.mark.parametrize("url", [DOCK, AX_LIST, "x-apple.systempreferences:com.apple.BluetoothSettings"])
-def test_pane_urls_are_accepted(url):
+def test_pane_urls_are_well_formed(url):
     assert settings_url_ok(url)
-    assert link_error(url) is None
-    p = parse_line(f'open "{url}"')
-    assert isinstance(p, Command) and p.verb == "open"
+
+
+def test_the_planner_still_cannot_write_the_scheme():
+    assert link_error(DOCK).startswith("open_scheme_refused")
+
+
+@pytest.mark.parametrize(
+    "text, url",
+    [
+        ("System Settings > Desktop & Dock", DOCK),
+        ("system settings > desktop and dock", DOCK),
+        ("System Settings > Privacy & Security > Accessibility", AX_LIST),
+        ("System Preferences › Bluetooth", "x-apple.systempreferences:com.apple.BluetoothSettings"),
+    ],
+)
+def test_pane_names_map_to_urls(text, url):
+    assert pane_target(text) == url and wire_open(text) == url
+    p = parse_line(f'open "{text}"')
+    assert isinstance(p, Command) and p.verb == "open"  # a plain name for the grammar
+
+
+def test_unknown_panes_and_other_names():
+    assert pane_target("System Settings > Frobnicator") is None
+    assert wire_open("System Settings > Frobnicator") == "System Settings"
+    assert wire_open("Safari") is None and wire_open("https://example.com") is None
 
 
 @pytest.mark.parametrize(
@@ -49,9 +79,8 @@ def test_pane_urls_are_accepted(url):
         "x-apple.systempreferences:" + "a" * 101,
     ],
 )
-def test_anything_else_under_that_scheme_is_refused(url):
+def test_anything_else_under_that_scheme_is_malformed(url):
     assert not settings_url_ok(url)
-    assert link_error(url) == INVALID
 
 
 def test_other_schemes_stay_refused():
@@ -59,7 +88,8 @@ def test_other_schemes_stay_refused():
     assert link_error("x-apple.something:com.apple.x").startswith("open_scheme_refused")
 
 
-def test_a_pane_url_opens_system_settings():
+def test_a_pane_opens_system_settings():
+    assert app_of("System Settings > Desktop & Dock") == "System Settings"
     assert app_of(DOCK) == "System Settings"
     assert app_of("https://example.com") is None
 
@@ -67,9 +97,10 @@ def test_a_pane_url_opens_system_settings():
 def test_the_live_task_gets_both_routes():
     hint = settings_hint(LIVE_TASK)
     assert hint and hint.startswith(SETTINGS_HINT)
-    assert f'open "{AX_LIST}"' in hint and f'open "{DOCK}"' in hint
+    assert 'open "System Settings > Privacy & Security > Accessibility"' in hint
+    assert 'open "System Settings > Desktop & Dock"' in hint
     # "Accessibility" with Privacy named is the app list, not the Accessibility pane.
-    assert "com.apple.Accessibility-Settings.extension" not in hint
+    assert 'open "System Settings > Accessibility"' not in hint
     assert "search field" in hint and "AXCheckBox" in hint
 
 
@@ -95,13 +126,15 @@ def test_ordinary_tasks_get_no_settings_hint(task):
 
 
 def test_two_word_pane_needs_no_settings_word():
-    assert DOCK in (settings_hint("hide the dock: turn on auto-hide in Desktop & Dock") or "")
+    assert "System Settings > Desktop & Dock" in (
+        settings_hint("hide the dock: turn on auto-hide in Desktop & Dock") or ""
+    )
 
 
 def test_drive_task_carries_the_hint_and_the_open_goes_out(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     seen = []
-    planner(monkeypatch, [[f'open "{DOCK}"', 'done "opened"']], seen)
+    planner(monkeypatch, [['open "System Settings > Desktop & Dock"', 'done "opened"']], seen)
 
     async def run():
         async with client("drive", platform="macos", drive_consent=True) as (ws, s):
@@ -110,13 +143,14 @@ def test_drive_task_carries_the_hint_and_the_open_goes_out(monkeypatch):
                 ws, "input.text.append", text="In System Settings, switch on 'Automatically hide and show the Dock'"
             )
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == f'open "{DOCK}"'
+            assert c["line"] == f'open "{DOCK}"'  # the Mac client gets the pane's URL
             await ack(ws, c)
             done = (await until(ws, "computer.commands"))["cmds"][0]
             await ack(ws, done)
 
     asyncio.run(run())
-    assert f'open "{DOCK}"' in seen[0][1]
+    assert 'open "System Settings > Dock"' in seen[0][1]
+    assert "search field (cmd+f)" not in seen[0][1]
 
 
 def test_background_tasks_get_no_settings_hint(monkeypatch):
@@ -132,4 +166,4 @@ def test_background_tasks_get_no_settings_hint(monkeypatch):
             await ack(ws, c)
 
     asyncio.run(run())
-    assert "x-apple.systempreferences" not in seen[0][1]
+    assert SETTINGS_HINT not in seen[0][1]

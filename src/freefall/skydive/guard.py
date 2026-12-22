@@ -106,8 +106,8 @@ def app_of(opened: str | None) -> str | None:
     if not opened:
         return None
     t = opened.strip()
-    if t.lower().startswith("x-apple.systempreferences:"):
-        return "System Settings"  # fork: a pane URL opens System Settings (settings_panes.py)
+    if t.lower().startswith("x-apple.systempreferences:") or t.lower().startswith("system settings >"):
+        return "System Settings"  # fork: a Settings pane opens System Settings (settings_panes.py)
     if "://" in t or t.startswith(("mailto:", "tel:")):
         return None
     return "Finder" if t.startswith(("/", "~")) else t

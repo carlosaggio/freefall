@@ -44,7 +44,6 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..skydive.settings_panes import settings_url_ok
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
@@ -1619,8 +1618,7 @@ class Brain:
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
-                # Fork: a System Settings pane URL opens System Settings: Drive waits for it in front.
-                self._opened = "System Settings" if settings_url_ok(cmd.args["text"]) else None
+                self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
             if self._drive() and (app := guard_app_of(self._opened)) is not None:
@@ -2717,8 +2715,6 @@ class Brain:
                 await self._finish_shots(result.status, result.summary or result.error or "")
                 return result
             except BaseException:
-                with suppress(BaseException):
-                    await asyncio.shield(self._finish_shots("error"))
                 for w in self._watchers:
                     w.cancel()
                 self._watchers = []
@@ -2726,6 +2722,9 @@ class Brain:
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                if self.shots is not None:  # after input is let go: the pictures never delay that
+                    with suppress(Exception):
+                        await asyncio.shield(self._finish_shots("error"))
                 raise
 
     async def _run_learned(self, task: str) -> RunResult:
