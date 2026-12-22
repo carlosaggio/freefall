@@ -11,13 +11,14 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, secure_element
 from ..clock import ActionTiming
-from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, command_element, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..skydive.guard import FOCUS_FIRST, HARD_STOP_SECRET, PASSWORD_REFUSED, password_refused
 from ..tasks.routines import Recording
 
 
@@ -549,6 +550,8 @@ MAX_UNVERIFIED_TYPES = 3  # times one text may come back unverified before the t
 def drive_look(error, mode):
     if mode != "drive" or not isinstance(error, str):
         return None
+    if password_refused(error) == "unchecked":
+        return FOCUS_FIRST
     return DRIVE_LOOK_HINTS.get(error.split(":")[0].strip())
 
 
@@ -772,6 +775,11 @@ class SessionBrain(Brain):
             # the model gets the feedback line, nothing was acted on, the run
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
+        if (what := password_refused(error)) is not None and not (
+            what == "unchecked" and self._element_recoveries < MAX_ELEMENT_RECOVERIES
+        ):
+            self._password_field(cmd, frame, what)
+            return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
@@ -823,6 +831,25 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def _password_field(self, cmd, frame, what):
+        """Fork: the Mac app found a password field where the text would go. The task ends with a plain message; a
+        UI test lists the field for a person and carries on, unless another app keeps the keyboard."""
+        from ..skydive.ui_test import REFUSED_STOP
+
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        if self.ui_test is None or what in ("other_app", "unchecked"):
+            self.killswitch.trigger(PASSWORD_REFUSED[what])
+            return
+        el = command_element(cmd)
+        if el is None:
+            secure = [e for e in (self.table.elements.values() if self.table else ()) if secure_element(e)]
+            el = secure[0] if len(secure) == 1 else {"role": "AXSecureTextField", "title": "a password field"}
+        self.feedback.append(f"{cmd.as_written} did not run: {self.ui_test.refuse(cmd, el, HARD_STOP_SECRET, frame.jpeg)}.")
+        if self.ui_test.refused.spent():
+            self.killswitch.trigger(REFUSED_STOP)
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused

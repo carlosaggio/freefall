@@ -1066,6 +1066,7 @@ class Session:
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
                 scoped=self.mode == "drive" and "capture.scoped" in self.capabilities and not self.local,
+                typing_checked=self.mode == "drive" and "type.checked" in self.capabilities and not self.local,
                 ax_first=getattr(cfg, "ax_first", False),
                 batch_predictable=getattr(cfg, "batch_predictable", False),
                 learned_routines=getattr(cfg, "learned_routines", False),

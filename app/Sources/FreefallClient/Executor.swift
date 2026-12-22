@@ -153,6 +153,13 @@ public final class Executor {
     struct TargetLeftFront: Error {}
     /// Keys refused before they are posted; `message` is the outcome's error.
     struct RefusedKeys: Error { let message: String }
+    /// Fork: the text would reach a password field (`refusesText`).
+    struct RefusedText: Error { let message: String }
+    func textRefused(_ why: String, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome {
+        var out = ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+        (out.localNote, secureInputNote) = (secureInputNote, nil)
+        return out
+    }
     static let sessionChordRefused = "bad_command: system chord (lock, log out or Force Quit) is never sent"
     static let appOnlyChordRefused = "bad_command: system shortcut (app search, app switcher, screenshot, Dock, "
         + "VoiceOver or a focus key) is not sent while keys go only to the shared app"
@@ -222,6 +229,13 @@ public final class Executor {
     /// (`ClientSession.halt`), so every wait and read here asks. Set by the session for each line.
     var stopRequested: () -> Bool = { false }
     static let stoppedLine = "stopped"
+    /// Fork: where text would go now (TextTarget.swift). nil: nothing here reaches the Mac. Replaceable in tests.
+    var textTarget: (() -> SecureFieldMask.TextTarget)?
+    /// When something last ran that can move the focus.
+    var focusMovedAt = -1e6
+    var uptime: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// Which app takes secure input: for the user only.
+    var secureInputNote: String?
     /// Waits 20 ms; false: stop waiting, the line was ended.
     func goesOn() -> Bool {
         if stopRequested() { return false }
@@ -235,6 +249,8 @@ public final class Executor {
         // Dry-run and Guide never get a poster that can reach the OS.
         self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
         self.clock = clock
+        // Only events that reach the Mac can reach a password field.
+        if self.poster is CGEventPoster { textTarget = { [unowned self] in self.liveTextTarget() } }
     }
 
     public var inputBackend: String {
@@ -298,7 +314,10 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd {
+            defer { focusMovedAt = uptime() }
+            return open(name)
+        }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -372,6 +391,10 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             }
+            // Fork: nothing of it goes out when a password field would take the text, not even a Shift.
+            if planned.contains(where: { Self.entersText($0, held: held.keys) }), let why = refusesText() {
+                return textRefused(why, planned: planned, cursor: cursor)
+            }
             // Fork: text typed into a web page is read back; pages drop, reorder or reject keys.
             if case .type = cmd, let why = startOfBody() {
                 return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
@@ -388,6 +411,8 @@ public final class Executor {
                                    postedAt: t, planned: planned, cursor: cursor)
             } catch let refused as RefusedKeys {
                 return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
+            } catch let refused as RefusedText {
+                return textRefused(refused.message, planned: planned, cursor: cursor)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
@@ -628,6 +653,7 @@ public final class Executor {
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
     func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
+        var typed = false
         do {
             for e in evs {
                 if e.kind == .keyDown || e.kind == .unicode, stopRequested() || beforeKey?() == false { throw TargetLeftFront() }
@@ -641,7 +667,16 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
+                // Fork: asked again for every piece, last thing before it goes out.
+                if Self.entersText(e, held: held.keys) {
+                    if let why = refusesText() {
+                        if why == Self.stoppedLine { throw TargetLeftFront() }
+                        throw RefusedText(message: typed ? Self.passwordField + ": partly" : why)
+                    }
+                    typed = true
+                }
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
+                if Self.movesFocus(e, held: held.keys) { focusMovedAt = uptime() }
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
@@ -899,6 +934,7 @@ public final class Executor {
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
+        if mode == .drive, field.isSecure { return ExecOutcome(ok: false, error: Self.passwordField, via: "none", planned: planned) }
         let before = field.isSecure ? "" : (field.readValue() ?? "")
         let t = clock.now()
         // 1) Replace the selection (inserts at the caret, like typing).
@@ -1310,6 +1346,7 @@ public final class Executor {
         func focus() -> Bool {
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
+            focusMovedAt = uptime()
             return true
         }
         // The pixel path at the element's centre, for elements without the AX action.
@@ -1330,6 +1367,7 @@ public final class Executor {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             } else if node.actions.contains(kAXPressAction) {
                 let e = node.performing(kAXPressAction)
+                focusMovedAt = uptime()
                 if e == .success { return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center) }
                 // Fork: the app may have acted and only failed to say so (it was busy sending). A click on
                 // top would press twice; the brain looks first.
@@ -1342,6 +1380,7 @@ public final class Executor {
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if mode == .drive, node.isSecure { return fail(Self.passwordField) }
             if mode == .drive, offScope != nil, Self.inWebPage(node, pid: pid) {
                 var out = typeIntoWebField(text, node: node, app: app, pid: pid, mapping: mapping, axOnly: axOnly, focus: focus,
                                            clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })

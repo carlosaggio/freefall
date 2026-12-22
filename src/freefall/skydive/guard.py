@@ -58,6 +58,35 @@ DRIVE_FORWARD = (
 # returns it (carlos/drive-10x: Drive answers macOS permission prompts, like Skydive).
 HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
 HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
+# The Mac app looks at the real focus right before it types (capability `type.checked`) and posts nothing that would
+# reach a password field: `password_field`, `password_field: <what>`. What the person is told.
+_YOURS = "Type the password yourself, then tell me to continue"
+PASSWORD_REFUSED = {
+    "": f"a password field has the focus, so nothing was typed. {_YOURS}",
+    "partly": f"the focus moved to a password field while I was typing, so the rest was not typed. {_YOURS}",
+    "secure_input": "the app in front has secure keyboard entry on (a password field, or a setting of that app), so nothing "
+    f"was typed. {_YOURS}, or switch that setting off",
+    "other_app": "another app has secure keyboard entry on (perhaps an open password prompt), so nothing was typed. "
+    "Close that prompt, then tell me to continue",
+    "unchecked": "the page has a password field and it could not be told which field has the focus, so nothing was typed. "
+    "Click the field the text is for, then tell me to continue",
+}
+FOCUS_FIRST = (
+    "the page has a password field and no field is known to have the focus, so nothing was typed. Press the field the "
+    "text is for (press #N), then type. Never a password"
+)
+# Holds of a page's picture that rarely end by themselves: Drive gives up after PAGE_HOLD_S, not frames_held_max_s.
+PAGE_HOLDS = ("web page could not be checked", "web page is too large")
+PAGE_HOLD_S = 3.0  # the Mac app reports a hold after 2 s
+PAGE_HELD = "this page may hold a password field that cannot be hidden, so its picture was not sent"
+
+
+def password_refused(error: str | None) -> str | None:
+    """What the client found when it refused to type (a key of PASSWORD_REFUSED), or None for any other answer."""
+    code, _, what = (error or "").partition(":")
+    return None if code != "password_field" else what.strip() if what.strip() in PASSWORD_REFUSED else ""
+
+
 SYSTEM_PROMPT_APPS = frozenset(
     {"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow", "tccd", "universalAccessAuthWarn"}
 )

@@ -74,6 +74,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     var scan: (pid_t) -> Scan = { SecureFieldMask.scanSecure(pid: $0) }
     /// A check of one web page (by `identity`) for password fields.
     var checkPage: (Int) -> PageCheck = { SecureFieldMask.checkRememberedPage($0) }
+    /// Fork: where the password fields the last complete check of that page found are now; nil when any of
+    /// them does not say.
+    var pageFields: (Int) -> [CGRect]? = { SecureFieldMask.rememberedFields($0) }
     /// Local log lines (the client log, never the brain).
     public var onLog: ((String) -> Void)?
     private var cappedLogged = Set<pid_t>()
@@ -115,7 +118,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
         // A page that would not say where its focus is: only once a check of
         // that page alone found no password field in it.
-        let pageHold = webPage.flatMap { self.pageHold($0) }
+        let (pageHold, inPage) = webPage.map { checked($0) } ?? (nil, [])
+        out += inPage
         guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
         lock.lock()
         let known = last?.pid == pid ? last?.rects ?? [] : []
@@ -156,7 +160,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// a page check is started when none is under `pageRefresh` old. Held on
     /// the first frames of a page, while a check fails or times out, and
     /// with its own reason when even the page check stops at its limit.
-    private func pageHold(_ page: Int) -> Hold? {
+    /// Fork: a complete check that found password fields lets the frame go too, with every one of them
+    /// blacked out where it is now; one without usable bounds holds it.
+    private func checked(_ page: Int) -> (Hold?, [CGRect]) {
         lock.lock()
         let cached = pageChecks[page]
         let age = cached.map { now() - $0.at } ?? .infinity
@@ -174,11 +180,14 @@ public final class SecureFieldMask: @unchecked Sendable {
                 lock.unlock()
             }
         }
-        guard let cached, age < pageTTL else { return .webFieldUnknown }
+        guard let cached, age < pageTTL else { return (.webFieldUnknown, []) }
         switch cached.result {
-        case .clean: return nil
-        case .capped: return .webPageTooLarge
-        case .found, .failed: return .webFieldUnknown
+        case .clean: return (nil, [])
+        case .capped: return (.webPageTooLarge, [])
+        case .failed: return (.webFieldUnknown, [])
+        case .found:
+            guard let rects = pageFields(page), !rects.isEmpty else { return (.webFieldUnknown, []) }
+            return (nil, rects)
         }
     }
 
@@ -579,7 +588,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// What a check of one page found.
     public enum PageCheck: Equatable, Sendable {
         case clean  // no password field in the page
-        case found  // a password field in the page
+        case found  // password fields in the page, all of them known
         case capped  // stopped at its limit: fields past it are not known
         case failed  // a read failed or timed out
     }
@@ -591,9 +600,15 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// for its text fields, then each one's role and subrole. When the
     /// browser does not support the search, only that page's subtree is
     /// walked, with its own budget. A failed read or a timeout is `failed`:
-    /// it never lets frames through.
-    static func checkPage<E>(_ page: E, _ ax: AXOps<E>, maxNodes: Int = 3000, deadline: Double = 0.3) -> PageCheck {
+    /// it never lets frames through. `keep`: the password fields of a complete check.
+    static func checkPage<E>(_ page: E, _ ax: AXOps<E>, maxNodes: Int = 3000, deadline: Double = 0.3,
+                             keep: ([E]) -> Void = { _ in }) -> PageCheck {
         ax.setTimeout(page)
+        var found: [E] = []
+        func done() -> PageCheck {
+            keep(found)
+            return found.isEmpty ? .clean : .found
+        }
         // nil: a read failed.
         func secure(_ e: E) -> Bool? {
             ax.setTimeout(e)
@@ -614,9 +629,9 @@ public final class SecureFieldMask: @unchecked Sendable {
             if fields.count >= searchLimit { return .capped }
             for f in fields {
                 guard let s = secure(f) else { return .failed }
-                if s { return .found }
+                if s { found.append(f) }
             }
-            return .clean
+            return done()
         case .failed:
             return .failed
         case .absent:
@@ -629,14 +644,32 @@ public final class SecureFieldMask: @unchecked Sendable {
             guard seen < maxNodes, ax.now() < end else { return .capped }
             seen += 1
             guard let s = secure(el) else { return .failed }
-            if s { return .found }  // nothing under a password field is read
+            if s {  // nothing under a password field is read
+                found.append(el)
+                continue
+            }
             switch ax.children(el) {
             case .value(let kids): stack += kids
             case .absent: break
             case .failed: return .failed
             }
         }
-        return .clean
+        return done()
+    }
+
+    /// Where these fields are now; nil when one does not say, or the app is too slow to ask all of them.
+    static func places<E>(_ fields: [E], _ ax: AXOps<E>, deadline: Double = 0.1) -> [CGRect]? {
+        let end = ax.now() + deadline
+        var out: [CGRect] = []
+        for f in fields {
+            guard ax.now() < end, case .value(let r) = ax.frame(f), usable(r) else { return nil }
+            out.append(r)
+        }
+        return out
+    }
+
+    static func usable(_ f: CGRect) -> Bool {
+        [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite) && f.size.width > 0 && f.size.height > 0
     }
 
     /// AXUIElementsForSearchPredicate with the text-field search key, from
@@ -663,11 +696,12 @@ public final class SecureFieldMask: @unchecked Sendable {
     // The pages the probe could not see into, for `checkPage` by identity.
     private static let pagesLock = NSLock()
     nonisolated(unsafe) private static var pages: [Int: AXUIElement] = [:]
+    nonisolated(unsafe) private static var fields: [Int: [AXUIElement]] = [:]  // the password fields in them
 
     static func rememberPage(_ page: AXUIElement) {
         pagesLock.lock()
         defer { pagesLock.unlock() }
-        if pages.count >= 16 { pages.removeAll() }
+        if pages.count >= 16, pages[identity(page)] == nil { (pages, fields) = ([:], [:]) }
         pages[identity(page)] = page
     }
 
@@ -676,7 +710,11 @@ public final class SecureFieldMask: @unchecked Sendable {
         let page = pages[id]
         pagesLock.unlock()
         guard let page else { return .failed }
-        return checkPage(page, liveAX)
+        return checkPage(page, liveAX) { found in pagesLock.withLock { fields[id] = found } }
+    }
+
+    static func rememberedFields(_ id: Int) -> [CGRect]? {
+        pagesLock.withLock { fields[id] }.flatMap { places($0, liveAX) }
     }
 
     /// An element's identity across reads: CFHash agrees with CFEqual.
@@ -749,6 +787,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     public struct Scan: Equatable, Sendable {
         public var rects: [CGRect]
         public var capped = false  // stopped at maxNodes or the deadline: fields past it are not found
+        public var unplaced = false  // a password field without usable bounds
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
@@ -778,8 +817,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             guard seen < maxNodes, !late() else { out.capped = true; break }
             seen += 1
             if ElementContext.isSecure(role: role, subrole: text(string(el, kAXSubroleAttribute))) {
-                if case .value(let f) = frame(el), [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite),
-                   f.size.width > 0, f.size.height > 0 { out.rects.append(f) }
+                if case .value(let f) = frame(el), usable(f) { out.rects.append(f) } else { out.unplaced = true }
                 continue  // nothing under a password field is read
             }
             stack += tagged(elements(el, kAXChildrenAttribute))

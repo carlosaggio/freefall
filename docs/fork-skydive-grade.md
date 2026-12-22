@@ -80,10 +80,19 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   or several, nothing is. "Send" is not "Send later". On a control without a name the label (from `press`, `click` or `focus`) is its
   name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". Every label given at that place on this page counts (4 px
   either way), any one of them is enough to refuse, and a new address, title or mostly new list starts afresh. The safety gate never uses labels.
-- **Passwords.** Pressing or focusing a control with a credential name ("Password", "Show password", "Use password", by name or label) is fine;
-  after it no text, paste or character key runs until the Mac app reports an ordinary, named text field with the focus. The planner is told to
-  focus the field it means. The Mac app never gets the label. `run.json` (`written`, `label`) and `summary.md` show the line as written and whether its
-  label was missing, matched, re-resolved or refused; nothing of that for password fields.
+- **Passwords.** The Mac app decides, because only it knows where the focus is. Right before every piece of text, character
+  key or paste it reads the focused element and secure input again (`TextTarget.swift`; after a click, Tab, Return or the
+  like it first waits 0.25 s, and a "no" is asked again for about half a second). It posts nothing and answers `password_field` when a password field has the focus,
+  when secure input is on (also when another app holds it: `password_field: other_app`), and when the focus cannot be told and
+  the page or window has a password field, or cannot be checked (`: unchecked`; the planner then presses the field first, at most three times). A long text that
+  meets a password field half-way stops there (`: partly`). The app announces this as `type.checked`. The task ends with "type the password
+  yourself, then tell me to continue"; a UI test lists the field under check by hand and goes on. The brain only refuses `type #N` at a control named,
+  or labelled by the planner, as a password; after "Forgot password?" or "Show password" typing goes ahead. With an older Mac app the brain keeps its own rule: no
+  text after such a control until an ordinary, named field is reported with the focus. Not covered: a password shown as plain
+  text ("Show password" turns it into an ordinary field), Edit > Paste from the menu, Background mode. The Mac app never gets the label. `run.json`
+  (`written`, `label`) and `summary.md` show the line as written and whether its label was missing, matched, re-resolved or refused; nothing of that for password fields.
+- **Login pages with nothing focused** are shown with every password field blacked out, once a complete check of the page found
+  them all and each says where it is. Otherwise the picture is held as before, and the job ends after about 5 s with a plain message.
 - **Click targets are no apps**: "click on News", "scroll to Home".
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
   confirmed is `type_unverified`: never typed again by itself.

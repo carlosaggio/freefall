@@ -281,6 +281,7 @@ public final class ClientSession {
         }
         if config.readsFrontElements { c.append("ax.elements.front") }
         if config.scopesToFront { c.append("capture.scoped") }
+        if config.mode == .drive { c.append("type.checked") }  // no text goes to a password field (TextTarget.swift)
         return c
     }
 

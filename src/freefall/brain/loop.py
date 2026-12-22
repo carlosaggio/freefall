@@ -219,6 +219,8 @@ class BrainConfig:
     draw_visible: bool = False
     # Fork: frames show only the front window of the app in front (capability `capture.scoped`).
     scoped: bool = False
+    # Fork: the client itself keeps text out of password fields (capability `type.checked`), so nothing is guessed here.
+    typing_checked: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
@@ -1891,8 +1893,8 @@ class Brain:
         from ..elements import ACTIONABLE
         from ..skydive.guard import SECRET_WAIT_S, enters_text
 
-        if not self._drive() or self.cfg.dry_run:
-            return False
+        if self.cfg.typing_checked or not self._drive() or self.cfg.dry_run:
+            return False  # an older client: the brain has to guess
         if cmd.verb in ("click", "double", "drag", "el_press", "el_focus"):
             under = [command_element(cmd)] if command_element(cmd) else self._elements_under(cmd)
             for el in under:
@@ -1928,13 +1930,14 @@ class Brain:
 
         if self.cfg.dry_run or cmd.verb not in MUTATING:
             return None
-        els = list((plan or {}).get("targets") or [])
-        if (el := command_element(cmd)) is not None:
-            els += self._as_named(el)
-        if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
-            els.append(focus)
-        if cmd.verb in ("type", "paste"):
-            els += [f for f in self._on_focus() if f.get("said")]
+        el = command_element(cmd)
+        els = self._as_named(el) if el is not None else []
+        if not self.cfg.typing_checked:  # an older client: what is known here about the focus
+            els += (plan or {}).get("targets") or []
+            if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
+                els.append(focus)
+            if cmd.verb in ("type", "paste"):
+                els += [f for f in self._on_focus() if f.get("said")]
         return guard.hard_stop(cmd, self.frontmost_app(), els)
 
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
@@ -2364,7 +2367,9 @@ class Brain:
         """While the client holds screen frames, no turn starts: the newest
         frame is from before the hold and may be stale. Once frames flow
         again, wait for one newer than the hold. Returns the reason when the
-        run gives up (frames_held_max_s, or a stop)."""
+        run gives up (frames_held_max_s, or a stop; Fork, Drive: PAGE_HOLD_S for a page that cannot be checked)."""
+        from ..skydive.guard import PAGE_HELD, PAGE_HOLD_S, PAGE_HOLDS
+
         held = self.frames_held() if self.frames_held else None
         if held is None:
             frame = self.ring.newest()
@@ -2373,11 +2378,14 @@ class Brain:
         reason, since = held or ("waiting for a fresh frame after capture resumed", self.clock.now())
         self.print(f"waiting: the app is holding screen frames ({reason})")
         self._log("frames_held", reason=reason)
-        deadline = self.clock.now() + self.cfg.frames_held_max_s
+        began = self.clock.now()
+        deadline = began + self.cfg.frames_held_max_s
         while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
             if self.clock.now() >= deadline or self.killswitch.stopped:
                 return reason
+            if self._drive() and any(p in reason for p in PAGE_HOLDS) and self.clock.now() - began >= PAGE_HOLD_S:
+                return f"{PAGE_HELD}. Click into an ordinary field on it, then tell me to continue ({reason})"
             await asyncio.sleep(0.1)
         # A clear just before the deadline still gets a fair wait. A session
         # knows which generation a frame belongs to, even across clock ties

@@ -1,0 +1,264 @@
+import ApplicationServices
+import Foundation
+import FreefallCore
+import Testing
+@testable import FreefallClient
+
+/// Drive never posts text to a password field: the Mac app asks where the focus is right before each piece.
+@Suite struct TextTargetTests {
+    typealias Mask = SecureFieldMask
+    typealias Tree = SecureFieldWebFocusTests.Tree
+
+    func ask(_ t: Tree, scan: Mask.Scan = .init(rects: []), holder: pid_t? = nil, front: pid_t? = 42) -> Mask.TextTarget {
+        Mask.textTarget(.screen(front: front), t.ops, scan: { scan }, holder: { holder }, front: front)
+    }
+
+    /// The login page of the live run: Email (10), Password (11), a link (12), in page 2 of app 1.
+    func login(focus: Int?) -> Tree {
+        let t = Tree()
+        t.role[2] = .value("AXWebArea")
+        t.field(10, secure: false)
+        t.field(11, secure: true, at: CGRect(x: 5, y: 40, width: 70, height: 20))
+        t.role[12] = .value("AXLink")
+        t.search[2] = .value([10, 11])
+        t.focused[1] = .value(focus ?? 2)
+        return t
+    }
+
+    // MARK: where the text would go
+
+    @Test func thePasswordFieldIsSeenHoweverItGotTheFocus() {
+        #expect(ask(login(focus: 11)) == .password)
+        let t = login(focus: nil)  // the browser names the page, the page its field
+        t.focused[2] = .value(11)
+        #expect(ask(t) == .password)
+        let placeless = login(focus: 11)
+        placeless.frame[11] = .absent
+        #expect(ask(placeless) == .password)
+    }
+
+    @Test func anOrdinaryFieldNextToAPasswordFieldTakesText() {
+        #expect(ask(login(focus: 10)) == .ordinary)
+        let t = login(focus: nil)
+        t.focused[2] = .value(10)
+        #expect(ask(t) == .ordinary)
+        t.focused[2] = .absent
+        t.caret[2] = .value(20)  // the text inside Email
+        t.role[20] = .value("AXStaticText")
+        t.parent[20] = .value(10)
+        #expect(ask(t) == .ordinary)
+    }
+
+    @Test func noFocusOnAPageWithAPasswordFieldTakesNoText() {
+        let t = login(focus: nil)
+        #expect(ask(t) == .unchecked)
+        t.caret[2] = .value(12)  // a caret somewhere in the page is no field
+        #expect(ask(t) == .unchecked)
+        t.search[2] = .value([10])
+        #expect(ask(t) == .ordinary)
+        t.search[2] = .failed(.cannotComplete)
+        #expect(ask(t) == .unchecked)
+    }
+
+    @Test func anAppThatNamesNoFocusIsLookedThrough() {
+        for focus in [Mask.AXRead<Int>.absent, .value(3)] {
+            let t = Tree()
+            t.focused[1] = focus
+            t.role[3] = .value("AXWindow")
+            #expect(ask(t) == .ordinary)
+            #expect(ask(t, scan: .init(rects: [CGRect(x: 1, y: 1, width: 9, height: 9)])) == .unchecked)
+            #expect(ask(t, scan: .init(rects: [], unplaced: true)) == .unchecked)
+        }
+    }
+
+    @Test func aFocusThatCannotBeReadTakesNoText() {
+        let t = Tree()
+        t.focused[1] = .failed(.cannotComplete)
+        #expect(ask(t) == .unchecked)
+        let empty = login(focus: nil)
+        empty.children[2] = .value(0)
+        #expect(ask(empty) == .unchecked)
+    }
+
+    @Test func secureInputStopsTextWhoeverHoldsIt() {
+        let t = login(focus: 10)
+        t.secureInput = true
+        #expect(ask(t, holder: 42) == .secureInput)
+        #expect(ask(t, holder: nil) == .secureInput)
+        #expect(ask(t, holder: 77) == .otherApp(77))
+        #expect(ask({ let p = login(focus: 11); p.secureInput = true; return p }(), holder: 42) == .password)
+    }
+
+    // MARK: before every piece
+
+    final class World {
+        var target = Mask.TextTarget.ordinary
+        var clock = 0.0
+        var sleeps = 0
+        var afterPosts: [Int: Mask.TextTarget] = [:]
+        var asked = 0
+    }
+
+    func drive(_ mode: InputMode = .drive) -> (Executor, RecordingPoster, World) {
+        let poster = RecordingPoster(), w = World()
+        let e = Executor(mode: mode, poster: poster)
+        e.offScope = { _, _, _ in false }
+        e.webField = { nil }
+        e.uptime = { w.clock }
+        e.axTypeSleep = { w.clock += Double($0) / 1_000_000; w.sleeps += 1 }
+        e.textTarget = { w.asked += 1; return w.afterPosts[poster.log.count] ?? w.target }
+        return (e, poster, w)
+    }
+
+    static let texts: [Command] = [
+        .type(text: "x"), .press(keys: ["h"]), .press(keys: ["shift", "h"]), .press(keys: ["option", "e"]), .press(keys: ["space"]),
+        .press(keys: ["cmd", "v"]), .press(keys: ["cmd", "shift", "v"]), .press(keys: ["control", "y"]), .press(keys: ["1"]), .hold(key: "a"),
+    ]
+
+    @Test func noTextKeyOrPasteGoesToAPasswordField() {
+        for c in Self.texts {
+            for (to, error) in [(Mask.TextTarget.password, "password_field"), (.secureInput, "password_field: secure_input"),
+                                (.otherApp(-5), "password_field: other_app"), (.unchecked, "password_field: unchecked")] {
+                let (e, poster, w) = drive()
+                w.target = to
+                let out = e.execute(c, mapping: nil)
+                #expect(!out.ok && out.error == error && out.via == "none", "\(c) \(to)")
+                #expect(poster.log.isEmpty && e.held.isEmpty, "\(c)")
+            }
+        }
+    }
+
+    @Test func keysThatEnterNothingStillRunInAPasswordField() {
+        for keys in [["tab"], ["return"], ["escape"], ["cmd", "a"], ["cmd", "l"], ["left"], ["delete"], ["control", "a"]] {
+            let (e, poster, w) = drive()
+            w.target = .password
+            #expect(e.execute(.press(keys: keys), mapping: nil).ok && !poster.log.isEmpty && w.asked == 0, "\(keys)")
+        }
+    }
+
+    @Test func aLongTextStopsWhereTheFocusMovesToAPasswordField() {
+        let (e, poster, w) = drive()
+        w.afterPosts = [2: .password]
+        let out = e.execute(.type(text: String(repeating: "a", count: 90)), mapping: nil)
+        #expect(!out.ok && out.error == "password_field: partly" && poster.log.count == 2)
+    }
+
+    @Test func aFieldThatIsSlowToSayItHasTheFocusIsWaitedFor() {
+        // Tab, then text: the page still names the field before for 0.2 s.
+        let (e, poster, w) = drive()
+        #expect(e.execute(.press(keys: ["tab"]), mapping: nil).ok)
+        let posted = poster.log.count
+        e.textTarget = { w.clock >= 0.2 ? .password : .ordinary }
+        #expect(e.execute(.type(text: "secret"), mapping: nil).error == "password_field" && poster.log.count == posted)
+        // The other way round: the answer is late, not wrong.
+        e.focusMovedAt = w.clock
+        e.textTarget = { [t0 = w.clock] in w.clock >= t0 + 0.4 ? .ordinary : .password }
+        #expect(e.execute(.type(text: "Ana"), mapping: nil).ok)
+    }
+
+    @Test func typingOnDoesNotWait() {
+        let (e, _, w) = drive()
+        #expect(e.execute(.type(text: "one"), mapping: nil).ok && e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+        #expect(e.execute(.type(text: "two"), mapping: nil).ok && w.sleeps == 0)
+        // A line break or a tab in the text can move the focus.
+        #expect(e.execute(.type(text: "a\tb"), mapping: nil).ok && e.focusMovedAt == w.clock)
+    }
+
+    @Test func clicksCountAsMovingTheFocus() {
+        let (e, _, w) = drive()
+        w.clock = 5
+        let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        #expect(e.execute(.click(x: 5, y: 5, button: .left, count: 1), mapping: map).ok && e.focusMovedAt == 5)
+    }
+
+    @Test func stopEndsTheWait() {
+        let (e, poster, w) = drive()
+        w.target = .password
+        e.stopRequested = { w.sleeps > 2 }
+        #expect(e.execute(.type(text: "x"), mapping: nil).error == Executor.stoppedLine && poster.log.isEmpty && w.sleeps <= 4)
+    }
+
+    @Test func noAccessibilityWriteIntoAPasswordField() {
+        let (e, _, _) = drive()
+        var sets = 0
+        let f = Executor.AXTextField(isSecure: true, readValue: { "" }, isSettable: { _ in true }, set: { _, _ in sets += 1; return true })
+        #expect(e.axType("x", field: f, planned: [])?.error == "password_field" && sets == 0)
+    }
+
+    @Test func onlyDriveIsCheckedAndSaysSo() {
+        let (e, _, w) = drive(.background)
+        w.target = .password
+        #expect(e.refusesText() == nil)
+        #expect(Executor(mode: .drive, poster: CGEventPoster()).textTarget != nil)
+        #expect(Executor(mode: .drive).textTarget != nil && Executor(mode: .drive, poster: RecordingPoster()).textTarget == nil)
+        for (mode, says) in [(InputMode.drive, true), (.background, false), (.dryRun, false)] {
+            var c = SessionConfig()
+            c.mode = mode
+            #expect(ClientSession(config: c).capabilities.contains("type.checked") == says)
+        }
+    }
+
+    // MARK: pictures of a page with nothing focused
+
+    func mask(_ t: Tree) -> (Mask, () -> Void) {
+        let m = Mask()
+        var queued: [() -> Void] = [], kept: [Int] = []
+        m.now = { 0 }
+        m.trusted = { true }
+        m.background = { queued.append($0) }
+        m.focused = { Mask.focusedField($0, t.ops) }
+        m.scan = { _ in .init(rects: []) }
+        m.checkPage = { Mask.checkPage($0, t.ops) { kept = $0 } }
+        m.pageFields = { _ in Mask.places(kept, t.ops) }
+        return (m, { while !queued.isEmpty { queued.removeFirst()() } })
+    }
+
+    @Test func aLoginPageWithNothingFocusedIsSentWithItsPasswordFieldsHidden() {
+        let t = login(focus: nil)
+        t.field(13, secure: true, at: CGRect(x: 5, y: 70, width: 70, height: 20))
+        t.search[2] = .value([10, 11, 13])
+        let (m, run) = mask(t)
+        #expect(m.verdict(.screen(front: 1)) == .hold(.webFieldUnknown))  // not checked yet
+        run()
+        #expect(m.verdict(.screen(front: 1)) == .mask([CGRect(x: 5, y: 40, width: 70, height: 20), CGRect(x: 5, y: 70, width: 70, height: 20)]))
+        t.frame[11] = .value(CGRect(x: 5, y: 10, width: 70, height: 20))  // the page scrolled since the check
+        #expect(m.verdict(.screen(front: 1)) == .mask([CGRect(x: 5, y: 10, width: 70, height: 20), CGRect(x: 5, y: 70, width: 70, height: 20)]))
+    }
+
+    @Test func aPageWhosePasswordFieldsAreNotAllKnownIsHeld() {
+        let bad: [Mask.AXRead<CGRect>] = [.absent, .failed(.cannotComplete), .value(.zero), .value(CGRect(x: 1, y: 1, width: CGFloat.infinity, height: 5))]
+        for frame in bad {
+            let t = login(focus: nil)
+            t.frame[11] = frame
+            t.field(13, secure: true)  // one that is known does not make up for one that is not
+            t.search[2] = .value([10, 13, 11])
+            let (m, run) = mask(t)
+            _ = m.verdict(.screen(front: 1))
+            run()
+            #expect(m.verdict(.screen(front: 1)) == .hold(.webFieldUnknown), "\(frame)")
+        }
+        let cases: [(Mask.AXRead<[Int]>, Mask.Hold)] = [
+            (.failed(.cannotComplete), .webFieldUnknown), (.value([11] + Array(100..<1100)), .webPageTooLarge), (.value([11, 14]), .webFieldUnknown),
+        ]
+        for (search, hold) in cases {
+            let t = login(focus: nil)
+            t.role[14] = .failed(.cannotComplete)
+            t.search[2] = search
+            let (m, run) = mask(t)
+            _ = m.verdict(.screen(front: 1))
+            run()
+            #expect(m.verdict(.screen(front: 1)) == .hold(hold))
+        }
+    }
+
+    @Test func aWalkCutShortAfterAPasswordFieldKnowsNothing() {
+        let t = login(focus: nil)
+        t.search[2] = nil
+        t.kids[2] = .value([11] + Array(20..<60))
+        #expect(Mask.checkPage(2, t.ops, maxNodes: 10) == .capped)
+        var kept: [Int] = []
+        #expect(Mask.checkPage(2, t.ops, keep: { kept = $0 }) == .found && kept == [11])
+        t.tick = 0.2
+        #expect(Mask.places([11, 11, 11], t.ops) == nil)  // too slow to ask them all
+    }
+}

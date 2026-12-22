@@ -49,7 +49,7 @@ NOT_POSTED = frozenset(
     {
         "stale_target", "hidden_window", "off_target_window", "no_target_app", "open_not_found", "element_disabled",
         "ax_focus_failed", "no_frame_mapping", "off_target_app", "bad_command", "dry_run_only", "denied", "held",
-        "no element table", "guide_mode", "mode_unavailable",
+        "no element table", "guide_mode", "mode_unavailable", "password_field",
     }
 )  # fmt: skip
 
