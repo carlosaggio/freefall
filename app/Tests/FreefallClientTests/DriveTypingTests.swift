@@ -96,6 +96,41 @@ import Testing
         }
     }
 
+    // MARK: two instances of one app
+
+    @Test func openStaysInTheInstanceTheTaskWorksIn() {
+        let (e, _) = drive()
+        var opened = 0, raised: [pid_t] = [], comes = true
+        e.resolveOpen = { _ in .app(path: "/Applications/Google Chrome.app") }
+        e.performOpen = { _, _ in opened += 1; return nil }
+        e.instances = { _ in [11, 22] }
+        e.preferredInstance = { $0.contains(22) ? 22 : nil }
+        e.raiseInstance = { raised.append($0); return comes }
+        #expect(e.execute(.open(target: "Google Chrome"), mapping: nil).ok && raised == [22] && opened == 0)
+        // It does not come: the other instance is not opened instead.
+        comes = false
+        let out = e.execute(.open(target: "Google Chrome"), mapping: nil)
+        #expect(!out.ok && out.error == "open_failed" && opened == 0)
+        // Neither was used yet, or only one runs: opened as before.
+        e.preferredInstance = { _ in nil }
+        #expect(e.execute(.open(target: "Google Chrome"), mapping: nil).ok && opened == 1)
+        e.instances = { _ in [11] }
+        e.preferredInstance = { $0.first }
+        #expect(e.execute(.open(target: "Google Chrome"), mapping: nil).ok && opened == 2 && raised == [22, 22])
+    }
+
+    @Test func theLastInstanceInFrontIsTheTasks() {
+        let scope = FrontScope()
+        var now: pid_t = 22
+        scope.frontmost = { now }
+        #expect(scope.latest(of: [11, 22]) == 22)
+        now = 33  // another app came forward
+        #expect(scope.latest(of: [11, 22]) == 22)
+        #expect(scope.latest(of: [11, 44]) == nil)
+        now = 11
+        #expect(scope.latest(of: [11, 22]) == 11)
+    }
+
     // MARK: frames
 
     func capturer(_ plan: @escaping () -> DrivePlan, live: Set<Int>) -> (ScreenCapturer, () -> [CapturedFrame]) {

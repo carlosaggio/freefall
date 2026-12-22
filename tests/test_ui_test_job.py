@@ -207,6 +207,110 @@ def test_a_ui_test_run_visits_once_and_returns_its_file(monkeypatch, tmp_path):
     assert "orders is already done in this test" in seen[3][1]
 
 
+# ------------------------------------------------- controls the test may not press
+def refused_run(monkeypatch, tmp_path, turns, script, *, job="ui-test", els=("Order now", "Hours", "Menu")):
+    """Runs `turns`; `script(line)` sees every line the client got. Approval is refused, as on the Mac mini."""
+    as_brain_host(monkeypatch, "macos")
+    seen, sent = [], []
+    planner(monkeypatch, turns, seen)
+
+    async def go():
+        async with _drive_session() as (ws, s):
+            s.cfg.provider, s.cfg.drive_allowed, s.cfg.approval = "openrouter:test/planner", True, "refuse"
+            await send(ws, "ax.elements", **table(17, "t17", "https://x.io/menu", *els))
+            await asyncio.sleep(0.05)
+            extra = dict(job=job) if job else {}
+            d = await s.call("run_task", text="test x.io", mode="drive", screenshots=str(tmp_path), **extra)
+            seq = 17
+            async with asyncio.timeout(20):
+                while True:
+                    e = json.loads(await ws.recv())
+                    if e["type"] == "computer.commands":
+                        c = e["data"]["cmds"][0]
+                        sent.append(c["line"])
+                        await ack(ws, c)
+                        seq += 1
+                        await ws.send(frame(seq, script(seq)))
+                        await send(ws, "media.frame.meta", seq=seq, display=7)
+                        await send(ws, "ax.elements", **table(seq, f"t{seq}", "https://x.io/menu", *els))
+                    elif e["type"] == "task.updated" and e["data"].get("state") in ("done", "stopped"):
+                        break
+            return json.loads(open(d["screenshots"] + "/run.json").read()), d
+
+    run, d = asyncio.run(go())
+    fb = json.loads(open(d["feedback"]).read()) if job else None
+    return run, fb, sent, seen
+
+
+def grey(seq):
+    return (seq * 7 % 255,) * 3
+
+
+def test_a_refused_order_control_is_listed_and_the_test_goes_on(monkeypatch, tmp_path):
+    turns = [["press #1"], ["press #1"], ["click 15 25"], ["press #2"], ['done "2 pages, 0 findings"']]
+    run, fb, sent, seen = refused_run(monkeypatch, tmp_path, turns, grey)
+    assert run["status"] == "done" and fb["status"] == "done"
+    assert not any(line in ("press #1", "click 15 25") for line in sent) and "press #2" in sent
+    [item] = fb["check_by_hand"]
+    assert item["control"] == "Order now" and item["role"] == "link" and item["tries"] == 3
+    assert item["result"] == "not pressed: payment/sign-in control, check by hand" and item["url"] == "x.io/menu"
+    assert fb["findings"] == []
+    assert "Never act on it again" in seen[1][1] and "never act on them" in seen[3][1]
+    md = open(run["folder"] + "/feedback.md").read()
+    assert "## Check by hand" in md and "Order now" in md
+
+
+def test_a_planner_that_keeps_trying_refused_controls_is_stopped(monkeypatch, tmp_path):
+    run, fb, sent, seen = refused_run(monkeypatch, tmp_path, [["press #1"]] * 12, grey)
+    assert run["status"] == "stopped" and "may not press" in run["summary"]
+    assert not any("#1" in line for line in sent) and len(seen) == 1 + 4
+    assert fb["check_by_hand"][0]["tries"] == 5
+
+
+def test_outside_a_ui_test_the_refusal_still_ends_the_task(monkeypatch, tmp_path):
+    run, _, sent, seen = refused_run(monkeypatch, tmp_path, [["press #1"], ['done "x"']], grey, job=None)
+    assert run["status"] == "stopped" and len(seen) == 1 and not any("#1" in line for line in sent)
+
+
+def test_no_route_reaches_a_refused_control():
+    from freefall.skydive.ui_test import ByHand, RefusedControls
+
+    r, order, other = RefusedControls(), link("Order now"), link("Hours")
+    assert r.reaches(parse_line("press return"), [], None) == (None, False)  # nothing refused yet
+    item = r.items["order now"] = ByHand("H1", "Order now", "link", "", None, "", "")
+    assert r.reaches(parse_line("click 5 5"), [link("cup icon"), order], None) == (item, False)
+    assert r.reaches(parse_line("click 5 5"), [], None) == (None, True)  # not known what is there
+    assert r.reaches(parse_line("click 5 5"), [other], None) == (None, False)
+    for keys in ("press return", "press space", "press cmd+enter"):
+        assert r.reaches(parse_line(keys), [], order) == (item, False)
+        assert r.reaches(parse_line(keys), [], None) == (None, True)
+        assert r.reaches(parse_line(keys), [], other) == (None, False)
+    assert r.reaches(parse_line("press tab"), [], None) == (None, False)
+    assert r.reaches(parse_line("scroll 5 5 0 700"), [], None) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "line,reason,el,ours",
+    [
+        ("click 5 5", "pays: x", "Go", True),
+        ("click 5 5", "floor", "Sign in", True),
+        ("click 5 5", "floor", "Checkout", True),
+        (
+            'type "4111"',
+            "a password or credential field: Freefall never types credentials (use macOS AutoFill)",
+            "x",
+            True,
+        ),
+        ("click 5 5", "deletes a file", "Delete", False),
+        ("press cmd+q", "quits the app", "Hours", False),
+    ],
+)
+def test_which_refusals_are_listed(line, reason, el, ours):
+    from freefall.skydive.ui_test import RefusedControls
+
+    assert RefusedControls().belongs(parse_line(line), reason, [link(el)]) is ours
+
+
 def test_the_cli_waits_and_prints_the_file(capsys, tmp_path):
     from freefall.cli import _ui_test
 

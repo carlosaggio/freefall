@@ -1443,6 +1443,15 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if self.ui_test is not None and not self.cfg.dry_run and cmd.verb in MUTATING:
+            # Fork: a control this UI test was refused stays refused by every route, before the gate.
+            known, unclear = self.ui_test.refused.reaches(cmd, self._elements_under(cmd), self.client_focus())
+            if known is not None or unclear:
+                if assessment is not None:
+                    assessment.cancel()
+                await self.gate.finalize(cmd, Verdict("deny", "refused earlier in this UI test"))
+                self._carry_on_refused(cmd, timing, self.ui_test.refused_again(known))
+                return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -1504,6 +1513,15 @@ class Brain:
         if verdict.action == "deny":
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
+            if self.ui_test is not None and not self.cfg.dry_run:
+                els = self._elements_under(cmd)
+                if cmd.verb in ("type", "press") and (focus := self.client_focus()) is not None:
+                    els.append(focus)
+                if self.ui_test.refused.belongs(cmd, verdict.reason, els):
+                    # Fork: the refusal holds; the test lists the control and carries on.
+                    el = self._target_element(cmd) or (els[-1] if els else None)
+                    self._carry_on_refused(cmd, timing, self.ui_test.refuse(cmd, el, verdict.reason, frame.jpeg))
+                    return
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -1601,6 +1619,8 @@ class Brain:
             self.sends.typed_text(cmd.args.get("text", ""))
         if res.error is None and cmd.verb in MUTATING:
             self._target_changes = 0
+        if self.ui_test is not None and res.error is None and cmd.verb in MUTATING:
+            self.ui_test.refused.row = 0
         if self.ui_test is not None and res.error is None:
             self.ui_test.checklist.ran(cmd, target_el)
             if cmd.verb == "note":
@@ -1815,6 +1835,50 @@ class Brain:
             return self._hit(cmd.args["x"], cmd.args["y"])
         return None
 
+    def _elements_under(self, cmd: Command) -> list[dict]:
+        """The element a line names, or every element of this turn's table under its point(s), smallest
+        first (a link's text or icon is listed inside the link)."""
+        if (el := command_element(cmd)) is not None:
+            return [el]
+        if self.table is None:
+            return []
+        a = cmd.args
+        points = [(a[x], a[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in a and y in a]
+        found = [
+            el
+            for el in self.table.elements.values()
+            if any(el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"] for x, y in points)
+        ]
+        return sorted(found, key=lambda el: el["w"] * el["h"])
+
+    def _carry_on_refused(self, cmd: Command, timing: ActionTiming, told: str) -> None:
+        """Fork, UI test: a refused payment or sign-in line that does not end the test. Nothing ran; the
+        planner reads `told`. One that keeps trying such controls stops the run."""
+        from ..skydive.ui_test import REFUSED_STOP
+
+        self._look_again(cmd, timing, told, "ui_test_refused")
+        self._refused_streak = 0  # this has its own bound
+        if self.ui_test.refused.spent():
+            self.killswitch.trigger(REFUSED_STOP)
+
+    def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:
+        """A line that never ran and does not end the task: the rest of the turn is dropped, the planner
+        looks again with `told`."""
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["replan"] = True  # SessionBrain: not a denial that ends the task
+        self.confirmed.append(f"{cmd.as_written} (not run: {told.split('.')[0][:80]})")
+        self.feedback.append(f"{cmd.as_written} did not run: {told}.")
+        self.print(f"  NOT RUN {cmd.raw}: {told}")
+        self._log("drive_replan", line=cmd.raw, why=why, n=self._target_changes)
+        self._finish_timing(timing)
+        self._not_run(cmd)
+        if self._turn_actions:
+            self._turn_actions.pop()  # it never ran, so it is no repeated action
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("refused: look again")
+
     async def _replans_refusal(self, cmd: Command, timing: ActionTiming, frame: Frame, why: str) -> bool:
         """Fork: the refusals Drive looks again after instead of ending the task. The refused line never
         runs. False: the caller stops, as in every other mode.
@@ -1841,20 +1905,7 @@ class Brain:
             told = why
         else:
             return False
-        timing.dispatched_t = self.clock.now()
-        timing.extra["verdict"] = "deny"
-        timing.extra["replan"] = True  # SessionBrain: not a denial that ends the task
-        self.confirmed.append(f"{cmd.as_written} (not run: {told.split('.')[0][:80]})")
-        self.feedback.append(f"{cmd.as_written} did not run: {told}.")
-        self.print(f"  NOT RUN {cmd.raw}: {told}")
-        self._log("drive_replan", line=cmd.raw, why=why, n=self._target_changes)
-        self._finish_timing(timing)
-        self._not_run(cmd)
-        if self._turn_actions:
-            self._turn_actions.pop()  # it never ran, so it is no repeated action
-        self._done_summary = None
-        self._refused_turn = True
-        self.interrupt("refused: look again")
+        self._look_again(cmd, timing, told, why)
         if changed:
             await self.ring.wait_for(lambda f: f.seq > frame.seq, 1.0)
         return True
@@ -2805,7 +2856,7 @@ class Brain:
             try:
                 if self.cfg.scoped and (why := await self._start_in_app(task)) is not None:
                     result = RunResult("error", error=why)
-                elif self.cfg.learned_routines and self.routines is not None:
+                elif self.cfg.learned_routines and self.routines is not None and self.ui_test is None:  # a test looks anew
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
@@ -2833,7 +2884,7 @@ class Brain:
         """Fork (skydive/learned.py): replay a routine learned for this
         request with no model call; otherwise, or when the replay hands off,
         plan as usual and learn the run if it finishes."""
-        from ..skydive.learned import handoff_hint, replay
+        from ..skydive.learned import ANSWER_NOW, handoff_hint, replay
         from ..tasks.routines import Recording
 
         routine = self.routines.lookup(task)
@@ -2841,6 +2892,8 @@ class Brain:
             result, done = await replay(self, routine)
             if result is not None:
                 return result
+            if done == len(routine.steps):  # only the answer is left: with a picture, from what shows now
+                self.feedback.append(ANSWER_NOW)
             self.hints.append(handoff_hint(routine, done))
             return await self._run(task)
         self.learning = Recording(task, self.frontmost_app() or "screen")
@@ -2848,7 +2901,7 @@ class Brain:
             result = await self._run(task)
         finally:
             learning, self.learning = self.learning, None
-        self.routines.learn(learning, result.status)
+        self.routines.learn(learning, result.status, spoke=bool(self.said), summary=result.summary or "")
         return result
 
     def acting(self):

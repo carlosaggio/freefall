@@ -222,6 +222,7 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         if config.scopesToFront {
+            executor.preferredInstance = { FrontScope.shared.latest(of: $0) }
             executor.offScope = { planned, seen, pointer in FrontScope.shared.offScope(planned, seen: seen, pointer: pointer) }
         }
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run

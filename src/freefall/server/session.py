@@ -112,6 +112,10 @@ def history_hint(history):
     )
 
 
+def _same_request(text):
+    return " ".join(str(text).split()).casefold().rstrip(".")[:290]
+
+
 def insert_text(text):
     """What Insert types: one line, Unicode control and format characters
     (bidi overrides, zero-width marks, escapes) removed, whitespace collapsed."""
@@ -1012,8 +1016,9 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
-        """planning=True: the provider writes the lines (a task), not the owner (`act`).
+    def brain(self, provider=None, decider=None, planning=False, model=None, asked=None):
+        """asked: the request about to run; its own earlier results are left out of the history, so a repeated
+        question is answered from the screen (fork). planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
         if model is None:
@@ -1097,7 +1102,9 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and not guide and (
+            earlier := [h for h in self.history if asked is None or _same_request(h[0]) != _same_request(asked)]
+        ):
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
@@ -1203,7 +1210,7 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None, asked=text)
         except Exception:
             self.mode = previous
             raise

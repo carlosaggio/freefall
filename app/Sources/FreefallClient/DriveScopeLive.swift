@@ -8,6 +8,8 @@ public final class FrontScope: @unchecked Sendable {
 
     private let lock = NSLock()
     private var lastFront: pid_t?
+    /// Apps that were in front, newest first. Two instances of one app differ only by this.
+    private var recent: [pid_t] = []
     private var menus: (pid: pid_t, at: Double, width: Double?)?
     let own = ProcessInfo.processInfo.processIdentifier
 
@@ -24,9 +26,19 @@ public final class FrontScope: @unchecked Sendable {
     public func front() -> pid_t? {
         let now = frontmost()
         lock.lock(); defer { lock.unlock() }
-        if let now, now != own { lastFront = now }
+        if let now, now != own {
+            lastFront = now
+            if recent.first != now { recent = Array(([now] + recent.filter { $0 != now }).prefix(32)) }
+        }
         guard let pid = lastFront, now != nil else { return now == own ? nil : now }
         return pid
+    }
+
+    /// Of several running instances of one app, the one the task works in: in front now, or last. nil: none was.
+    func latest(of pids: [pid_t]) -> pid_t? {
+        _ = front()
+        lock.lock(); defer { lock.unlock() }
+        return recent.first { pids.contains($0) }
     }
 
     /// The plan for this moment, with the windows it was made from.

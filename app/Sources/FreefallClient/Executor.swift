@@ -923,6 +923,30 @@ public final class Executor {
         }
     }
 
+    /// Fork: the running processes of an app bundle, e.g. a second Chrome with its own --user-data-dir.
+    /// Replaceable in tests.
+    var instances: (String) -> [pid_t] = { path in
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        return NSWorkspace.shared.runningApplications.filter { $0.bundleURL?.standardizedFileURL == url && !$0.isTerminated }
+            .map(\.processIdentifier)
+    }
+    /// Which of several instances the task works in. Set by the session in Drive's scoped capture.
+    var preferredInstance: ([pid_t]) -> pid_t? = { _ in nil }
+    /// Bring one instance and its window forward; false when it did not come. Replaceable in tests.
+    var raiseInstance: (pid_t) -> Bool = { pid in
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.5)
+        for _ in 0..<20 {
+            NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+            _ = app.set(kAXFrontmostAttribute, kCFBooleanTrue)
+            // It can be the app in front and still lie under another instance's window.
+            if let w = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) { _ = w.perform(kAXRaiseAction) }
+            if Apps.frontmost?.processIdentifier == pid { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
@@ -983,7 +1007,18 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
+        var chosen: pid_t?
+        if mode == .drive, case .app(let path) = target {
+            let pids = instances(path)
+            if pids.count > 1 { chosen = preferredInstance(pids) }
+        }
+        if let chosen {
+            // Never fall back to the other instance: its windows are not this task's.
+            guard raiseInstance(chosen) else { return fail("open_failed") }
+        } else if let err = performOpen(target, mode == .drive) {
+            return fail(err)
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -1011,7 +1046,7 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
+        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
         }

@@ -69,4 +69,12 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   confirmed is `type_unverified`: never typed again by itself. A Send button or shortcut that ran is refused a second time.
 - **UI tests.** `freefall ui-test --text "Test https://..."`, or MCP `freefall_run_task` with `job: "ui-test"`; retest with
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
+- **Refused controls in a UI test.** A payment, order or sign-in control the gate refuses is listed under "Check by hand"
+  (`check_by_hand` in `feedback.json`) and the test goes on. Any later line that would reach it, by click, key or
+  number, is refused before the gate; more than 3 such tries in a row or 8 in all stop the test. Outside a UI test a hard stop
+  still ends the task.
+- **Learned routines** that ask for an answer replay their steps, then the planner answers from the screen as it is now. No answer
+  is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed.
+- **Two instances of one app** (a second Chrome with its own `--user-data-dir`): `open "Google Chrome"` brings back the one the
+  task works in, or fails. A web address still goes to whichever instance macOS picks.
 - **Run folders** Freefall made are removed after 7 days; nothing else is touched.

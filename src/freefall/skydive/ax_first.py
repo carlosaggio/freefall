@@ -34,7 +34,7 @@ VISUAL = re.compile(
 )
 # Fork (carlos/drive-10x): "that" and "there" left out: in typed tasks they are almost never about the
 # screen ("the file there", "a folder that has"), and each match cost a screenshot upload every turn.
-PROBLEM = re.compile(r"(failed|refused|denied|no visible change|did not change|same actions|not run)", re.I)
+PROBLEM = re.compile(r"(failed|refused|denied|no visible change|did not change|same actions|not run|read it now)", re.I)
 MIN_NAMED = 3
 
 

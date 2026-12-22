@@ -14,8 +14,9 @@ from freefall.decide.fake import FakeDecider
 from freefall.elements import ElementStore
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
+from freefall.skydive.ax_first import PROBLEM
 from freefall.skydive.fixture_app import FixtureSink, FixtureTask
-from freefall.skydive.learned import RoutineBook
+from freefall.skydive.learned import ANSWER_NOW, RoutineBook, asks_answer
 
 TASKS = Path(__file__).resolve().parents[1] / "benchmarks" / "fixtures" / "tasks"
 
@@ -116,3 +117,60 @@ def test_book_file_is_private(tmp_path):
     assert (path.stat().st_mode & 0o777) == 0o600
     assert RoutineBook(path).lookup("turn on bluetooth in settings") is not None
     assert json.loads(path.read_text())[0]["request"] == "turn on bluetooth in settings"
+
+
+# ------------------------------------------------------------- a request that wants an answer
+def ask(task, request):
+    task.request = request
+    return task
+
+
+def test_a_question_replays_the_steps_and_is_answered_from_the_screen_now():
+    book = RoutineBook()
+    q = "Turn on bluetooth in settings and tell me its state"
+
+    def load():
+        return ask(FixtureTask.load(TASKS / "settings.json"), q)
+
+    r1, _, s1, _ = run(load(), book)
+    assert r1.status == "done" and book.lookup(q)
+    r2, p2, s2, _ = run(load(), book, script=['done "It is on, seen now"\n'])
+    assert r2.status == "done" and r2.summary == "It is on, seen now"
+    assert len(p2.calls) == 1 and s2.acted == s1.acted  # the steps ran once, without the model
+    told = "\n".join(m.content for m in p2.calls[0]["messages"])
+    assert "read it now and answer from it alone" in told and "2 of 2 actions already completed" in told
+    assert PROBLEM.search(ANSWER_NOW)  # skydive/ax_first.py: this turn gets a picture, not only the element list
+
+
+def test_a_run_that_reported_something_is_never_just_finished():
+    book = RoutineBook()
+    task = FixtureTask.load(TASKS / "settings.json")
+    task.plan[-1] = ['done "Bluetooth is on: 3 devices"']
+    run(task, book)
+    r2, p2, *_ = run(FixtureTask.load(TASKS / "settings.json"), book, script=['done "On: 4 devices"\n'])
+    assert r2.summary == "On: 4 devices" and len(p2.calls) == 1
+
+
+def test_what_asks_for_an_answer():
+    for q in ("open Hours and tell me the first line", "what is on screen", "is it on?", "buka Menu dan sebutkan harganya"):
+        assert asks_answer(q), q
+    for q in ("turn on bluetooth in settings", "open the File menu and save", "search for cats"):
+        assert not asks_answer(q), q
+
+
+def test_a_repeated_request_is_not_shown_its_own_old_answer():
+    from types import SimpleNamespace
+
+    from test_server import client
+
+    async def go():
+        async with client("dry-run") as (_, s):
+            s.memory = "on"
+            for i, (title, answer) in enumerate([("Tell me the first line.", "OLD-LINE"), ("open Mail", "MAIL-DONE")]):
+                s.remember(SimpleNamespace(id=i, title=title), answer)
+            again = "\n".join(s.brain(planning=True, asked="tell me the  first line").hints)
+            other = "\n".join(s.brain(planning=True, asked="read that again").hints)
+            return again, other
+
+    again, other = asyncio.run(go())
+    assert "OLD-LINE" not in again and "MAIL-DONE" in again and "OLD-LINE" in other
