@@ -1,0 +1,163 @@
+import Foundation
+
+/// Fork (carlos/drive-privacy-typing-uitest): what Drive may show of the screen.
+///
+/// Drive works in one window: the front window of the app in front. The brain sees that window, the
+/// sheets, popups, menus and floating panels that belong to it, the part of the menu bar with that app's
+/// menus, and macOS's own permission prompts. Everything else is black before a frame leaves this Mac:
+/// other apps, other windows of the same app (another browser window is another person's mail), the
+/// desktop, the Dock, notifications, status items and Freefall's own windows.
+///
+/// Pure, so the rule is testable without a screen. Unknown means hidden.
+public struct ScopeWindow: Equatable, Sendable {
+    public var number: Int
+    public var pid: Int32
+    public var layer: Int
+    public var x, y, w, h: Double
+    public var alpha: Double
+    public var title: String
+    public var owner: String
+
+    public init(number: Int, pid: Int32, layer: Int, x: Double, y: Double, w: Double, h: Double, alpha: Double = 1,
+                title: String = "", owner: String = "") {
+        self.number = number
+        self.pid = pid
+        self.layer = layer
+        self.x = x; self.y = y; self.w = w; self.h = h
+        self.alpha = alpha
+        self.title = title
+        self.owner = owner
+    }
+
+    public func contains(_ px: Double, _ py: Double) -> Bool { px >= x && px < x + w && py >= y && py < y + h }
+    func centreInside(_ o: ScopeWindow) -> Bool { o.contains(x + w / 2, y + h / 2) }
+}
+
+/// The front app's focused window, as accessibility reports it.
+public struct ScopeFocus: Equatable, Sendable {
+    public var x, y, w, h: Double
+    public var title: String
+    public init(x: Double, y: Double, w: Double, h: Double, title: String) {
+        self.x = x; self.y = y; self.w = w; self.h = h
+        self.title = title
+    }
+}
+
+public struct DrivePlan: Equatable, Sendable {
+    /// The app whose window is shown; nil when nothing is.
+    public var pid: Int32?
+    /// The window Drive works in.
+    public var main: Int?
+    /// Everything that may be shown, front to back.
+    public var shown: [ScopeWindow] = []
+    /// The part of the menu bar with that app's menus.
+    public var menuBar: ScopeWindow?
+    /// Every window on the screen now (to tell a closed window from a hidden one).
+    public var onScreen: Set<Int> = []
+    public var numbers: Set<Int> { Set(shown.map(\.number)) }
+    public init() {}
+
+    /// Rectangles the picture keeps, of the windows the capture filter holds (`live`).
+    public func rects(live: Set<Int>) -> [(x: Double, y: Double, w: Double, h: Double)] {
+        (shown.filter { live.contains($0.number) } + [menuBar].compactMap { $0 }).map { ($0.x, $0.y, $0.w, $0.h) }
+    }
+
+    /// The filter `live` still holds a window that must not be seen any more: such a picture is dropped.
+    public func overshows(live: Set<Int>) -> Bool { !live.intersection(onScreen).isSubset(of: numbers) }
+}
+
+public enum DriveScope {
+    /// macOS's own prompts: permission, password and "Open With" questions. They belong to whatever is in front.
+    public static let systemPrompts: Set<String> = [
+        "SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "coreauthd", "LocalAuthenticationRemoteService",
+        "universalAccessAuthWarn", "authorizationhost",
+    ]
+    public static let browsers: Set<String> = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
+        "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera", "company.thebrowser.Browser", "company.thebrowser.dia", "org.mozilla.firefox", "org.mozilla.nightly",
+        "com.kagi.kagimacOS", "app.zen-browser.zen", "com.openai.atlas", "ai.perplexity.comet",
+    ]
+    static let cursorLevel = 1_000_000  // the pointer, the capture dot: never content
+
+    /// `windows`: every on-screen window, front to back. `front`: the app in front (not Freefall).
+    /// `menuWidth`: how far that app's menus reach from the left edge; nil hides the menu bar.
+    public static func plan(windows: [ScopeWindow], front: Int32?, own: Int32, focus: ScopeFocus?, isBrowser: Bool,
+                            menuWidth: Double?) -> DrivePlan {
+        var out = DrivePlan()
+        out.onScreen = Set(windows.map(\.number))
+        let visible = windows.filter { $0.alpha > 0 && $0.w > 1 && $0.h > 1 && $0.pid != own && $0.layer >= 0 && $0.layer < cursorLevel }
+        var ids = Set(visible.filter { systemPrompts.contains($0.owner) }.map(\.number))
+        if let front, front != own {
+            let mine = visible.enumerated().filter { $0.element.pid == front }
+            if let main = mainWindow(mine.map(\.element), focus: focus) {
+                out.pid = front
+                out.main = main.number
+                ids.insert(main.number)
+                let at = visible.firstIndex { $0.number == main.number } ?? 0
+                for (i, w) in mine where w.number != main.number {
+                    if w.layer > 0 {
+                        // Its menus, popups and panels. A browser's titled one is another page (picture in picture).
+                        if !isBrowser || w.title.isEmpty { ids.insert(w.number) }
+                    } else if i < at, w.title.isEmpty {
+                        ids.insert(w.number)  // a sheet, a suggestion list: untitled and on top
+                    }
+                }
+                // Focus is in an untitled sheet: the window it hangs on is the one being worked in.
+                if main.title.isEmpty, main.layer == 0,
+                   let parent = visible[(at + 1)...].first(where: { $0.pid == front && $0.layer == 0 && !$0.title.isEmpty }),
+                   main.centreInside(parent) {
+                    ids.insert(parent.number)
+                }
+                if let width = menuWidth, width > 0,
+                   var bar = visible.first(where: { $0.owner == "Window Server" && $0.title == "Menubar" && $0.contains(main.x + 1, $0.y) })
+                       ?? visible.first(where: { $0.owner == "Window Server" && $0.title == "Menubar" }) {
+                    bar.w = min(bar.w, width)
+                    out.menuBar = bar
+                }
+            }
+        }
+        out.shown = visible.filter { ids.contains($0.number) }
+        return out
+    }
+
+    /// The window the user works in: the one accessibility calls focused, matched by its frame. Without
+    /// accessibility, the app's topmost titled window. A focused window that matches nothing on screen
+    /// (moving, minimised, on another Space) hides everything until it does.
+    static func mainWindow(_ mine: [ScopeWindow], focus: ScopeFocus?) -> ScopeWindow? {
+        let normal = mine.filter { $0.layer == 0 && $0.w >= 40 && $0.h >= 40 }
+        guard let f = focus else { return normal.first { !$0.title.isEmpty } ?? normal.first }
+        let near = mine.filter { abs($0.x - f.x) <= 3 && abs($0.y - f.y) <= 3 && abs($0.w - f.w) <= 3 && abs($0.h - f.h) <= 3 }
+        if near.isEmpty {  // mid-animation: only an exact, unique title still tells
+            let named = normal.filter { !f.title.isEmpty && $0.title == f.title }
+            return named.count == 1 ? named.first : nil
+        }
+        // Two windows of one app can share a frame (maximised): the title decides, else the one on top.
+        return near.first { sameTitle($0.title, f.title) } ?? (near.contains { !$0.title.isEmpty } && !f.title.isEmpty && near.count > 1
+            ? nil : near.first)
+    }
+
+    /// Browsers add their own name to one of the two titles ("Inbox" and "Inbox - Google Chrome").
+    static func sameTitle(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return a == b }
+        return a == b || a.hasPrefix(b) || b.hasPrefix(a)
+    }
+
+    /// The windows a click or scroll can land on, front to back. `isTarget`: shown now, and either in the
+    /// picture the line was planned on (`seen`) or opened since by the window that picture showed (its menu).
+    /// Click-through windows (`through`) take nothing. The Dock's window covers the whole display and says
+    /// nothing about where its bar is, so it is left out here; the caller asks what is under the point.
+    public static func stack(windows: [ScopeWindow], plan: DrivePlan, seen: Set<Int>?, through: Set<Int>) -> [StackedWindow] {
+        let allowed = plan.numbers
+        let sameWindow = plan.main.map { seen?.contains($0) ?? true } ?? false
+        return windows.compactMap { w in
+            guard w.alpha > 0, w.layer < cursorLevel, !through.contains(w.number) else { return nil }
+            if w.owner == "Dock", w.layer >= 0 { return nil }  // covers the display, takes clicks only on the bar
+            if w.number == plan.menuBar?.number, let bar = plan.menuBar {
+                return StackedWindow(x: bar.x, y: bar.y, w: bar.w, h: bar.h, isTarget: true, owner: w.owner)
+            }
+            let ok = allowed.contains(w.number) && (seen == nil || seen!.contains(w.number) || (sameWindow && w.pid == plan.pid))
+            return StackedWindow(x: w.x, y: w.y, w: w.w, h: w.h, isTarget: ok, owner: w.owner)
+        }
+    }
+}

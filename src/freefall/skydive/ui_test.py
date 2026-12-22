@@ -30,7 +30,7 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -317,7 +317,9 @@ class UITest:
                 return
             fid = f"F{1 + max([int(f.id[1:]) for f in self.findings], default=0)}"
             self.findings.append(
-                Finding(fid, page[:120], problem, fix, here.key if here else None, self._picture(f"finding-{fid}.png", jpeg))
+                Finding(
+                    fid, page[:120], problem, fix, here.key if here else None, self._picture(f"finding-{fid}.png", jpeg)
+                )
             )
         else:
             return
@@ -340,7 +342,10 @@ class UITest:
             seconds=round(time.time() - self.shots.started, 1),
             retest_of=str(self.retest_of) if retest else None,
             counts={k: v for k, v in counts.items() if retest or k == OPEN},
-            pages=[dict(page=p.title or p.key, url=p.key, visits=p.visits, scrolls=p.scrolls) for p in self.checklist.pages.values()],
+            pages=[
+                dict(page=p.title or p.key, url=p.key, visits=p.visits, scrolls=p.scrolls)
+                for p in self.checklist.pages.values()
+            ],
             findings=[f.public(f.id in self._earlier) for f in self.findings],
         )
 

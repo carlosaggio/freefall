@@ -643,6 +643,47 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    async def _start_in_app(self, task):
+        """Fork, Drive with scoped pictures: a task that names an installed app starts there (a UI test on
+        its web address), so the window that was in front before is never sent to the model."""
+        from ..skydive import scope
+
+        s = self.executor.s
+        url = scope.first_url(task) if self.ui_test is not None else None
+        app = None if url else scope.named_app(task)
+        what = url or app
+        first = await self.ring.wait_first(timeout=5.0)
+        if what is None or first is None:
+            return None  # no name: the front window is the target. No frames: _run says so.
+        frame = self.ring.newest() or first
+        if app and scope.same_app(app, self.frontmost_app()) and scope.same_app(app, frame.meta.get("app", app)):
+            return None
+        self.task = task
+        cmd = parse_line(f"open {quote(what)}")
+        before, now = frame.seq, self.clock.now()
+        timing = ActionTiming(0, 0, cmd.raw, frame.t, now, now, now, now)
+        self.timings.append(timing)
+        await self._dispatch(cmd, timing, frame)
+        # A refused line also interrupts, so the failure is read before any stop.
+        if self.killswitch.stopped and not timing.extra.get("error"):
+            return None  # the user's stop: _run ends before it looks at a picture
+        if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
+            return f"could not bring {what} to the front, so nothing on the screen was looked at"
+        # The app's name in a picture can differ from its file's ("Visual Studio Code" is "Code").
+        opened = self._opened if app else None
+        was = frame.meta.get("app")
+
+        def shows(f):
+            name = f.meta.get("app")
+            return f.seq > before and bool(name) and (url is not None or scope.same_app(name, opened) or name != was)
+
+        shown = await self.ring.wait_for(shows, scope.WAIT_S)
+        if shown is None:
+            return f"{what} did not come to the front, so nothing on the screen was looked at"
+        self.ring.drop_before(shown.seq)
+        s.fresh_after = max(s.fresh_after or 0.0, shown.t - 1e-6)
+        return None
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each

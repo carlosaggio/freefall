@@ -320,13 +320,42 @@ public struct AXElements: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]?
     public var truncated: Bool?
     public var unchanged: Bool?
-    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil) {
+    /// Fork: the app the elements are in and, when its window shows a web page, that page.
+    public var app: String?
+    public var page: AXPage?
+    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil,
+                app: String? = nil, page: AXPage? = nil) {
         self.table = table
         frame_seq = frameSeq
         self.frame = frame
         self.elements = elements
         self.truncated = truncated
         self.unchanged = unchanged
+        self.app = app
+        self.page = page
+    }
+}
+
+/// Fork: the web page in the front window, for the brain's page checklist. The address never carries a
+/// user name, password or query: a query becomes a short digest (`?~1a2b3c4d`), enough to tell two pages apart.
+public struct AXPage: Codable, Equatable, Sendable {
+    public var url: String
+    public var title: String?
+    public init(url: String, title: String?) {
+        self.url = url
+        self.title = title
+    }
+
+    /// `digest`: the first 8 hex digits of a SHA-256.
+    public static func address(_ raw: String, digest: (String) -> String) -> String? {
+        guard let c = URLComponents(string: raw), let scheme = c.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else { return nil }
+        var out = scheme + "://" + (c.host ?? "")
+        if let port = c.port { out += ":\(port)" }
+        out += c.percentEncodedPath
+        if let q = c.percentEncodedQuery, !q.isEmpty { out += "?~" + digest(q) }
+        // `#/orders` is a page of a single-page app; anything after a `?` in it may hold a token.
+        if let f = c.percentEncodedFragment, f.hasPrefix("/") || f.hasPrefix("!/") { out += "#" + (f.split(separator: "?").first.map(String.init) ?? "") }
+        return out.count <= 300 ? out : String(out.prefix(300))
     }
 }
 
@@ -461,8 +490,11 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// Fork, Drive's scoped capture (`capture.scoped`): the app whose window the frame shows. With
+    /// `windows` 0 the frame is black: no window is known.
+    public var app: String?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, app: String? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -472,6 +504,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.app = app
     }
 }
 

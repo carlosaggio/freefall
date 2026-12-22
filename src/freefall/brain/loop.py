@@ -215,6 +215,8 @@ class BrainConfig:
     # The model sees its own drawings in the screenshots (the client lets
     # the drawing layer into capture). The prompt says which marks are its own.
     draw_visible: bool = False
+    # Fork: frames show only the front window of the app in front (capability `capture.scoped`).
+    scoped: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
@@ -2193,6 +2195,10 @@ class Brain:
         # Read once, after the turn's own reads, and shared with the desktop skills.
         front = self.frontmost_app()
         self._front_at_plan, self._front_checked = front, False
+        if self.cfg.scoped:
+            from ..skydive.scope import note
+
+            context += "\n" + note(frame.meta)
         if self.ui_test is not None:
             page = getattr(table, "page", None) or {}
             self.ui_test.checklist.see(page.get("url"), page.get("title"))
@@ -2797,7 +2803,9 @@ class Brain:
         )
         with self.acting(), awake:
             try:
-                if self.cfg.learned_routines and self.routines is not None:
+                if self.cfg.scoped and (why := await self._start_in_app(task)) is not None:
+                    result = RunResult("error", error=why)
+                elif self.cfg.learned_routines and self.routines is not None:
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
@@ -2815,6 +2823,11 @@ class Brain:
                     with suppress(Exception):
                         await asyncio.shield(self._finish_shots("error"))
                 raise
+
+    async def _start_in_app(self, task: str) -> str | None:
+        """Fork: bring the app a task names in front before its first picture (SessionBrain). A reason
+        ends the task."""
+        return None
 
     async def _run_learned(self, task: str) -> RunResult:
         """Fork (skydive/learned.py): replay a routine learned for this

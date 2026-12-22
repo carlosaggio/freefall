@@ -1,0 +1,122 @@
+import Foundation
+import Testing
+@testable import FreefallCore
+
+/// What Drive may show of the screen, and what typed text did to a web field.
+/// (The same cases ran in a small standalone program where the Testing macros are not installed.)
+@Suite struct DriveScopeTests {
+    static let me: Int32 = 1, chrome: Int32 = 10, chat: Int32 = 20, notes: Int32 = 30, dock: Int32 = 40, server: Int32 = 50, prompt: Int32 = 60
+
+    func win(_ n: Int, _ pid: Int32, _ title: String = "", layer: Int = 0, _ x: Double = 0, _ y: Double = 30, _ w: Double = 800, _ h: Double = 600,
+             owner: String = "", alpha: Double = 1) -> ScopeWindow {
+        ScopeWindow(number: n, pid: pid, layer: layer, x: x, y: y, w: w, h: h, alpha: alpha, title: title, owner: owner)
+    }
+
+    var bar: ScopeWindow { win(6, Self.server, "Menubar", layer: 24, 0, 0, 1920, 30, owner: "Window Server") }
+    var dockWindow: ScopeWindow { win(15, Self.dock, "Dock", layer: 20, 0, 0, 1920, 1080, owner: "Dock") }
+    func focus(_ w: ScopeWindow, _ title: String? = nil) -> ScopeFocus { ScopeFocus(x: w.x, y: w.y, w: w.w, h: w.h, title: title ?? w.title) }
+
+    func plan(_ ws: [ScopeWindow], front: Int32? = DriveScopeTests.chrome, focus: ScopeFocus?, browser: Bool = true, menu: Double? = 600) -> DrivePlan {
+        DriveScope.plan(windows: ws, front: front, own: Self.me, focus: focus, isBrowser: browser, menuWidth: menu)
+    }
+
+    @Test func onlyTheFocusedWindowIsShown() {
+        let page = win(100, Self.chrome, "Report", 0, 30, 960, 900), mail = win(101, Self.chrome, "Inbox", 960, 30, 960, 900)
+        let ws = [bar, dockWindow, win(900, Self.me, "", layer: 1000, 0, 0, 1920, 1080), page, win(200, Self.chat, "Client chat", 100, 100), mail,
+                  win(300, Self.notes, "Secret", 0, 0, 1920, 1080), win(53, Self.notes, "", layer: -2147483603, 0, 0, 1920, 1080, owner: "Finder")]
+        let p = plan(ws, focus: focus(page, "Report - Google Chrome"))
+        #expect(p.main == 100 && p.pid == Self.chrome && p.numbers == [100])
+        #expect(p.menuBar?.w == 600)  // that app's menus, not the status items
+        #expect(p.rects(live: [100]).count == 2 && p.rects(live: []).count == 1)
+    }
+
+    @Test func twoMaximisedWindowsAreToldApartByTitle() {
+        let a = win(100, Self.chrome, "Inbox (3)"), b = win(101, Self.chrome, "Report")
+        #expect(plan([a, b], focus: focus(b, "Report - Google Chrome - Work")).main == 101)
+        #expect(plan([a, b], focus: focus(b, "Something else")).main == nil)  // cannot tell: nothing
+    }
+
+    @Test func unknownMeansNothing() {
+        let ws = [bar, win(100, Self.chrome, "Report")]
+        #expect(plan(ws, front: nil, focus: nil).shown.isEmpty && plan(ws, front: nil, focus: nil).menuBar == nil)
+        #expect(plan(ws, front: Self.me, focus: nil).shown.isEmpty)
+        #expect(plan(ws, front: Self.notes, focus: nil).shown.isEmpty)  // no window (Finder with only the desktop)
+        #expect(plan(ws, focus: ScopeFocus(x: 500, y: 500, w: 10, h: 10, title: "Moved")).shown.isEmpty)
+        #expect(plan(ws, focus: nil).main == 100)  // no accessibility: the topmost titled window
+        #expect(plan([bar, win(100, Self.chrome, "Report", alpha: 0)], focus: nil).shown.isEmpty)
+    }
+
+    @Test func sheetsMenusAndPopupsOfTheAppAreShown() {
+        let page = win(100, Self.chrome, "Report")
+        let popup = win(101, Self.chrome, "", 50, 60, 300, 200), menu = win(102, Self.chrome, "", layer: 101, 0, 30, 200, 300)
+        let pip = win(103, Self.chrome, "Picture in Picture", layer: 3, 900, 700, 300, 200), under = win(104, Self.chrome, "")
+        let p = plan([menu, pip, popup, page, under], focus: focus(page))
+        #expect(p.numbers == [100, 101, 102])
+        // Another app's panels in the app itself: a tool palette has a title and is shown.
+        #expect(plan([pip, page], focus: focus(page), browser: false).numbers == [100, 103])
+        #expect(plan([win(105, Self.chat, "", layer: 101), page], focus: focus(page)).numbers == [100])
+    }
+
+    @Test func aSheetWithTheFocusKeepsItsWindow() {
+        let doc = win(100, Self.notes, "Budget", 0, 30, 800, 600), sheet = win(101, Self.notes, "", 200, 60, 400, 200)
+        let other = win(102, Self.notes, "Private", 0, 30, 800, 600)
+        #expect(plan([sheet, doc, other], front: Self.notes, focus: focus(sheet), browser: false).numbers == [100, 101])
+    }
+
+    @Test func systemPromptsAreShownEvenAlone() {
+        let ask = win(500, Self.prompt, "", layer: 8, 700, 300, 400, 200, owner: "UserNotificationCenter")
+        #expect(plan([ask, win(100, Self.chrome, "Report")], focus: nil).numbers == [100, 500])
+        #expect(plan([ask], front: nil, focus: nil).numbers == [500])
+        #expect(plan([win(501, Self.prompt, "Banner", layer: 21, owner: "Notification Center")], front: nil, focus: nil).numbers.isEmpty)
+    }
+
+    @Test func aFilterThatStillHoldsAHiddenWindowStopsTheFrame() {
+        let page = win(100, Self.chrome, "Report"), chat = win(200, Self.chat, "Client chat")
+        let p = plan([page, chat], focus: focus(page))
+        #expect(p.overshows(live: [200]) && p.overshows(live: [100, 200]) && !p.overshows(live: [100]) && !p.overshows(live: []))
+        #expect(!p.overshows(live: [100, 999]))  // a closed window has no pixels
+    }
+
+    @Test func clicksLandOnlyOnWhatThePictureShowed() {
+        let page = win(100, Self.chrome, "Report", 0, 30, 960, 900), chat = win(200, Self.chat, "Chat", 100, 100, 200, 200)
+        let ws = [win(2, Self.server, "Cursor", layer: 2_147_483_630, 150, 150, 28, 40, owner: "Window Server"), bar, dockWindow, chat, page]
+        let p = plan(ws, focus: focus(page))
+        func off(_ x: Double, _ y: Double, seen: Set<Int>? = [100], kind: OSEvent.Kind = .scroll, in list: [ScopeWindow]? = nil, _ q: DrivePlan? = nil) -> Bool {
+            let stack = DriveScope.stack(windows: list ?? ws, plan: q ?? p, seen: seen, through: [])
+            return CaptureSource.offTarget([OSEvent(kind, x: x, y: y)], stack: stack, pointer: (0, 0)) != nil
+        }
+        #expect(!off(500, 500) && !off(100, 10))
+        #expect(off(150, 150))  // the chat is on top there
+        #expect(off(1500, 500) && off(1500, 10))  // the desktop, another app's status item
+        // The app in front changed since the picture: the same point is another app's window now.
+        let q = plan([chat, page], front: Self.chat, focus: focus(chat))
+        #expect(off(150, 150, in: [chat, page], q))
+        // A menu the app itself opened since is fine.
+        let menu = win(102, Self.chrome, "", layer: 101, 0, 30, 200, 300), r = plan([menu, page], focus: focus(page))
+        #expect(!off(50, 100, in: [menu, page], r))
+    }
+
+    // MARK: typed text
+
+    @Test func typedTextIsRecognised() {
+        #expect(TypedText.check("Hello", before: "", after: "Hello") == .landed)
+        #expect(TypedText.check("Hello world", before: "\n", after: "Hello\u{00A0}world\n") == .landed)
+        #expect(TypedText.check("5551234", before: "", after: "555-1234") == .landed)
+        #expect(TypedText.check("a@b.co", before: "x@y.co, ", after: "x@y.co, a@b.co") == .landed)
+        #expect(TypedText.check("Hello", before: "Hello", after: "Hello") == .landed)  // replaced by itself
+        #expect(TypedText.check("Hello", before: "", after: "") == .unchanged)
+        #expect(TypedText.check("Hello", before: "Hello there", after: "Hello there") == .unchanged)
+        #expect(TypedText.check("Hello", before: "", after: "Hel") == .different)
+        #expect(TypedText.check("", before: "", after: "") == .landed)
+    }
+
+    // MARK: page addresses
+
+    @Test func addressesCarryNoSecrets() {
+        func a(_ s: String) -> String? { AXPage.address(s, digest: { _ in "1a2b3c4d" }) }
+        #expect(a("https://me:pw@x.io:8443/a%20b?token=abc#top") == "https://x.io:8443/a%20b?~1a2b3c4d")
+        #expect(a("https://x.io/#/orders?token=abc") == "https://x.io/#/orders")
+        #expect(a("file:///tmp/a.html") == "file:///tmp/a.html")
+        #expect(a("chrome://settings") == nil && a("about:blank") == nil)
+    }
+}

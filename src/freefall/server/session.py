@@ -750,6 +750,9 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        app = d.get("app")  # fork: whose window a scoped frame shows
+                        if isinstance(app, str) and app.isprintable() and 0 < len(app) <= 256:
+                            f.meta["app"] = app
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
@@ -1056,6 +1059,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                scoped=self.mode == "drive" and "capture.scoped" in self.capabilities and not self.local,
                 ax_first=getattr(cfg, "ax_first", False),
                 batch_predictable=getattr(cfg, "batch_predictable", False),
                 learned_routines=getattr(cfg, "learned_routines", False),

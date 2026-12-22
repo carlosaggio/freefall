@@ -205,6 +205,16 @@ public final class Executor {
     /// asynchronous AX trees (Chromium/Electron `contenteditable`) settle before
     /// falling back to key events (which would otherwise insert a duplicate copy).
     public var axTypeSettleTimeout: Double = 0.2
+    /// Fork, Drive only: how long typed text gets to show in the field before it counts as not confirmed.
+    public var driveSettleTimeout: Double = 0.8
+    /// Fork, Drive's scoped capture: true when a press, release or scroll would land on something the
+    /// picture does not show (another window, the Dock, a gap). `seenWindows`: what the frame the line was
+    /// planned on showed. Set by the session.
+    var offScope: ((_ planned: [OSEvent], _ seen: Set<Int>?, _ pointer: (x: Double, y: Double)) -> Bool)?
+    var seenWindows: Set<Int>?
+    static let hiddenWindow = "hidden_window: that point is not in the window the screenshot shows"
+    static let typeUnverified = "type_unverified: the field does not show the text"
+    static let pressUnverified = "press_unverified: the app did not confirm the press"
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
@@ -317,6 +327,10 @@ public final class Executor {
                     return out
                 }
             }
+            if let offScope, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }),
+               offScope(planned, seenWindows, pointerLocation()) {
+                return ExecOutcome(ok: false, error: Self.hiddenWindow, via: "none", planned: planned, cursor: cursor)
+            }
             // Private mode: HID keys go to whatever app is in front, and focus
             // can move between the chunks of one long `type`. Each key down
             // and each typed chunk first checks the bound target is still the
@@ -346,6 +360,8 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             }
+            // Fork: text typed into a web page is read back; pages drop, reorder or reject keys.
+            let typed = readBack(cmd)
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -361,10 +377,130 @@ public final class Executor {
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            var out = ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            if let typed { confirm(typed, &out) }
+            return out
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
         }
+    }
+
+    // MARK: typing into web pages (fork)
+
+    /// One text to confirm after its keys went out: where to read and what was there before.
+    struct ReadBack {
+        var text: String
+        var before: String
+        var read: () -> String?
+        /// The page takes the keys elsewhere (Google Docs' hidden field): nothing to read is no failure.
+        var mayHide = false
+    }
+
+    /// Set while a `type #N` does its own read-back.
+    private var pendingRead: ReadBack?
+    /// Tests replace how the focused web field is found.
+    lazy var webField: () -> AXNode? = {
+        guard let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).focused, node.isText,
+              Self.inWebPage(node, pid: pid) else { return nil }
+        return node
+    }
+
+    func readBack(_ cmd: Command) -> ReadBack? {
+        if let r = pendingRead { return r }
+        guard mode == .drive, case .type(let text) = cmd, offScope != nil, let node = webField(), !node.isSecure else { return nil }
+        return Self.readBack(text, node)
+    }
+
+    static func readBack(_ text: String, _ node: AXNode) -> ReadBack {
+        let f = node.frame
+        return ReadBack(text: text, before: fieldText(node) ?? "", read: {
+            // A page may swap the field for a new one while typing: then the focused one speaks.
+            if !node.role.isEmpty { return fieldText(node) }
+            return AXNode.application(pid: node.pid).focused.flatMap { $0.isText && !$0.isSecure ? fieldText($0) : nil }
+        }, mayHide: f.map { $0.width < 12 || $0.height < 8 || $0.minX < -1000 } ?? true)
+    }
+
+    /// A field's text: its value, else (a rich editor without one) the text inside it.
+    static func fieldText(_ node: AXNode) -> String? {
+        let value = node.value
+        if let value, !TypedText.clean(value).isEmpty { return value }
+        var parts: [String] = []
+        var stack = Array(node.children.reversed())
+        var seen = 0
+        while let n = stack.popLast(), seen < 200 {
+            seen += 1
+            if n.isSecure { continue }
+            if n.role == "AXStaticText", let v = n.value { parts.append(v) }
+            stack.append(contentsOf: n.children.reversed())
+        }
+        return parts.isEmpty ? value : parts.joined(separator: " ")
+    }
+
+    /// Poll until the field shows the text; then `observed.value`. Otherwise `type_unverified`: the keys
+    /// went out, so nothing is ever typed again here.
+    func confirm(_ r: ReadBack, _ out: inout ExecOutcome) {
+        var last: String?
+        var result = TypedText.Result.unchanged
+        let polls = max(1, Int((driveSettleTimeout / 0.02).rounded()))
+        for i in 0..<polls {
+            last = r.read()
+            if let last { result = TypedText.check(r.text, before: r.before, after: last) }
+            if result == .landed { break }
+            if i < polls - 1 { axTypeSleep(20_000) }
+        }
+        // A Return in the text can submit and empty the field; a hidden field says nothing.
+        let silent = last == nil || (result == .unchanged && r.mayHide) || r.text.contains(where: \.isNewline)
+        if result == .landed {
+            out.observed["value"] = String((last ?? "").prefix(200))
+        } else if silent {
+            out.observed["readback"] = "none"
+        } else {
+            out.ok = false
+            out.error = Self.typeUnverified
+            out.observed["readback"] = result == .unchanged ? "unchanged" : "different"
+        }
+    }
+
+    /// `node` is in a web page, or anywhere in a browser (its address bar completes what is typed).
+    static func inWebPage(_ node: AXNode, pid: pid_t) -> Bool {
+        if FrontScope.shared.isBrowser(pid) { return true }
+        var p: AXNode? = node
+        for _ in 0..<40 {
+            guard let n = p else { return false }
+            let role = n.role
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" || role == "AXApplication" { return false }
+            p = n.parent
+        }
+        return false
+    }
+
+    /// `type #N` in a web page: focus the field, make sure it has the focus, and type with real keys. Setting
+    /// the text through accessibility shows it in the page while the page's own code never hears of it
+    /// (run 20261222-224840: address and subject on screen, neither in the message).
+    func typeIntoWebField(_ text: String, node: AXNode, app: AXNode, pid: pid_t, mapping: Mapping?, axOnly: Bool,
+                          focus: () -> Bool, clickCenter: () -> ExecOutcome) -> ExecOutcome {
+        func hasFocus() -> Bool {
+            var p = app.focused
+            for _ in 0..<12 {
+                guard let n = p else { return false }
+                if CFEqual(n.element, node.element) { return true }
+                p = n.parent
+            }
+            return false
+        }
+        let already = hasFocus()
+        if !node.isSecure { pendingRead = Self.readBack(text, node) }
+        defer { pendingRead = nil }
+        return typeIntoElement(text, pid: pid, mapping: mapping, focus: {
+            guard !already else { return true }
+            guard focus() else { return false }
+            for _ in 0..<15 where !hasFocus() { axTypeSleep(20_000) }
+            guard hasFocus() else { return false }
+            // Typing goes on after what is there, never into the middle of it.
+            if let n = node.value?.utf16.count, n > 0 { _ = AXTextField(node).setRange(NSRange(location: n, length: 0)) }
+            return true
+        }, axOnly: axOnly, axInsert: { nil }, clickCenter: clickCenter)
     }
 
     /// `beforeKey`: checked before each key down and unicode chunk; false
@@ -625,7 +761,8 @@ public final class Executor {
 
     func waitForAXValue(_ field: AXTextField, matching accept: (String) -> Bool) -> String? {
         let stepUs: useconds_t = 10_000  // 10 ms
-        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        let timeout = mode == .drive ? max(axTypeSettleTimeout, driveSettleTimeout) : axTypeSettleTimeout
+        let maxPolls = max(0, Int((timeout * 1000 / 10).rounded()))
         for attempt in 0...maxPolls {
             if let after = field.readValue(), accept(after) { return after }
             if attempt < maxPolls { axTypeSleep(stepUs) }
@@ -654,6 +791,7 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
+            if let out = ambiguous(field, before: before, at: t, planned: planned) { return out }
         }
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
@@ -668,8 +806,17 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
             }
+            if let out = ambiguous(field, before: before, at: t, planned: planned) { return out }
         }
         return nil
+    }
+
+    /// Fork, Drive: an accessibility write changed the field, but not to the text asked for. Another write
+    /// would add to it, so it stops here and the brain looks. A field that still reads as before took
+    /// nothing: the caller goes on to the next way.
+    func ambiguous(_ field: AXTextField, before: String, at t: Double, planned: [OSEvent]) -> ExecOutcome? {
+        guard mode == .drive, let after = field.readValue(), Self.normalizeAXText(after) != Self.normalizeAXText(before) else { return nil }
+        return ExecOutcome(ok: false, error: Self.typeUnverified, via: "ax-insert", postedAt: t, observed: ["readback": "different"], planned: planned)
     }
 
     /// Return confirms and Escape cancels the focused element when it supports it.
@@ -1008,14 +1155,26 @@ public final class Executor {
         case .pressElement:
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
-                return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
+            } else if node.actions.contains(kAXPressAction) {
+                let e = node.performing(kAXPressAction)
+                if e == .success { return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center) }
+                // Fork: the app may have acted and only failed to say so (it was busy sending). A click on
+                // top would press twice; the brain looks first.
+                if mode == .drive, !Self.neverPressed.contains(e) {
+                    return ExecOutcome(ok: false, error: Self.pressUnverified, via: "ax-press", postedAt: t, cursor: center)
+                }
             }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if mode == .drive, offScope != nil, Self.inWebPage(node, pid: pid) {
+                var out = typeIntoWebField(text, node: node, app: app, pid: pid, mapping: mapping, axOnly: axOnly, focus: focus,
+                                           clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+                out.cursor = center
+                return out
+            }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
@@ -1030,6 +1189,9 @@ public final class Executor {
             return fail("bad_command: not an element command")
         }
     }
+
+    /// Accessibility errors that say the press never reached the control.
+    static let neverPressed: Set<AXError> = [.actionUnsupported, .notImplemented, .illegalArgument, .invalidUIElement, .apiDisabled]
 
     /// `type #N`: focus the field (or click it), insert the text through AX,
     /// else fall back to key events. In drive mode key events go to the

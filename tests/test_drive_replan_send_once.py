@@ -218,7 +218,9 @@ def _f(color, seq, t, size=(W, H), display=1):
     from test_drive_element_recovery import frame as wire
     from freefall.server.session import HEADER
 
-    return Frame(jpeg=wire(seq, color)[HEADER.size :], width=size[0], height=size[1], t=t, seq=seq, meta={"display": display})
+    return Frame(
+        jpeg=wire(seq, color)[HEADER.size :], width=size[0], height=size[1], t=t, seq=seq, meta={"display": display}
+    )
 
 
 def test_a_scroll_needs_no_unchanged_picture_only_from_a_client_that_checks_the_window():

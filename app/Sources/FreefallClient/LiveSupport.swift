@@ -45,8 +45,14 @@ public enum AXSearch {
         role == "AXTextField" && subrole == "AXSearchField" ? "AXSearchField" : role
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    /// Fork: the app Drive's scoped frames show, or nil when they show none.
+    public static func scopedApp() -> NSRunningApplication? {
+        FrontScope.shared.plan().plan.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+    }
+
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000,
+                                frontWindowOnly: Bool = false) -> (String?, [AXElementInfo]) {
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, frontWindowOnly: frontWindowOnly)
         return (name, found.map(\.1))
     }
 
@@ -62,7 +68,8 @@ public enum AXSearch {
         // past its cap, so every turn needed the screenshot. Open menus, popovers and sheets still come
         // first (transientRoots below).
         let front = frontWindowOnly ? (root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute)) : nil
-        let windows = front.map { [$0] } ?? root.allWindows
+        // No focused or main window: nothing of the app's other windows either (they are not in the frame).
+        let windows = front.map { [$0] } ?? (frontWindowOnly ? [] : root.allWindows)
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.

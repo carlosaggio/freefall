@@ -96,6 +96,8 @@ public struct AXNode: CustomStringConvertible {
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
 
+    public func performing(_ action: String) -> AXError { AXUIElementPerformAction(element, action as CFString) }
+
     @discardableResult
     public func perform(_ action: String) -> Bool {
         AXUIElementPerformAction(element, action as CFString) == .success

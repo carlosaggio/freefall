@@ -86,7 +86,14 @@ def test_no_address_means_no_refusals():
 
 def test_the_table_carries_the_page():
     t = parse_table(
-        dict(table="t", frame_seq=1, frame=[9, 9], elements=[], app="Safari", page=dict(url="https://x.io", title="X", z=1))
+        dict(
+            table="t",
+            frame_seq=1,
+            frame=[9, 9],
+            elements=[],
+            app="Safari",
+            page=dict(url="https://x.io", title="X", z=1),
+        )
     )
     assert t.app == "Safari" and t.page == dict(url="https://x.io", title="X")
     assert parse_table(dict(table="t", frame_seq=1, frame=[9, 9], elements=[], page="x")).page is None
@@ -150,7 +157,9 @@ def test_bad_jobs_and_files_are_refused(tmp_path):
 # ------------------------------------------------------------ end to end
 def table(seq, name, page, *els):
     els = [dict(n=i, role="AXLink", title=t, x=10, y=20 * i, w=30, h=10) for i, t in enumerate(els, 1)]
-    return dict(table=name, frame_seq=seq, frame=[W, H], elements=els, page=dict(url=page, title=page.rsplit("/", 1)[-1]))
+    return dict(
+        table=name, frame_seq=seq, frame=[W, H], elements=els, page=dict(url=page, title=page.rsplit("/", 1)[-1])
+    )
 
 
 def test_a_ui_test_run_visits_once_and_returns_its_file(monkeypatch, tmp_path):
@@ -211,7 +220,9 @@ def test_the_cli_waits_and_prints_the_file(capsys, tmp_path):
             if op == "run_task":
                 return dict(task_id=5, screenshots="/x")
             if op == "task_status":
-                return dict(state="done" if len(calls) > 3 else "active", outcome="completed", feedback="/x/feedback.json")
+                return dict(
+                    state="done" if len(calls) > 3 else "active", outcome="completed", feedback="/x/feedback.json"
+                )
 
         async def close(self):
             pass
@@ -232,9 +243,7 @@ def old_run(root, days, name=None, marker=True, extra=None):
     d.mkdir()
     (d / "001-press-7.png").write_bytes(b"x")
     (d / "final.png").write_bytes(b"x")
-    (d / ("run.json" if not marker else MARKER)).write_text(
-        name if marker else json.dumps(dict(run_id=name, steps=[]))
-    )
+    (d / ("run.json" if not marker else MARKER)).write_text(name if marker else json.dumps(dict(run_id=name, steps=[])))
     if extra:
         (d / extra).write_text("mine")
     os.utime(d, (stamp, stamp))

@@ -1,0 +1,145 @@
+import AppKit
+import Foundation
+import FreefallCore
+import Testing
+@testable import FreefallClient
+
+/// Drive: text typed into a page is read back, never typed twice; a click or scroll outside the
+/// picture's window posts nothing.
+@Suite struct DriveTypingTests {
+    func drive() -> (Executor, RecordingPoster) {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, poster: poster)
+        e.axTypeSleep = { _ in }
+        e.offScope = { _, _, _ in false }
+        e.webField = { nil }
+        return (e, poster)
+    }
+
+    func done() -> ExecOutcome { ExecOutcome(ok: true, via: "hid-events") }
+
+    @Test func aFieldThatShowsTheTextConfirmsIt() {
+        let (e, _) = drive()
+        var reads = 0
+        var out = done()
+        e.confirm(.init(text: "Hello", before: "", read: { reads += 1; return reads > 3 ? "Hello" : "" }), &out)
+        #expect(out.ok && out.observed["value"] == "Hello" && reads == 4)
+    }
+
+    @Test func aFieldThatStaysEmptyIsNotConfirmedAndNotTypedAgain() {
+        let (e, poster) = drive()
+        var out = done()
+        e.confirm(.init(text: "Hello", before: "", read: { "" }), &out)
+        #expect(!out.ok && out.error == Executor.typeUnverified && out.observed["readback"] == "unchanged")
+        #expect(poster.log.isEmpty)
+    }
+
+    @Test func aFieldThatSaysNothingIsNoFailure() {
+        let (e, _) = drive()
+        for r in [Executor.ReadBack(text: "Hello", before: "", read: { nil }), .init(text: "Hello", before: "", read: { "" }, mayHide: true),
+                  .init(text: "Hello\n", before: "", read: { "" })] {
+            var out = done()
+            e.confirm(r, &out)
+            #expect(out.ok && out.observed["readback"] == "none")
+        }
+    }
+
+    @Test func hiddenWindowsTakeNoClickOrScroll() {
+        let (e, poster) = drive()
+        var asked: [Set<Int>?] = []
+        e.offScope = { _, seen, _ in asked.append(seen); return true }
+        e.seenWindows = [7]
+        let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        for c in [Command.click(x: 5, y: 5, button: .left, count: 1), .scroll(x: 5, y: 5, dx: 0, dy: 300)] {
+            let out = e.execute(c, mapping: map)
+            #expect(!out.ok && out.error == Executor.hiddenWindow)
+        }
+        #expect(poster.log.isEmpty && asked == [[7], [7]])
+        // A move and keys land on no window by position.
+        #expect(e.execute(.move(x: 5, y: 5), mapping: map).ok && e.execute(.press(keys: ["tab"]), mapping: map).ok)
+        #expect(asked.count == 2)
+    }
+
+    @Test func aPartialAccessibilityWriteStopsInDrive() {
+        let (e, poster) = drive()
+        var value = "", sets = 0
+        let field = Executor.AXTextField(readValue: { value }, isSettable: { _ in true }, set: { _, _ in sets += 1; value = "Hel"; return true })
+        let out = e.axType("Hello", field: field, planned: [])
+        #expect(out?.ok == false && out?.error == Executor.typeUnverified && sets == 1 && poster.log.isEmpty)
+        // A write that did nothing leaves the next way open.
+        let still = Executor.AXTextField(readValue: { "" }, isSettable: { _ in true }, set: { _, _ in true })
+        #expect(e.axType("Hello", field: still, planned: []) == nil)
+    }
+
+    @Test func onlyErrorsThatNeverReachedTheControlAllowAClick() {
+        #expect(!Executor.neverPressed.contains(.cannotComplete) && !Executor.neverPressed.contains(.failure))
+        #expect(Executor.neverPressed.contains(.actionUnsupported))
+    }
+
+    @Test func driveAsksForScopedFramesAndNeverShowsItsOwnDrawings() {
+        var c = SessionConfig()
+        c.mode = .drive
+        #expect(c.scopesToFront)
+        let s = ClientSession(config: c)
+        #expect(s.configCapture().scopesToFront && s.capabilities.contains("capture.scoped") && !s.capabilities.contains("draw.visible"))
+        for (mode, capture) in [(InputMode.background, CaptureMode.screen), (.drive, .app)] {
+            c.mode = mode
+            c.captureMode = capture
+            #expect(!c.scopesToFront)
+        }
+    }
+
+    // MARK: frames
+
+    func capturer(_ plan: @escaping () -> DrivePlan, live: Set<Int>) -> (ScreenCapturer, () -> [CapturedFrame]) {
+        var o = CaptureOptions()
+        o.scopesToFront = true
+        var sent: [CapturedFrame] = []
+        let c = ScreenCapturer(options: o, clock: SessionClock()) { sent.append($0) }
+        c.secureFields = { _ in .mask([]) }
+        c.scopePlan = plan
+        c.scopeLive = live
+        c.rescope = { _, _ in }  // the switch is still going on
+        return (c, { sent })
+    }
+
+    func white(_ w: Int, _ h: Int) -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, nil, &pb)
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddress(pb!), 255, CVPixelBufferGetBytesPerRow(pb!) * h)
+        CVPixelBufferUnlockBaseAddress(pb!, [])
+        return pb!
+    }
+
+    func luma(_ jpeg: Data, _ x: Int, _ y: Int) -> Double {
+        let rep = NSBitmapImageRep(data: jpeg)!
+        return Double(rep.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!.greenComponent)
+    }
+
+    @Test func framesAreBlackOutsideTheWindow() {
+        var plan = DrivePlan()
+        plan.shown = [ScopeWindow(number: 100, pid: 10, layer: 0, x: 100, y: 100, w: 200, h: 100)]
+        plan.onScreen = [100, 200]
+        let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let (c, sent) = capturer({ plan }, live: [100])
+        c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)
+        let f = sent().first
+        #expect(sent().count == 1 && f?.width == 400 && f?.windows == 1 && f?.shown == [100])
+        #expect(luma(f!.jpeg, 200, 150) > 0.9 && luma(f!.jpeg, 50, 150) < 0.05 && luma(f!.jpeg, 350, 280) < 0.05)
+        // No window known: a black picture still goes out, so an app can be opened.
+        plan = DrivePlan()
+        plan.onScreen = [200]
+        c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)
+        #expect(sent().count == 2 && sent()[1].windows == 0 && luma(sent()[1].jpeg, 200, 150) < 0.05)
+    }
+
+    @Test func noFrameWhileTheFilterStillHoldsAHiddenWindow() {
+        var plan = DrivePlan()
+        plan.shown = [ScopeWindow(number: 100, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300)]
+        plan.onScreen = [100, 200]
+        let (c, sent) = capturer({ plan }, live: [200])
+        c.emit(white(400, 300), width: 400, height: 300, changed: [], area: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1))
+        #expect(sent().isEmpty)
+    }
+}

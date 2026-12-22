@@ -904,7 +904,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
-    from .capture.backends import make_backend
+    from .capture.backends import live_backend, make_backend
     from .capture.capturer import Capturer
     from .capture.displays import cursor_position, pick_display
     from .capture.gate import ChangeGate
@@ -944,7 +944,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = (live_backend if live else make_backend)(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()

@@ -53,3 +53,20 @@ the same line may run once more and is then refused, and the run hands back to t
 Nothing asks. Ordinary actions run; whatever the gate would have confirmed (sending, deleting, paying, entering credentials,
 quitting or closing) is refused quietly, with the reason in the task result, even if the app's confirmations switch is off.
 The user interrupts by touching the mouse (takeover stop) or saying stop.
+
+## Drive privacy, typing and UI tests (`carlos/drive-privacy-typing-uitest`, 22 Dec 2026)
+
+- **Pictures.** In Drive the Mac app sends only the front window of the app in front, with its menus, sheets and
+  system prompts; the rest of the display is black before the picture is encoded, and the frame keeps the display's size.
+  Browsers are filtered per window. Freefall's own windows, the answer card included, are never in it. When the window
+  is not known the picture is black; `open "App"` still works. Element tables and AX answers cover the same window
+  only. Not visible in Drive: the desktop, the Dock, Spotlight, notifications, other apps' menu bar items.
+  `freefall run --live` does the same from the terminal, by the window list alone.
+- **Clicks and scrolls** outside the shown window post nothing (`hidden_window`) and the planner looks again.
+- **A task that names an app** ("in TextEdit ...") starts by opening it; if it does not come up the task ends and
+  the model has seen nothing.
+- **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
+  confirmed is `type_unverified`: never typed again by itself. A Send button or shortcut that ran is refused a second time.
+- **UI tests.** `freefall ui-test --text "Test https://..."`, or MCP `freefall_run_task` with `job: "ui-test"`; retest with
+  `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
+- **Run folders** Freefall made are removed after 7 days; nothing else is touched.

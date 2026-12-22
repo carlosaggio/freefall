@@ -1,0 +1,66 @@
+"""Fork (carlos/drive-privacy-typing-uitest): what Drive's pictures show, on the brain's side.
+
+The Mac client (capability `capture.scoped`) sends only the front window of the app in front; all else is
+black (app/Sources/FreefallCore/DriveScope.swift). Two things follow here: the planner is told so, and a task
+that names its app starts in that app, so whatever happened to be in front before is never in a picture.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+APP_FOLDERS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities")
+WAIT_S = 6.0  # for the first picture of the app just opened
+
+_BEFORE = r"(?:\b(?:in|on|using|use|open|launch|start|via|with|to)\s+(?:the\s+)?(?:app\s+)?[\"'“‘]?)"
+# "in Notes field", "open Calendar tab": a part of some other app that shares an app's name.
+_AFTER = r"(?![\w-])(?!\s+(?:tab|page|section|field|column|panel|menu|button|folder|view|list|sheet|link)s?\b)"
+_URL = re.compile(r"https?://[^\s\"'<>)\]]+")
+
+
+@lru_cache(maxsize=1)
+def installed_apps() -> tuple[str, ...]:
+    names = set()
+    for folder in (*APP_FOLDERS, str(Path.home() / "Applications")):
+        try:
+            names.update(p.stem for p in Path(folder).iterdir() if p.suffix == ".app")
+        except OSError:
+            continue
+    names.discard("Freefall")
+    return tuple(sorted(names, key=len, reverse=True))
+
+
+def named_app(task: str, names=None) -> str | None:
+    """The installed app `task` says to work in, the first one named; None when it names none."""
+    best = None
+    for name in installed_apps() if names is None else sorted(names, key=len, reverse=True):
+        short = name.removeprefix("Google ").removeprefix("Microsoft ")
+        for said in dict.fromkeys((name, short)):
+            if m := re.search(rf"(?i:{_BEFORE}){re.escape(said)}{_AFTER}", task):
+                at = m.end()
+                if best is None or at < best[0]:
+                    best = (at, name)
+    return best[1] if best else None
+
+
+def first_url(task: str) -> str | None:
+    m = _URL.search(task)
+    return m.group(0).rstrip(".,;:") if m else None
+
+
+def same_app(a: str | None, b: str | None) -> bool:
+    return bool(a and b) and a.casefold().removesuffix(".app") == b.casefold().removesuffix(".app")
+
+
+def note(meta: dict) -> str:
+    app = meta.get("app")
+    if meta.get("windows") == 0 or not app:
+        shown = "No window is shown now, so the screenshot is black."
+    else:
+        shown = f"Shown now: {app}."
+    return (
+        f"Screenshots show only the front window of the app in front; the rest of the screen is black on purpose. {shown} "
+        'To work in another app write open "App name"; never click a black area.'
+    )
