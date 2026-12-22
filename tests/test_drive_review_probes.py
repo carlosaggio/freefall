@@ -119,7 +119,7 @@ def test_reply_then_send_sends_once(monkeypatch):
     [
         (([BARE, *NAMES], A), ([BARE, *NAMES], B), True),  # another address
         (([BARE, *NAMES], A), ([BARE, *NAMES], dict(A, title="Menu")), True),  # another title
-        (([BARE, *NAMES], None), ([BARE, *OTHERS], None), True),  # another list
+        (([BARE, *NAMES], None), ([BARE, *OTHERS], None), False),  # another list, no address: not clear
         (([BARE, *NAMES], A), ([BARE, *NAMES[:3], OTHERS[3]], A), False),  # the same page
         (([BARE], None), ([BARE], None), False),  # not clear
     ],
@@ -274,7 +274,7 @@ def test_a_part_seen_in_another_form_is_not_left_out():
     ],
 )
 def test_a_number_the_planner_worked_out_says_so(said, missing):
-    assert seen("100", "250").missing(said, "x") == missing
+    assert seen("100", "250").missing(said, "how many files are there, and the total") == missing
 
 
 def test_a_counted_answer_is_done_as_worded_and_not_learned(monkeypatch, tmp_path):
@@ -346,7 +346,7 @@ def test_a_table_counts_once_its_owner_is_known():
         ("Start Kitchen", "tell Ana that we start at nine", 1),
         ("Citra Kitchen", 'tell Ana "Dinner at Citra"', 1),
         ("Ana & Budi", "tell Ana and Budi that we start at nine", 1),
-        ("Budi Santoso", "tell ana and budi that we start at nine", 1),  # no capital: not clear
+        ("Budi Santoso", "tell ana and budi that we start at nine", 2),
         ("Budi Santoso", "tell Ana and Budi that we start at nine", 2),
         ("Ana Lestari", "tell Ana Pratiwi and Ana Lestari", 2),
     ],

@@ -78,8 +78,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   the rest of the reply and tells the planner the form; after two in a row the number alone will do for one press, except for
   controls that send, delete, order, sign in, publish, confirm and the like. When number and label disagree the one enabled control with exactly that label is pressed; with none
   or several, nothing is. "Send" is not "Send later". On a control without a name the label (from `press`, `click` or `focus`) is its
-  name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". Every label given at that place on this page counts (4 px
-  either way), any one of them is enough to refuse, and a new address, title or mostly new list starts afresh. The safety gate never uses labels.
+  name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". Every label given at that place counts (4 px
+  either way) and any one of them is enough to refuse. An old one stops counting only when the planner writes a different label there and the app, address or title is another; a bare number, click or key keeps it. The safety gate never uses labels.
 - **Passwords.** The Mac app decides, because only it knows where the focus is. Right before every piece of text, character
   key or paste it reads the focused element and secure input again (`TextTarget.swift`; after a click, Tab, Return or the
   like it first waits 0.25 s, and a "no" is asked again for about half a second). It posts nothing and answers `password_field` when a password field has the focus,
@@ -99,8 +99,9 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
   search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: a row of the
-  conversation list, or a name looked up in the search field, that the task names: a word of the row that the task writes with a capital inside
-  a sentence, outside quotes. Groups, "You", names in the message and names in small letters are not clear enough. When it is not clear who was chosen, the Send is
+  conversation list, or a name looked up in the search field, that the task names: in capitals or not after "tell", "send ... to", "message", "ke" or
+  "kasih tahu" (joined by "and", "dan", "&" or commas) or before a colon, or written with a capital inside a sentence, outside quotes. Groups, "You" and names in
+  the message do not count. A run in which such a second message was refused ends as `unverified` and names who did not get it. When it is not clear who was chosen, the Send is
   refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
 - **Ordering and paying controls** (Submit order, Book now, Pesan sekarang, Bestellen, ...) are stopped by the name of the button or
@@ -124,7 +125,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   time in the run. Compared by value: 12.50 and 12.5, 3:16 PM and 15:16, 24 Dec 2026 and 2026-12-24 (05/06 is read both ways). What the planner
   typed itself does not count while only a text field holds it; a list without an app name waits until its picture says whose it is.
   If a number is missing, the planner gets one more turn that names it, then the run ends as `unverified` ("the app never showed 8,712").
-  Accepted as worded, and never learned: "12 files (counted)", "350 (worked out from 100 and 250)" when the app showed 100 and 250, and
+  Accepted as worded, and never learned: "12 files (counted)" when the task asks how many or for a total, "350 (worked out from 100 and 250)" when the
+  app showed both (one number is not enough), and
   "(read in the picture)" when that turn had a picture; whether it counted or read right is not checked. When some of the task's own numbers were
   seen and others never were, the planner is asked once to look, without repeating anything. Not checked: one-digit results, the parts of a
   task without numbers, the counts in a UI test's answer, and other modes than Drive.

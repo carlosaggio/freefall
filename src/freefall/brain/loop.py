@@ -589,8 +589,7 @@ class Brain:
         self._repeat_streak = 0
         self._bare = 0  # Drive: `press #N` lines without a label refused in a row
         self._said: list[tuple] = []  # (page, place, label) the planner wrote for controls without a name
-        self._page: tuple | None = None  # address and title of the page this turn's table shows
-        self._page_names: set[tuple] = set()
+        self._page: tuple = (None, None, "")  # app, address and title of this turn's table
         self._secret: dict | None = None  # the last control pressed or focused that is named after a credential
         self._unowned: list = []  # element tables nothing says yet whose they are
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
@@ -1844,32 +1843,31 @@ class Brain:
         if element_name(el):
             return [el]
         box = tuple(el.get(k) or 0 for k in ("x", "y", "w", "h"))
-        said = [
-            e
-            for e in self._said
-            if (e[0] == self._page or None in (e[0], self._page)) and all(abs(a - b) <= SAME_PLACE_PX for a, b in zip(e[1], box))
-        ]
-        if label and not any(e[2] == label for e in said):
+        said = [e for e in self._said if all(abs(a - b) <= SAME_PLACE_PX for a, b in zip(e[1], box))]
+        if label and not any(e[0] == self._page and e[2] == label for e in said):
             said.append((self._page, box, label))
             self._said.append(said[-1])
+
+        def other(a, b) -> bool:  # another app, address or title
+            return any(x and y and x != y for x, y in zip(a, b))
+
+        # A label counts until the planner wrote another one for this control on another page.
+        said = [
+            e
+            for i, e in enumerate(said)
+            if not (other(e[0], self._page) and any(n[2] != e[2] and other(e[0], n[0]) for n in said[i + 1 :]))
+        ]
         names = [e[2] for e in said if el.get("role") not in FIELD_ROLES or names_credentials(e[2])]
         return [{**el, "label": t, "said": True} for t in names] or [el]
 
     def _turn_page(self, table) -> None:
-        """Fork: which page the labels belong to. A new address or title is another page (the labels of the old
-        one count again there); without either, a list that is mostly another one. Not clear: they are kept."""
+        """Fork: the app, address and title this turn's table shows (`_as_named`)."""
         from ..skydive.ui_test import page_key
 
-        if table is None:
-            return
-        page = getattr(table, "page", None) or {}
-        title = " ".join(re.findall(r"[^\W\d_]+", page.get("title") or ""))
-        page = (page_key(page.get("url")), title) if page else None
-        names = {(e.get("role"), element_name(e)) for e in table.elements.values() if element_name(e)}
-        few = min(len(names), len(self._page_names))
-        if page == self._page and few > 3 and len(names & self._page_names) * 2 < few:
-            self._said = [e for e in self._said if e[0] != page]
-        self._page, self._page_names = page, names
+        if table is not None:
+            page = getattr(table, "page", None) or {}
+            title = " ".join(re.findall(r"[^\W\d_]+", page.get("title") or ""))  # no unread counts
+            self._page = (getattr(table, "app", None), page_key(page.get("url")), title)
 
     def _on_focus(self) -> list[dict]:
         """Fork: the focused control, as `_as_named` gives it. The client's report has no place in it, and
@@ -3561,6 +3559,9 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        if result.status == "done" and self.sends.unsent:
+            # Fork: a second message was refused (skydive/send_once.py): not done, whatever the planner says.
+            result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

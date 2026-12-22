@@ -8,8 +8,8 @@ of the task's own apps, read at any time in this run: a result cleared later sti
 - All shown: confirmed; after a turn that acted no step_done model call is needed.
 - One missing: the planner gets one more turn that names it, then the run ends as "unverified".
 - A number only the picture shows: the answer says so ("read in the picture") and had a picture to read.
-- A number the planner counted or worked out itself: the answer says so, "(counted)" or "(worked out from 100
-  and 250)", and the app showed what it was worked out from.
+- A number the planner counted (the task asks how many, or for a total) or worked out itself: the answer says so,
+  "(counted)" or "(worked out from 100 and 250)", and the app showed the two or more numbers it was worked out from.
 - What the planner typed is not shown by the app while only a text field holds it.
 - Nothing claimed: the usual completion check decides.
 
@@ -27,6 +27,7 @@ from .send_once import FIELD_ROLES
 MIN_DIGITS = 2  # one-digit numbers (0/1 switch values, list positions) are everywhere on screen
 IN_THE_PICTURE = re.compile(r"\bread (?:\w+ )?(?:in|from|on|off) the (?:picture|screenshot|image)\b", re.I)
 OWN_WORK = re.compile(r"\((?:(counted)|(?:worked out|calculated|computed) from)\b([^()]*)\)", re.I)
+ASKS_COUNT = re.compile(r"\b(?:how many|count|number of|total|berapa|jumlah)\b", re.I)
 _ADDRESS = re.compile(r"\b\w+://\S+")
 _MONTHS = {
     m: i
@@ -50,11 +51,14 @@ _TOKEN = re.compile(
 
 
 def _number(token: str) -> list[str]:
-    """What a written number may be: "1,234.50" is 1234.5; "1.234" is 1234 or 1.234, by the reader's country."""
+    """What a written number may be: "1,234.50" is 1234.5; "1.234" is 1234, so never 1.2."""
     parts = re.split(r"[.,]", re.sub(r"[^\d.,]", "", token))
     marks = re.findall(r"[.,]", token)
     whole = "".join(parts).lstrip("0") or "0"
-    out = [whole] if all(len(p) == 3 for p in parts[1:]) and len(set(marks)) < 2 and (not marks or len(parts[0]) < 4) else []
+    grouped = all(len(p) == 3 for p in parts[1:]) and len(set(marks)) < 2 and len(parts[0]) < 4 and parts[0].strip("0") != ""
+    if grouped or not marks:
+        return [whole]
+    out = []
     if marks and marks.count(marks[-1]) == 1:
         fraction = parts[-1].rstrip("0")
         out.append(("".join(parts[:-1]).lstrip("0") or "0") + ("." + fraction if fraction else ""))
@@ -90,10 +94,13 @@ def _readings(m: re.Match) -> tuple[list[str], set[str]]:
         return [r for d in days for r in _date(*d, y)], plain | {r for d in days for r in _date(*d, None)}
     if m["time"]:
         bare = re.sub(r"[^\d:.]", "", text).strip(".")
-        return _time(text), {r for r in _time(bare) + _time(":".join(re.split(r"[:.]", bare)[:2]))} if ":" in text else set()
+        # "u3:05" is five past three with nothing said about morning or afternoon.
+        clock = _time(bare) + _time(":".join(re.split(r"[:.]", bare)[:2])) if ":" in text else []
+        half = re.search(r"[ap]", text, re.I)
+        return _time(text) + ([] if half else ["u" + t[1:] for t in clock]), {"u" + t[1:] if half else t for t in clock}
     out = _number(text)
     if re.fullmatch(r"\d{1,2}\.\d{2}", text):
-        out += _time(text)  # 10.30
+        out += [k + t[1:] for t in _time(text) for k in "tu"]  # 10.30
     return out, plain if m["spaced"] else set()
 
 
@@ -174,12 +181,13 @@ class Seen:
 
     def missing(self, summary: str, task: str) -> list[str]:
         """The claimed numbers the app did not show, as the answer writes them, but for those the answer says
-        it counted, or worked out from numbers the app did show."""
+        it counted (when the task asks how many, or for a total), or worked out from two or more numbers the
+        app did show."""
         shown, found, own = self.shown(), claims(summary, task), set()
         for m in OWN_WORK.finditer(summary or ""):
             source = [means for _, means, _, _ in tokens(m[2])]
             before = [means for _, means, end in found if end <= m.start()]
-            if before and (m[1] or (source and all(s & shown for s in source))):
+            if before and ((m[1] and ASKS_COUNT.search(task or "")) or (len(source) > 1 and all(s & shown for s in source))):
                 own.add(before[-1])
         return [t for t, means, _ in found if not means & shown and means not in own]
 
@@ -198,8 +206,9 @@ def not_shown(missing: list[str]) -> str:
         f"You wrote done, but the app has not shown {' or '.join(missing)} in this task. A result counts only once the "
         "app has shown it, and every part of the task has to be carried out. Look first and read it now; do not repeat "
         "anything already done. If a part is still to do, do it, then write done with the result as the app shows it. "
-        'A number you counted or worked out yourself needs "(counted)" or "(worked out from 100 and 250)", with the '
-        'numbers the app showed, right after it; one that only the screenshot shows needs "(read in the picture)".'
+        'A number you worked out yourself needs "(worked out from 100 and 250)", with the two or more numbers the app '
+        'showed, right after it, and one you counted because the task asks how many needs "(counted)"; one that '
+        'only the screenshot shows needs "(read in the picture)".'
     )
 
 

@@ -117,9 +117,30 @@ _GROUP = frozenset(
 )
 
 
+_TO = re.compile(r"\b(?:tell|send\b[^.!?]*?\bto|message(?: to)?|ke|kasih tahu)\s+", re.I)
+_AND = re.compile(r"\s*(?:,\s*(?:and|dan)\b|,|&|\band\b|\bdan\b)\s*", re.I)
+
+
+def _recipients(task: str) -> set[str]:
+    """Whom the task writes to, in capitals or not: the names after "tell", "send ... to", "message", "ke" and
+    "kasih tahu", and before a colon, joined by "and", "dan", "&" or commas. A name has one or two words
+    before the next one; only its first word says that the last name of the row belongs to it."""
+    first = set()
+    for m in _TO.finditer(task):
+        for part in _AND.split(re.split(r"[.!?:;\n]", task[m.end() :])[0]):
+            words = re.findall(r"\w+", part.casefold())
+            first.update(words[:1])
+            if len(words) != 1 and len(words) != 2:
+                break
+    if (m := re.match(r"[^:.!?\n]+(?=:(?!\d|//))", task)) and len(parts := _AND.split(m[0])) > 1:
+        first.update(w for part in parts for w in re.findall(r"\w+", part.casefold())[-2:])
+    return first
+
+
 def _meant(name: str, task: str, text: str) -> str | None:
-    """The words of `name` that the task uses as somebody's name: written with a capital inside a sentence,
-    outside quotes, and not part of the message. None for a group, or when it is not clear."""
+    """The words of `name` that the task uses as somebody's name: a recipient (`_recipients`) or written with a
+    capital inside a sentence, outside quotes, and not part of the message. None for a group, or when it is
+    not clear."""
     if _words(name) & (_NOBODY | _GROUP) or re.search(r"[&+/]", name):
         return None
     plain = re.sub(r"[\"\u201c].*?[\"\u201d]", " ", task or "", flags=re.S)
@@ -128,6 +149,8 @@ def _meant(name: str, task: str, text: str) -> str | None:
         for m in re.finditer(r"\w+", plain)
         if m[0][0].isupper() and (before := plain[: m.start()].rstrip()) and before[-1] not in ".!?"
     }
+    if _words(name) & _recipients(plain):
+        names |= _words(plain)  # and the rest of that name
     return " ".join(sorted((_words(name) & names) - _words(text))) or None
 
 
@@ -152,6 +175,10 @@ class SendOnce:
         self._chosen: list[dict | str] = []  # rows and names chosen since text was last typed
         self.person: str | None = None  # who gets the message, None when it is not clear
         self.sent_to: list[str | None] = []
+        self.opened: str | None = None  # the conversation chosen last, as its row or the search calls it
+        self._opening: dict | str | None = None  # the row or searched name it may be, until text goes in
+        self.reached: list[str] = []  # the conversations a message went to
+        self.unsent: list[str] = []  # those a refused Send was meant for
 
     def is_send(
         self, cmd: Command, el: dict | None, app: str | None, task: str, focus: dict | None = None, visible: bool = False
@@ -180,11 +207,14 @@ class SendOnce:
         """Why this Send must not run, or None. Call only for a line `is_send` names; `text`: what the line
         itself types before it sends."""
         if text and chat:
+            self._open(el or self.field)
             self._choose(el or self.field, text, task)
         if not self.sent or self.new_text or (text and self._unlocks(text, el or self.field, chat)):
             return None
         if _in_sheet(el) and not self.first_in_sheet and not self.answered:
             return None
+        if self.opened and not any(_same_person(self.opened, n) for n in [*self.reached, *self.unsent]):
+            self.unsent.append(self.opened)
         return SENT_ALREADY
 
     def ran(self, el: dict | None, error: str | None) -> None:
@@ -197,6 +227,9 @@ class SendOnce:
             self.first_in_sheet, self.answered = _in_sheet(el), False
         self.sent, self.new_text, self.unsure = True, False, bool(error)
         self.sent_to.append(self.person)
+        if self.opened:
+            self.reached.append(self.opened)
+            self.unsent = [n for n in self.unsent if n != self.opened]
 
     def looked(self) -> None:
         """The planner has a picture taken after the last Send."""
@@ -214,7 +247,11 @@ class SendOnce:
                 self.field = None  # the focus may be elsewhere now
         elif cmd.verb in ("click", "double", "el_press", "el_focus", "el_type"):
             self.field = el if el and (el.get("role") in FIELD_ROLES or cmd.verb == "el_focus") else None
-            if cmd.verb in ("el_focus", "el_type") or not el or self.field is not None or not is_chat(app):
+            if cmd.verb in ("el_focus", "el_type") or not el or self.field is not None:
+                return
+            if el.get("role") in ("AXRow", "AXCell"):
+                self._opening = el
+            if not is_chat(app):
                 return
             if el.get("role") in ("AXRow", "AXCell"):
                 self._chosen.append(el)
@@ -224,7 +261,17 @@ class SendOnce:
     def _looked_up(self) -> None:
         if self.searched:
             self._chosen.append(self.searched)
+            self._opening = self.searched
         self.field = self.searched = None
+
+    def _open(self, field: dict | None) -> None:
+        """Text goes into `field`: the row chosen left of it, or the name looked up, is the conversation."""
+        one, self._opening = self._opening, None
+        if isinstance(one, dict):
+            left = field and {"x", "w"} <= one.keys() and "x" in field and one["x"] + one["w"] <= field["x"]
+            one = _person(element_name(one)) if left else None
+        if one and not _words(one) & _NOBODY:
+            self.opened = one
 
     def _choose(self, field: dict | None, text: str, task: str) -> None:
         """Who the text now typed into `field` is for."""
@@ -273,6 +320,7 @@ class SendOnce:
         said = _letters(text)
         if not said or OPERATOR.match(text):
             return
+        self._open(field)
         if chat:
             self._choose(field, text, task)
         if self.sent and self._unlocks(text, field, chat):
