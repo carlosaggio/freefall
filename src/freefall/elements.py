@@ -223,12 +223,15 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.watchers: list = []  # fork: called with every new table (skydive/done_check.py)
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
         self.received += 1
         self._changed.set()
         self._replaced.set()
+        for seen in list(self.watchers):
+            seen(table)
 
     def receive(self, data: dict) -> None:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying

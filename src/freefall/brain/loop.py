@@ -584,7 +584,7 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._bare = 0  # Drive: `press #N` lines without a label refused in a row
-        self._said: dict[tuple, str] = {}  # unnamed controls the planner gave a paying or credential name
+        self._said: dict[tuple, str] = {}  # unnamed controls, by place: the label the planner wrote for them
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -615,7 +615,11 @@ class Brain:
         self.shots = None
         self._shot_tasks: list[asyncio.Task] = []
         self.ui_test = None  # Fork: skydive/ui_test.UITest of a ui-test job
-        self._local_done_refused = False  # Drive: the screen's text contradicted a done answer once
+        from ..skydive.done_check import Seen
+
+        self.seen = Seen()  # Drive: the numbers this task's apps showed
+        self._pictured = False  # the planner had a picture of the screen this turn
+        self._local_done_refused = False  # Drive: a done answer was not shown on screen once
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
         self._drive_forwards = 0  # Drive: times this task the brain brought the app forward itself
@@ -1461,12 +1465,12 @@ class Brain:
         cmd = self._snap(cmd)
         if self.ui_test is not None and not self.cfg.dry_run and cmd.verb in MUTATING:
             # Fork: a control this UI test was refused stays refused by every route, before the gate.
-            focus = self.client_focus() or self.sends.field
+            focus = self._on_focus()
             known, unclear = self.ui_test.refused.reaches(
                 cmd, self._elements_under(cmd), focus, self.ui_test.checklist.current
             )
             if known is None and not unclear and self.table is not None:
-                pay = self.ui_test.refused.may_submit(cmd, focus, list(self.table.elements.values()))
+                pay = self.ui_test.refused.may_submit(cmd, focus, [self._named(e) for e in self.table.elements.values()])
                 if pay is not None:
                     if assessment is not None:
                         assessment.cancel()
@@ -1547,11 +1551,11 @@ class Brain:
                 self.draw_budget.release(cmd)
             if self.ui_test is not None and not self.cfg.dry_run:
                 els = self._elements_under(cmd)
-                if cmd.verb in ("type", "press") and (focus := self.client_focus()) is not None:
+                if cmd.verb in ("type", "press") and (focus := self._on_focus()) is not None:
                     els.append(focus)
                 if self.ui_test.refused.belongs(cmd, verdict.reason, els):
                     # Fork: the refusal holds; the test lists the control and carries on.
-                    el = self._pays(cmd) or self._target_element(cmd) or (els[-1] if els else None)
+                    el = self._pays(cmd) or self._named(self._target_element(cmd)) or (els[-1] if els else None)
                     self._carry_on_refused(cmd, timing, self.ui_test.refuse(cmd, el, verdict.reason, frame.jpeg))
                     return
             timing.dispatched_t = self.clock.now()
@@ -1681,6 +1685,7 @@ class Brain:
                 self.ui_test.note(cmd.args["text"], frame.jpeg)
         if res.error is None:
             self._ran.append(cmd)
+            self.seen.line(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
         if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
@@ -1801,35 +1806,42 @@ class Brain:
 
     def _pays(self, cmd: Command) -> dict | None:
         """Fork (Drive): the ordering or paying button or link this line presses, or None."""
-        from ..skydive.act_first import payment_control
+        from ..skydive.act_first import order_control, payment_control
 
-        if not self._drive():
-            return None
-        if cmd.verb in ("click", "double", "el_press"):
-            from ..skydive.act_first import order_control
+        els = []
+        if self._drive() and cmd.verb in ("click", "double", "el_press"):
+            els = self._elements_under(cmd)
+        elif self._drive() and cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} <= {"return", "enter", "space"}:
+            els = [f] if (f := self._on_focus()) else []
+        return payment_control(els) or next((el for el in els if el.get("said") and order_control(el["label"])), None)
 
-            said = next(((el, t) for el, t in self._called(cmd) if order_control(t)), None)
-            return payment_control(self._elements_under(cmd)) or ({**said[0], "label": said[1]} if said else None)
-        if cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} <= {"return", "enter", "space"}:
-            focus = self.client_focus() or self.sends.field
-            return payment_control([focus]) if focus else None
-        return None
+    def _named(self, el: dict | None, label: str | None = None) -> dict | None:
+        """Fork: a control without a name, under the label the planner wrote for it (`label` now, or in an
+        earlier line). Only for rules that refuse: the safety gate judges the control as the app gives it. A
+        label that sends, pays, deletes or signs in stays; a text field takes only a credential one."""
+        from ..skydive.act_first import names_credentials
+        from ..skydive.guard import acts_for_good
+        from ..skydive.send_once import FIELD_ROLES
 
-    def _called(self, cmd: Command) -> list[tuple[dict, str]]:
-        """Fork: controls without a name under this line, with the label the planner wrote for them. A paying or
-        credential one is remembered by its place, so the bare number or a click there is refused as well."""
-        from ..skydive.act_first import names_credentials, order_control
+        if not el or element_name(el):
+            return el
+        at = tuple(el.get(k) for k in ("role", "x", "y", "w", "h"))
+        if label and not acts_for_good(self._said.get(at, "")):
+            self._said[at] = label
+        said = self._said.get(at)
+        if not said or (el.get("role") in FIELD_ROLES and not names_credentials(said)):
+            return el
+        return {**el, "label": said, "said": True}
 
-        out = []
-        for el in self._elements_under(cmd):
-            if element_name(el):
-                continue
-            at = tuple(el.get(k) for k in ("role", "x", "y", "w", "h"))
-            if cmd.label and (order_control(cmd.label) or names_credentials(cmd.label)):
-                self._said[at] = cmd.label
-            if at in self._said:
-                out.append((el, self._said[at]))
-        return out
+    def _on_focus(self) -> dict | None:
+        """Fork: the focused control. The client's report has no place in it: one without a name is the control
+        the task last focused when that has no name either."""
+        focus, last = self.client_focus(), self._named(self.sends.field)
+        if focus is None:
+            return last
+        if last and last.get("said") and not element_name(focus) and focus.get("role") == last.get("role"):
+            return {**last, **focus}
+        return focus
 
     def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
         """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
@@ -1839,14 +1851,11 @@ class Brain:
             return None
         els = list((plan or {}).get("targets") or [])
         if (el := command_element(cmd)) is not None:
-            els.append(el)
+            els.append(self._named(el))
         if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
             els.append(focus)
-        if self._drive() and cmd.verb in ("click", "double", "el_press"):
-            from ..skydive.act_first import names_credentials
-
-            if any(names_credentials(t) for _, t in self._called(cmd)):
-                return guard.HARD_STOP_SECRET
+        if cmd.verb in ("type", "paste") and (focus := self._on_focus()) is not None and focus.get("said"):
+            els.append(focus)
         return guard.hard_stop(cmd, self.frontmost_app(), els)
 
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
@@ -1937,8 +1946,9 @@ class Brain:
         """(the line sends a message, the control it sends with). A key acts on what has the focus."""
         from ..skydive.send_once import send_name
 
-        focus = (self.client_focus() or self.sends.field) if cmd.verb in ("press", "type") else None
-        visible = self.table is not None and any(send_name(element_name(e)) for e in self.table.elements.values())
+        el = self._named(el, cmd.label)
+        focus = self._on_focus() if cmd.verb in ("press", "type") else None
+        visible = self.table is not None and any(send_name(element_name(self._named(e))) for e in self.table.elements.values())
         sends = self.sends.is_send(cmd, el, self.frontmost_app(), self.task, focus, visible)
         return sends, el or (focus if cmd.verb == "press" else None)
 
@@ -1954,13 +1964,13 @@ class Brain:
         """The element a line names, or every element of this turn's table under its point(s), smallest
         first (a link's text or icon is listed inside the link)."""
         if (el := command_element(cmd)) is not None:
-            return [el]
+            return [self._named(el, cmd.label)]
         if self.table is None:
             return []
         a = cmd.args
         points = [(a[x], a[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in a and y in a]
         found = [
-            el
+            self._named(el)
             for el in self.table.elements.values()
             if any(el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"] for x, y in points)
         ]
@@ -2165,7 +2175,7 @@ class Brain:
         if self.shots is None or m is None:
             return
         el = table.get(int(m[1])) if table else None
-        written = None if secure_element(el) else (p.raw[:200], "refused")
+        written = None if el is None or secure_element(el) else (p.raw[:200], "refused")
         n = self.shots.next_n()
         self._shot_tasks.append(asyncio.create_task(self.shots.record(f"press #{m[1]}", "refused", n=n, verb="press", written=written)))
 
@@ -2331,6 +2341,7 @@ class Brain:
             # Fork (carlos/drive-10x): in Drive the table is the frontmost app's; one read before this
             # frame may name another app's elements (the app just changed), so the turn goes on pixels.
             self.table = None
+        self.seen.table(self.table)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2415,6 +2426,7 @@ class Brain:
                 images = []
                 context += "\n" + TEXT_ONLY_NOTE
             self._log("ax_first", image=need, why=why)
+        self._pictured = bool(images) and not frame.meta.get("withheld")
         if self._send_t is not None and frame.t > self._send_t:
             self._send_t = None
             self.sends.looked()
@@ -2514,7 +2526,8 @@ class Brain:
                     from ..skydive.guard import label_missing
 
                     why = label_missing(command_element(p), self._bare) if p.label_use == "missing" else None
-                    self._bare = self._bare + 1 if why else (0 if p.label else self._bare)
+                    if why or p.label or element_name(command_element(p)):  # an accepted bare number starts over
+                        self._bare = self._bare + 1 if why else 0
                     if why:
                         p = Rejected(raw=p.as_written, reason=why, index=p.index)
                         self._refused_turn = self._refused_turn or not n_cmds  # nothing ran: counts towards "stuck"
@@ -2963,24 +2976,30 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
-    async def _local_done(self, summary: str) -> bool | None:
-        """Fork (skydive/done_check.py), Drive only: does the app's accessibility text read after the
-        turn's steps show the numbers the done answer claims? None when there is nothing to check."""
-        from ..skydive.done_check import claims, confirms
+    async def _local_done(self, summary: str) -> tuple[bool, list[str], str | None]:
+        """Fork (skydive/done_check.py), Drive only: (the app showed every number the done answer claims, the
+        claimed ones it did not show, what to tell the planner). (False, [], None): nothing to check."""
+        from ..skydive.done_check import IN_THE_PICTURE, claims, not_shown, skipped
 
-        if not self._drive() or self.cfg.dry_run or self.elements is None or not claims(summary, self.task):
-            return None
+        if not self._drive() or self.cfg.dry_run or self.ui_test is not None:  # a UI test counts pages and findings
+            return False, [], None
         if self._app_check():
-            return None  # the usual check refuses it with its own reason
-        frame = self.ring.newest()
-        if frame is None:
-            return None
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.8)
-        if table is None or table.frame_seq < frame.seq:
-            return None  # no table read after the steps: never judge on an older screen
-        ok = confirms(summary, self.task, table.elements.values())
-        self.print(f"local done check: {ok}")
-        return ok
+            return False, [], None  # the usual check refuses it with its own reason
+        missing = self.seen.missing(summary, self.task)
+        if self.elements is not None and (missing or self.seen.left_out(self.task)):
+            self.seen.table(self.elements.latest)
+            if (frame := self.ring.newest()) is not None:  # the table of the newest picture may still be on its way
+                self.seen.table(await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.8))
+            missing = self.seen.missing(summary, self.task)
+        if missing and self._pictured and IN_THE_PICTURE.search(summary):
+            self.print(f"read in the picture only: {', '.join(missing)}")
+            if self.learning is not None:
+                self.learning.unclean()
+            return False, [], None
+        if missing:
+            return False, missing, not_shown(missing)
+        left = self.seen.left_out(self.task)
+        return bool(claims(summary, self.task)) and not left, [], skipped(left) if left else None
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -3020,17 +3039,23 @@ class Brain:
             if self.cfg.keep_awake and not self.cfg.dry_run
             else nullcontext()
         )
+        watchers: list = []
         with self.acting(), awake:
             try:
                 if self.cfg.scoped:
                     self._scope_to_task()
+                watchers = getattr(self.elements, "watchers", []) if self._drive() else []
+                watchers.append(self._see_table)
                 if self.cfg.scoped and (why := await self._start_in_app(task)) is not None:
                     result = RunResult("error", error=why)
                 elif self.cfg.learned_routines and self.routines is not None and self.ui_test is None:  # a test looks anew
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
-                await self._finish_shots(result.status, result.summary or result.error or "")
+                note = result.summary or result.error or ""
+                if result.status == "unverified" and result.summary and result.error:
+                    note = f"{result.summary} (not verified: {result.error})"
+                await self._finish_shots(result.status, note)
                 return result
             except BaseException:
                 for w in self._watchers:
@@ -3044,6 +3069,14 @@ class Brain:
                     with suppress(Exception):
                         await asyncio.shield(self._finish_shots("error"))
                 raise
+            finally:
+                if self._see_table in watchers:
+                    watchers.remove(self._see_table)
+
+    def _see_table(self, table) -> None:
+        """Fork: every table that arrives while a Drive task runs, of the task's own apps only."""
+        mine = getattr(self.elements, "mine", None)
+        self.seen.table(mine(table) if mine else table)
 
     async def _start_in_app(self, task: str) -> str | None:
         """Fork: bring the app a task names in front before its first picture (SessionBrain). A reason
@@ -3128,12 +3161,17 @@ class Brain:
             if done == len(routine.steps) and not unseen:  # only the answer is left: with a picture, from what shows now
                 self.feedback.append(ANSWER_NOW)
             self.hints.append(handoff_hint(routine, done, unseen))
-            return await self._run(task)
+            result = await self._run(task)
+            if self._local_done_refused or result.status == "unverified":
+                self.routines.forget(task)  # it does not do all of the task
+            return result
         self.learning = Recording(task, self.frontmost_app() or "screen")
         try:
             result = await self._run(task)
         finally:
             learning, self.learning = self.learning, None
+        if self.seen.left_out(task):
+            learning.unclean()
         self.routines.learn(learning, result.status, spoke=bool(self.said), summary=result.summary or "")
         return result
 
@@ -3229,7 +3267,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -3365,23 +3403,26 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                local = await self._local_done(summary) if acted else None
-                if local is True:
+                shown, missing, told = await self._local_done(summary)
+                if shown and acted:
                     # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
                     # step_done model call and no further planner turn.
                     self._log("done_check", ok=True, reason="answer on screen (accessibility text)")
                     result.status, result.summary = "done", summary
                     break
-                if local is False and not self._local_done_refused and turn < self.cfg.max_turns:
+                if told and not self._local_done_refused and turn < self.cfg.max_turns:
                     self._local_done_refused = True
-                    self.print("done not confirmed: the answer is not in the app's text on screen")
-                    self._log("done_check", ok=False, reason="answer not in the accessibility text")
-                    self.feedback.append(
-                        f'You wrote done "{summary[:120]}", but the app\'s text on screen does not show that '
-                        "answer yet. Look at the screen and the Elements list, then finish or correct it."
-                    )
+                    self.print(f"done not confirmed: {told.split('. ')[0]}")
+                    self._log("done_check", ok=False, reason="a part of the answer or of the task was not seen")
+                    self.feedback.append(told)
                     self._done_summary = None
                     continue
+                if missing:
+                    from ..skydive.done_check import unverified
+
+                    result.status, result.summary, result.error = "unverified", summary, unverified(missing)
+                    self._log("done_check", ok=False, reason=result.error)
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:

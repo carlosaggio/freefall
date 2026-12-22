@@ -247,7 +247,7 @@ class TaskElements:
     def __getattr__(self, name):
         return getattr(self._store, name)
 
-    def _mine(self, table):
+    def mine(self, table):
         if table is None:
             return None
         if table.app is not None:
@@ -259,10 +259,10 @@ class TaskElements:
 
     @property
     def latest(self):
-        return self._mine(self._store.latest)
+        return self.mine(self._store.latest)
 
     def for_frame(self, width: int, height: int):
-        return self._mine(self._store.for_frame(width, height))
+        return self.mine(self._store.for_frame(width, height))
 
     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3):
-        return self._mine(await self._store.wait_for(seq, width, height, timeout=timeout))
+        return self.mine(await self._store.wait_for(seq, width, height, timeout=timeout))

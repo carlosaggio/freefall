@@ -1,63 +1,97 @@
-"""Fork (carlos/drive-settings-recovery-shots): confirm a `done` answer from the screen's own text.
+"""Fork (carlos/drive-settings-recovery-shots): a number in a `done` answer counts once the app has shown it.
 
-Short Drive tasks paid for a second planner turn only to read a result the planner already knew:
-"In Calculator compute 12*7" ran `open`, `type`, `press return` on turn 1, then waited a whole model
-round trip for turn 2 to write `done "84"`. The Drive hint now lets the planner write the steps and
-`done "84"` in one turn, and this check confirms the claim without another model call: every number
-the answer adds to the task must be on screen in the app's accessibility text (an element's title,
-label or value) read after the steps.
+The planner may write its steps and `done "84"` in one turn, so a short task needs no second model call only
+to read a result. It also wrote `done "... and 99 x 88 = 8,712"` for a sum it never entered (23 Dec 2026). So
+every number the answer adds to the task must be in the accessibility text (title, label or value) of a table
+of the task's own apps, read at any time in this run: a result cleared later still counts.
 
-- True: confirmed; the task ends without a step_done model call.
-- False: the screen's text shows none of a claimed number; the planner gets one more turn to look.
-- None: nothing to check (no new number of two or more digits, no table read after the steps); the
-  usual completion check decides, as before.
+- All shown: confirmed; after a turn that acted no step_done model call is needed.
+- One missing: the planner gets one more turn that names it, then the run ends as "unverified".
+- A number only the picture shows: the answer says so ("read in the picture") and had a picture to read.
+- Nothing claimed: the usual completion check decides.
 
-Pure: no I/O.
+One-digit numbers are not checked. Pure: no I/O.
 """
 
 from __future__ import annotations
 
 import re
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_PLAIN = r"\d+(?:[.,]\d+)*"
+_SPACED = r"\d{1,3}(?:[ \u00a0\u202f'\u2019]\d{3})+(?!\d)(?:[.,]\d+)?"  # 7 006 652
+_NUMBER = re.compile(_PLAIN)
+_GROUPED = re.compile(f"{_SPACED}|{_PLAIN}")
+_ADDRESS = re.compile(r"\b\w+://\S+")
 MIN_DIGITS = 2  # one-digit numbers (0/1 switch values, list positions) are everywhere on screen
+IN_THE_PICTURE = re.compile(r"\bread (?:\w+ )?(?:in|from|on|off) the (?:picture|screenshot|image)\b", re.I)
 
 
 def _digits(token: str) -> str:
-    return re.sub(r"\D", "", token)
+    return re.sub(r"\D", "", token) if re.search(r"\D", token) else token.lstrip("0") or "0"
 
 
 def numbers(text: str) -> set[str]:
-    """Digit strings of the numbers in `text`, separators dropped: "1,234.5" -> "12345"."""
-    return {_digits(m.group(0)) for m in _NUMBER.finditer(text or "")} - {""}
+    """Digit strings of the numbers in `text`, separators dropped: "1,234.5" -> "12345". "1 234" gives both
+    readings: 1234, and 1 and 234."""
+    return {_digits(t) for r in (_NUMBER, _GROUPED) for t in r.findall(text or "")}
 
 
-def claims(summary: str, task: str) -> set[str]:
-    """The numbers a done answer adds to its task (the result, not the operands)."""
+def claims(summary: str, task: str) -> dict[str, str]:
+    """The numbers a done answer adds to its task (the result, not the operands), with how it wrote them."""
     given = numbers(task)
-    # The task's operands also appear inside the answer's own numbers ("12 x 7 = 84"): split the
-    # answer into single numbers first, so "12 x 7" does not read as 127.
-    found = numbers(summary)
-    return {n for n in found if len(n) >= MIN_DIGITS and n not in given}
+    found = {_digits(t): t for t in _GROUPED.findall(summary or "")}
+    return {n: t for n, t in found.items() if len(n) >= MIN_DIGITS and n not in given}
 
 
-def screen_numbers(elements) -> set[str]:
-    """Numbers in a table's element titles, labels and values (accessibility text, untrusted)."""
-    out: set[str] = set()
-    for el in elements or ():
-        for k in ("title", "label", "value"):
-            v = el.get(k) if isinstance(el, dict) else None
-            if isinstance(v, str):
-                out |= {_digits(t) for t in re.findall(r"\d+(?:[.,\u00a0\u202f' ]\d+)*", v)}
-    return out
+class Seen:
+    """The numbers the task's apps showed in this run, and those its own lines entered."""
+
+    def __init__(self) -> None:
+        self.shown: set[str] = set()
+        self.entered: set[str] = set()
+
+    def table(self, table) -> None:
+        """An element table (accessibility text, untrusted), or None."""
+        for el in table.elements.values() if table is not None else ():
+            for k in ("title", "label", "value"):
+                if isinstance(v := el.get(k), str):
+                    self.shown |= numbers(v)
+
+    def line(self, cmd) -> None:
+        """A line that ran."""
+        if cmd.verb in ("type", "el_type", "paste", "open"):
+            self.entered |= numbers(" ".join(v for v in cmd.args.values() if isinstance(v, str)))
+
+    def missing(self, summary: str, task: str) -> list[str]:
+        """The claimed numbers no table showed, as the answer writes them."""
+        return [t for n, t in claims(summary, task).items() if n not in self.shown]
+
+    def left_out(self, task: str) -> list[str]:
+        """The task's own numbers that were neither shown nor entered while others were: a part of the task
+        that was skipped. None of them seen says nothing ("the top 10 articles", an app without text)."""
+        asked = {n: t for t in _GROUPED.findall(_ADDRESS.sub(" ", task or "")) if len(n := _digits(t)) >= MIN_DIGITS}
+        left = [t for n, t in asked.items() if n not in self.shown | self.entered]
+        return left if len(left) < len(asked) else []
 
 
-def confirms(summary: str, task: str, elements) -> bool | None:
-    """True, False or None, as the module says."""
-    wanted = claims(summary, task)
-    if not wanted or elements is None:
-        return None
-    seen = screen_numbers(elements)
-    if not seen:
-        return None  # an app that lists no text at all says nothing either way
-    return wanted <= seen
+def not_shown(missing: list[str]) -> str:
+    """What the planner is told."""
+    return (
+        f"You wrote done, but the app has not shown {' or '.join(missing)} in this task. A result counts only once the "
+        "app has shown it, and every part of the task has to be carried out. If a part is still to do, do it now. If "
+        "the result is on the screen, read it now and write done with it as the app shows it; when only the picture "
+        'shows it, add "(read in the picture)" to the answer.'
+    )
+
+
+def skipped(left: list[str]) -> str:
+    return (
+        f"You wrote done, but nothing was done yet with {' or '.join(left)} from the task. Every part of the task has "
+        "to be carried out: do what is left now. If all of it is done, write done again, alone."
+    )
+
+
+def unverified(missing: list[str]) -> str:
+    """The plain note of a run that ends without having seen its answer."""
+    was = "this number was" if len(missing) == 1 else "these numbers were"
+    return f"the app never showed {' or '.join(missing)}: {was} not read from the screen"

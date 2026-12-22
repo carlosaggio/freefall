@@ -107,7 +107,9 @@ def _same_person(a: str, b: str) -> bool:
 
 
 # Rows of a conversation list that are nobody.
-_NOBODY = frozenset("all archived pinned unread favourites favorites groups chats calls status channels communities".split())
+_NOBODY = frozenset("all archived pinned unread favourites favorites groups chats calls status channels communities you kamu anda".split())
+# Words of a row that say nothing about whom the task means.
+_SMALL = frozenset("a an and at de di do e for i in my of on or the to with dan ke untuk yang".split())
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -210,14 +212,14 @@ class SendOnce:
         written = " ".join(self.typed) + " " + _letters(text)
         for one in self._chosen:
             if isinstance(one, str):  # the task's own word for somebody, and not a word of the message
-                clear = _words(one) <= _words(task) and _letters(one) not in written
+                clear = _words(one) <= _words(task) and not _words(one) & _NOBODY and _letters(one) not in written
                 self.person = one if clear else None
             elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
                 self.person = None
             elif one["x"] + one["w"] <= field["x"]:
                 name = _person(element_name(one)) or ""
                 if not _words(name) & _NOBODY:
-                    self.person = name if set(re.findall(r"\w+", name.casefold())[:1]) & _words(task) else None
+                    self.person = name if (_words(name) - _SMALL) & _words(task) else None
         self._chosen = []
 
     def _somebody_new(self) -> bool:

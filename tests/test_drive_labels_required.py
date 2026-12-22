@@ -109,9 +109,9 @@ def test_an_exact_label_goes_before_a_loose_one(line, names, n):
 
 
 # --------------------------------------------------------------------------- 3
-@pytest.mark.parametrize("label", ["Place order", "Pay now", "Password"])
+@pytest.mark.parametrize("label", ["Place order", "Pay now"])
 @pytest.mark.parametrize("then", ["press #1", "click 15 13"])
-def test_a_paying_or_credential_label_on_an_unnamed_button_is_refused(monkeypatch, tmp_path, label, then):
+def test_a_paying_label_on_an_unnamed_button_is_refused(monkeypatch, tmp_path, label, then):
     els = [dict(role="AXButton"), *KEYS]
     turns = [[f'press #1 "{label}"'], [then], ['press #2 "1"'], ['done "ok"']]
     r, fb, sent, _ = refused_run(monkeypatch, tmp_path, turns, grey, els=els)

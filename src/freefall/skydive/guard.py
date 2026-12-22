@@ -221,18 +221,27 @@ class RetryBudget:
 
 
 MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run
-_SENDS = __import__("re").compile(r"\b(?:send|enviar|kirim|envoyer|senden|invia|verzenden)\b", __import__("re").I)
+_SENDS = __import__("re").compile(
+    r"\b(?:send|enviar|kirim|envoyer|senden|invia|verzenden|reply|post|publish|submit|forward|share|trash|discard|transfer"
+    r"|confirm|approve|uninstall)\b",
+    __import__("re").I,
+)
+
+
+def acts_for_good(name: str, url: str | None = None) -> bool:
+    """A control of this name sends, deletes, orders, signs in or the like: never pressed by number alone."""
+    from .ui_test import by_hand
+
+    return bool(name) and (bool(_SENDS.search(name)) or by_hand(name, url))
 
 
 def label_missing(el: dict, refused: int) -> str | None:
     """Why `press #N` without a label must not run on this control, or None. `refused`: how many were
     refused in a row before it. A control without a name has no label to write. After MAX_BARE refusals the
-    number alone will do, except for a send, delete, order or sign-in control."""
-    from .ui_test import by_hand
-
+    number alone will do for one press, except for a control that sends, deletes, orders, signs in and the like."""
     name = element_name(el)
     if not name:
         return None
-    if refused >= MAX_BARE and not any(_SENDS.search(t) or by_hand(t, el.get("url")) for t in element_names(el)):
+    if refused >= MAX_BARE and not any(acts_for_good(t, el.get("url")) for t in element_names(el)):
         return None
     return f"a press needs the control's name: press #N {quote(name[:60])} if that is the one you mean"

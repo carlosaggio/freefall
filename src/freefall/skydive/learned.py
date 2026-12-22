@@ -51,8 +51,8 @@ _ASKS = re.compile(
 )
 _FACT = re.compile(r"\d|[:\"“”]")  # a done line that reported something ("24 x 3 = 72"), not just "Bluetooth is on"
 ANSWER_NOW = (
-    "The steps of this request were just repeated from a learned routine and all worked; do not repeat them. What is "
-    "left to do is the answer. The screen may differ from last time: read it now and answer from it alone, never "
+    "The steps of this request were just repeated from a learned routine and all worked; do not repeat them. If the "
+    "request has a part they did not do, do that part first. What is left then is the answer. The screen may differ from last time: read it now and answer from it alone, never "
     'from an earlier task\'s answer, with done "ANSWER".'
 )
 
@@ -94,6 +94,10 @@ class RoutineBook:
 
     def lookup(self, request: str) -> Routine | None:
         return self.routines.get(_key(request))
+
+    def forget(self, request: str) -> None:
+        if self.routines.pop(_key(request), None):
+            self._save()
 
     def wants_answer(self, request: str) -> bool:
         """The user expects to be told something, so the steps alone do not finish the request."""

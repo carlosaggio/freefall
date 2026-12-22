@@ -112,7 +112,7 @@ def test_each_run_gets_its_own_folder(tmp_path):
 def test_run_task_with_screenshots_saves_every_step(monkeypatch, tmp_path):
     as_brain_host(monkeypatch, "macos")
     seen = []
-    planner(monkeypatch, [['open "Calculator"', 'type "12*7"', "press return", 'done "84"']], seen)
+    planner(monkeypatch, [['open "Calculator"', 'type "12*7"', "press return", 'done "84 (read in the picture)"']], seen)
 
     async def run():
         async with client("drive", platform="macos", drive_consent=True) as (ws, s):
