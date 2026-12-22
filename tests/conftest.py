@@ -174,3 +174,30 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+# Fork: in Drive a press names its control (skydive/guard.label_missing; tests/test_drive_labels_required.py).
+# These older scripts write only the number; their planner is given the label the element list shows.
+LABELLED = {
+    "test_drive_element_recovery", "test_drive_press_labels", "test_drive_replan_send_once", "test_drive_send_rules",
+    "test_drive_task_apps", "test_skydive_learned", "test_skydive_reliability", "test_skydive_remote_e2e", "test_ui_test_job",
+}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def the_planner_writes_labels(request, monkeypatch):
+    if request.module.__name__.rpartition(".")[2] not in LABELLED:
+        return
+    import re
+
+    from freefall.brain import loop
+    from freefall.commands import LineParser, element_name, quote
+
+    class Labelling(LineParser):
+        def _line(self, line):
+            m = re.fullmatch(r"\s*(?:press|click) #(\d+)\s*", line)
+            el = self.elements.get(int(m[1])) if m and self.elements else None
+            name = element_name(el) if el else ""
+            return super()._line(f"{line.strip()} {quote(name[:60])}" if name else line)
+
+    monkeypatch.setattr(loop, "LineParser", Labelling)

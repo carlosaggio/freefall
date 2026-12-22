@@ -71,18 +71,22 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   Names are compared whole. A picture of any other app reaches neither the model nor a file. If another app comes forward
   the task brings its own back once, within 3 s, then stops with a plain message. The user's own mouse or keys stop the
   task and nothing is pulled forward. A UI test starts when the page shows its own address (same host, "www." aside), and
-  ends without a look when it does not: give it the address the site ends up on, not one that redirects to another host.
+  ends without a look when it does not within 15 s (it says so when a different address showed up): give it the address the site ends up on, not one that redirects to another host.
 - **`freefall_observe` and `freefall_decide`** follow the same rule during a Drive task and after it: with another app in front there is
   a message and no picture. The next task replaces the rule; `freefall_observe` with `fresh=true` lifts it once no task runs.
-- **Labels.** The planner writes `press #11 "4"`. When number and label disagree the one enabled control with exactly that label is
-  pressed; with none or several, nothing is, and the rest of the reply is dropped. The Mac app never gets the label.
+- **Labels.** In Drive a press names its control: `press #11 "4"`. A bare number on a control with a name presses nothing, drops
+  the rest of the reply and tells the planner the form; after two in a row the number alone will do, except for send,
+  delete, order and sign-in controls. When number and label disagree the one enabled control with exactly that label is pressed; with none
+  or several, nothing is. "Send" is not "Send later". An unnamed control the planner calls "Place order" or "Password" is refused like
+  a named one. The Mac app never gets the label. `run.json` (`written`, `label`) and `summary.md` show the line as written and whether its
+  label was missing, matched, re-resolved or refused; nothing of that for password fields.
 - **Click targets are no apps**: "click on News", "scroll to Home".
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
   confirmed is `type_unverified`: never typed again by itself.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
   search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: a row of the
-  conversation list, or a name from the task looked up in the search field. When it is not clear who was chosen, the Send is
+  conversation list, or a name looked up in the search field, that the task names. When it is not clear who was chosen, the Send is
   refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
 - **Ordering and paying controls** (Submit order, Book now, Pesan sekarang, Bestellen, ...) are stopped by the name of the button or
@@ -100,7 +104,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **Not tried in a UI test.** `pages[].not_tried` lists every link and button the pages showed and nobody pressed, read from the element
   tables. Paying, sign-in, sign-out and deleting ones are "not pressed: check by hand" and are in `check_by_hand` too; the rest is
   just listed. Freefall itself never requests a link; the planner is told to press every ordinary one of the same site.
-- **Return in a UI test** is refused in form fields while the page shows an ordering or paying control, refused before or not.
+- **Return in a UI test** is refused in form fields while the page shows an ordering or paying button, refused before or not. Links do
+  not count, unless the test was already refused one on that page.
 - **Learned routines** that ask for an answer replay their steps, then the planner answers from the screen as it is now. No answer
   is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed. A run is learned only when
   it was clean: no refused or failed line, no delete, clear, undo, back or cancel after its first step, no `inspect` between steps.

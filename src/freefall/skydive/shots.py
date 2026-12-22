@@ -146,6 +146,10 @@ class Step:
     outcome: str
     screenshot: str | None
     t: float
+    # `press #N "label"` only, never on a password field: the line as the model wrote it, and whether its
+    # label was "missing", "matched" or "re-resolved" (it found another number), or "refused".
+    written: str | None = None
+    label: str | None = None
 
 
 @dataclass
@@ -194,7 +198,7 @@ class StepShots:
         return str(path)
 
     async def record(
-        self, line: str, outcome: str, frame=None, *, label: str = "", verb: str = "", n: int | None = None
+        self, line: str, outcome: str, frame=None, *, label: str = "", verb: str = "", n: int | None = None, written: tuple | None = None
     ) -> Step:
         """One step: its line, how it ended and, for an acting line, the picture of the screen."""
         n = n if n is not None else self.next_n()
@@ -206,6 +210,7 @@ class StepShots:
             if shot:
                 self._pictures += 1
         step = Step(n=n, action=line, outcome=outcome, screenshot=shot, t=round(time.time() - self.started, 3))
+        step.written, step.label = written or (None, None)
         self.steps.append(step)
         self.steps.sort(key=lambda s: s.n)
         return step
@@ -255,12 +260,13 @@ class StepShots:
             f"- Status: {data['status']}" + (f" ({cell(data['summary'])})" if data.get("summary") else ""),
             f"- Time: {data['seconds']} s",
             "",
-            "| # | Action | Outcome | Screenshot |",
-            "|---|--------|---------|------------|",
+            "| # | Action | As written | Outcome | Screenshot |",
+            "|---|--------|------------|---------|------------|",
         ]
         for s in data["steps"]:
             shot = f"[{Path(s['screenshot']).name}]({Path(s['screenshot']).name})" if s.get("screenshot") else ""
-            lines.append(f"| {s['n']} | `{cell(s['action'])}` | {cell(s['outcome'])} | {shot} |")
+            wrote = f"`{cell(s['written'])}` (label {s['label']})" if s.get("written") else ""
+            lines.append(f"| {s['n']} | `{cell(s['action'])}` | {wrote} | {cell(s['outcome'])} | {shot} |")
         if data.get("final_screenshot"):
             lines += ["", "Final screen: [final.png](final.png)"]
         return "\n".join(lines) + "\n"

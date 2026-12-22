@@ -7,7 +7,7 @@ task has typed, in a field that is no search or address field,
 - text it had not typed before: one changed word makes a new message. The same letters with other spaces,
   capitals or punctuation, or a part of what was typed, are the same text;
 - or any text to somebody this task has not written to (chat apps only): a conversation row in the list left
-  of the message field was chosen, or a name from the task was looked up in the search field. Only the name
+  of the message field was chosen, or a name was looked up in the search field; the task says that name. Only the name
   counts. When it is not clear who was chosen, it is nobody new.
 
 When the first Send may not have worked, nothing typed before the planner has seen a newer picture counts.
@@ -104,6 +104,10 @@ def _person(name: str) -> str | None:
 def _same_person(a: str, b: str) -> bool:
     x, y = _words(a), _words(b)
     return x <= y or y <= x
+
+
+# Rows of a conversation list that are nobody.
+_NOBODY = frozenset("all archived pinned unread favourites favorites groups chats calls status channels communities".split())
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -211,7 +215,9 @@ class SendOnce:
             elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
                 self.person = None
             elif one["x"] + one["w"] <= field["x"]:
-                self.person = _person(element_name(one))
+                name = _person(element_name(one)) or ""
+                if not _words(name) & _NOBODY:
+                    self.person = name if set(re.findall(r"\w+", name.casefold())[:1]) & _words(task) else None
         self._chosen = []
 
     def _somebody_new(self) -> bool:

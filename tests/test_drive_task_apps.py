@@ -67,6 +67,7 @@ class Run:
         as_brain_host(monkeypatch, "macos")
         monkeypatch.setattr(scope, "installed_apps", lambda: tuple(APPS))
         monkeypatch.setattr(scope, "WAIT_S", wait)
+        monkeypatch.setattr(scope, "PAGE_WAIT_S", wait)
         monkeypatch.setattr(
             "freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0, "step_done": 0.6})
         )

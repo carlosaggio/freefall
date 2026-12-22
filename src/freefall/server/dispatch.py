@@ -684,9 +684,10 @@ class SessionBrain(Brain):
             return None  # the user's stop: _run ends before it looks at a picture
         if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
             return f"could not bring {what} to the front, so nothing on the screen was looked at"
-        opened = self._opened
+        opened, elsewhere = self._opened, False
 
         def shows(f):
+            nonlocal elsewhere
             name = f.meta.get("app")
             if f.seq <= before or not name:
                 return False
@@ -696,12 +697,16 @@ class SessionBrain(Brain):
             table = s.elements.latest
             if table is None or table.app != name or table.frame_seq < f.seq or not table.page:
                 return False
-            return same_site(table.page.get("url"), url)
+            right = same_site(table.page.get("url"), url)
+            elsewhere = elsewhere or not right
+            return right
 
-        shown = await apps.raw.wait_for(shows, scope.WAIT_S, poll=0.05)
+        wait = scope.WAIT_S if url is None else scope.PAGE_WAIT_S
+        shown = await apps.raw.wait_for(shows, wait, poll=0.05)
         if shown is None:
             if url is not None:
-                return f"{what} did not show within {scope.WAIT_S:.0f} s, so nothing on the screen was looked at"
+                other = "; a different address showed up (another site or port, perhaps a redirect)" if elsewhere else ""
+                return f"{what} did not show within {wait:.0f} s{other}, so nothing on the screen was looked at"
             return f"{what} did not come to the front, so nothing on the screen was looked at"
         apps.own(shown.meta["app"])
         apps.start(shown.seq)

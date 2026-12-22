@@ -201,6 +201,11 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # Fork, `press #N "label"`: the line and the label as the model wrote them, and what the label did:
+    # "missing", "matched" or "re-resolved" (it found another number). None for every other line.
+    wrote: str | None = None
+    label: str | None = None
+    label_use: str | None = None
 
     def summary(self) -> str:
         return self.raw
@@ -301,25 +306,53 @@ def _plain_label(text: str) -> str:
     return "".join(c for c in text.casefold() if c.isalnum()) or text.strip().casefold()
 
 
+_NO_CONTROL = frozenset({"statictext", "heading", "image", "group"})
+_ROLE_WORD = re.compile(r"\s+(?:button|link|tab|field|checkbox|menu item|icon|key)$", re.I)
+
+
+def _press_label(tail: str) -> str | None:
+    """The label after `press #N`: "" when absent, None when the tail is something else. A long one is cut."""
+    tail = tail.removeprefix(":").strip()
+    if not tail:
+        return ""
+    if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+        return None
+    return "".join(c for c in " ".join(_unquote(tail).split()) if c.isprintable())[:MAX_LABEL_CHARS]
+
+
+def _loosely(label: str, name: str) -> bool:
+    """The label leaves out only what follows the name's first part ("Send (\u2318Enter)", "Inbox, 3 unread"),
+    adds the kind of control, or is a long name cut short as in the list. "Send" is not "Send later"."""
+    want = _plain_label(label)
+    return (
+        want == _plain_label(re.split(r"[,(\n:;\u2022\u00b7]", name)[0])
+        or _plain_label(_ROLE_WORD.sub("", label)) == _plain_label(name)
+        or (len(want) >= 20 and _plain_label(name).startswith(want))
+    )
+
+
 def _labelled(n: int, label: str, elements) -> int | str:
     """Fork: the number of the element a press means, by the label the model wrote with it. It misreads the
     numbers of a keypad now and then; the label then finds the one it means. A string says why none is."""
-    want, table = _plain_label(label), getattr(elements, "elements", None) or {}
-    el = elements.get(n)
-    if isinstance(el, dict):
-        names = [_plain_label(t) for t in element_names(el) if t]
-        if not names or any(want == t or (min(len(want), len(t)) >= 4 and (want in t or t in want)) for t in names):
-            return n
+
+    def own(el) -> list[str]:
+        return element_names(el) if isinstance(el, dict) and element_name(el) else []
+
+    want, el = _plain_label(label), elements.get(n)
+    if any(want == _plain_label(t) for t in own(el)):
+        return n
     same = [
         k
-        for k, e in table.items()
+        for k, e in (getattr(elements, "elements", None) or {}).items()
         if e.get("enabled") is not False
-        and element_role(e) != "AXStaticText"
-        and want in [_plain_label(t) for t in element_names(e) if t]
+        and element_role(e) not in _NO_CONTROL
+        and any(want == _plain_label(t) for t in own(e))
     ]
     if len(same) == 1:
         return same[0]
-    shown = f'#{n} is "{element_name(el)[:MAX_LABEL_CHARS]}"' if isinstance(el, dict) else f"there is no #{n}"
+    if not same and isinstance(el, dict) and (not own(el) or any(_loosely(label, t) for t in own(el))):
+        return n
+    shown = f"#{n} is {element_describe(el)}" if isinstance(el, dict) else f"there is no #{n}"
     return f"{shown}, not {quote(label)}; use the number of the one you mean"
 
 
@@ -343,12 +376,12 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        label = _label(tail)
+        label = _press_label(tail)
         if verb_raw in {"rightclick", "right_click"} or label is None:
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":
-        label = _label(tail)
+        label = _press_label(tail)
         if label is None:
             return bad("focus #N takes no options")
         kind = "el_focus"
@@ -365,10 +398,13 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         kind = "el_type"
     if elements is None:
         return bad("no element table this turn; use coordinates")
+    use = "missing" if kind == "el_press" else None
     if kind in {"el_press", "el_focus"} and label:
+        asked = n
         n = _labelled(n, label, elements)
         if isinstance(n, str):
             return bad(n)
+        use = "matched" if n == asked else "re-resolved"
     el = elements.get(n)
     if not isinstance(el, dict):
         return bad(f"no element #{n} in the table")
@@ -380,8 +416,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         line = f"point #{n}" + (f" {quote(label)}" if label else "")
     elif text is None:
         line = f"{'focus' if kind == 'el_focus' else 'press'} #{n}"
-        if label:
-            return Command(kind, args, line, index, source=f"{line} {quote(label)}")
+        source = f"{line} {quote(label)}" if label else (raw if raw != line else None)
+        return Command(kind, args, line, index, source=source, wrote=raw if use else None, label=label or None, label_use=use)
     else:
         args["text"] = text
         line = f"type #{n} {quote(text)}"

@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..commands import element_name
+from ..commands import element_name, element_names, quote
 
 LIMITS = {"sensitive": 5.0, "standard": 10.0, "controller": 16.0}
 
@@ -218,3 +218,21 @@ class RetryBudget:
 
     def allows(self, line: str) -> bool:
         return self.no_change.get(line, 0) < 2
+
+
+MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run
+_SENDS = __import__("re").compile(r"\b(?:send|enviar|kirim|envoyer|senden|invia|verzenden)\b", __import__("re").I)
+
+
+def label_missing(el: dict, refused: int) -> str | None:
+    """Why `press #N` without a label must not run on this control, or None. `refused`: how many were
+    refused in a row before it. A control without a name has no label to write. After MAX_BARE refusals the
+    number alone will do, except for a send, delete, order or sign-in control."""
+    from .ui_test import by_hand
+
+    name = element_name(el)
+    if not name:
+        return None
+    if refused >= MAX_BARE and not any(_SENDS.search(t) or by_hand(t, el.get("url")) for t in element_names(el)):
+        return None
+    return f"a press needs the control's name: press #N {quote(name[:60])} if that is the one you mean"

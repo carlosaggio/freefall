@@ -98,7 +98,7 @@ def test_steps_pictures_and_summary(tmp_path):
     assert data["steps"][0]["screenshot"] == str(folder / "001-open-calculator.png")
     assert data["steps"][3]["screenshot"] is None and data["steps"][4]["outcome"] == "failed: stale_target"
     md = (folder / "summary.md").read_text()
-    assert '| 1 | `open "Calculator"` | ok | [001-open-calculator.png](001-open-calculator.png) |' in md
+    assert '| 1 | `open "Calculator"` |  | ok | [001-open-calculator.png](001-open-calculator.png) |' in md
     assert "failed: stale_target" in md and "final.png" in md
 
 

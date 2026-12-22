@@ -356,10 +356,14 @@ def guard_forward_turns():
     return DRIVE_FORWARD_TURNS
 
 
+def secure_element(el: dict | None) -> bool:
+    return bool(el) and "secure" in f"{el.get('role')} {el.get('subrole') or ''}".lower()
+
+
 def scope_wait_s():
     from ..skydive import scope
 
-    return scope.WAIT_S
+    return max(scope.WAIT_S, scope.PAGE_WAIT_S)
 
 
 def guard_app_of(opened):
@@ -579,6 +583,8 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._bare = 0  # Drive: `press #N` lines without a label refused in a row
+        self._said: dict[tuple, str] = {}  # unnamed controls the planner gave a paying or credential name
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -1800,11 +1806,30 @@ class Brain:
         if not self._drive():
             return None
         if cmd.verb in ("click", "double", "el_press"):
-            return payment_control(self._elements_under(cmd))
+            from ..skydive.act_first import order_control
+
+            said = next(((el, t) for el, t in self._called(cmd) if order_control(t)), None)
+            return payment_control(self._elements_under(cmd)) or ({**said[0], "label": said[1]} if said else None)
         if cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} <= {"return", "enter", "space"}:
             focus = self.client_focus() or self.sends.field
             return payment_control([focus]) if focus else None
         return None
+
+    def _called(self, cmd: Command) -> list[tuple[dict, str]]:
+        """Fork: controls without a name under this line, with the label the planner wrote for them. A paying or
+        credential one is remembered by its place, so the bare number or a click there is refused as well."""
+        from ..skydive.act_first import names_credentials, order_control
+
+        out = []
+        for el in self._elements_under(cmd):
+            if element_name(el):
+                continue
+            at = tuple(el.get(k) for k in ("role", "x", "y", "w", "h"))
+            if cmd.label and (order_control(cmd.label) or names_credentials(cmd.label)):
+                self._said[at] = cmd.label
+            if at in self._said:
+                out.append((el, self._said[at]))
+        return out
 
     def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
         """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
@@ -1817,6 +1842,11 @@ class Brain:
             els.append(el)
         if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
             els.append(focus)
+        if self._drive() and cmd.verb in ("click", "double", "el_press"):
+            from ..skydive.act_first import names_credentials
+
+            if any(names_credentials(t) for _, t in self._called(cmd)):
+                return guard.HARD_STOP_SECRET
         return guard.hard_stop(cmd, self.frontmost_app(), els)
 
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
@@ -2127,7 +2157,17 @@ class Brain:
         if (m := re.search(r"#(\d+)", line)) and self.table is not None:
             el = self.table.get(int(m.group(1)))
             label = element_name(el) if el else ""
-        await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n)
+        await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n, written=x.get("written"))
+
+    def _shoot_rejected(self, p: Rejected, table) -> None:
+        """Fork: a press the planner got wrong is in the run's record too."""
+        m = re.match(r"\W*(?:press|click) #(\d+)", p.raw, re.I)
+        if self.shots is None or m is None:
+            return
+        el = table.get(int(m[1])) if table else None
+        written = None if secure_element(el) else (p.raw[:200], "refused")
+        n = self.shots.next_n()
+        self._shot_tasks.append(asyncio.create_task(self.shots.record(f"press #{m[1]}", "refused", n=n, verb="press", written=written)))
 
     def _picture(self) -> Frame | None:
         """The newest frame to save, or None while an app that is not the task's is in front."""
@@ -2469,7 +2509,17 @@ class Brain:
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     skipped.append(p.raw)
                     continue
+                if getattr(p, "label_use", None) and self._drive() and not self.cfg.guide:
+                    # Fork: a bare number is how a keypad's 8 was pressed for a 4 (23 Dec 2026).
+                    from ..skydive.guard import label_missing
+
+                    why = label_missing(command_element(p), self._bare) if p.label_use == "missing" else None
+                    self._bare = self._bare + 1 if why else (0 if p.label else self._bare)
+                    if why:
+                        p = Rejected(raw=p.as_written, reason=why, index=p.index)
+                        self._refused_turn = self._refused_turn or not n_cmds  # nothing ran: counts towards "stuck"
                 if isinstance(p, Rejected):
+                    self._shoot_rejected(p, table)
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
@@ -2489,6 +2539,8 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
+                if p.label_use and not secure_element(command_element(p)):
+                    t.extra["written"] = (p.wrote, p.label_use)
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)

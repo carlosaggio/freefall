@@ -397,7 +397,8 @@ class RefusedControls:
     @staticmethod
     def may_submit(cmd: Command, focus: dict | None, shown: list[dict]) -> dict | None:
         """The ordering or paying control a Return of this line may press: any the page shows now, refused
-        before or not. None for a line without a Return, and in a search field or the address bar."""
+        before or not, but no link: Return in a field submits its form with a button. The list does not say
+        which form a button is in. None for a line without a Return, and in a search field or the address bar."""
         from .act_first import payment_control
 
         text = str(cmd.args.get("text") or "") if cmd.verb in ("type", "el_type", "paste") else ""
@@ -407,7 +408,7 @@ class RefusedControls:
         into = command_element(cmd) or focus
         if into is not None and (into.get("role") in _PRESSED_BY_RETURN or _looks_up(into)):
             return None
-        return payment_control(shown)
+        return payment_control([e for e in shown if e.get("role") != "AXLink"])
 
     def spent(self) -> bool:
         return self.row > MAX_REFUSED_ROW or self.total > MAX_REFUSED_TOTAL
