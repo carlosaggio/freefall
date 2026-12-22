@@ -16,6 +16,10 @@ import re
 from ..commands import Command, element_name
 from .guard import SEND_APPS
 
+LOOK_BEFORE_SEND = (
+    "text was just typed and could not be confirmed. Look at the message in the new screenshot first: the whole text "
+    "once, at the right place. Put it right if it is not, then send"
+)
 SENT_ALREADY = (
     "a message was already sent (or may have been) in this task and nothing new was typed since. It is never sent "
     "twice. Look for it in Sent (or in the conversation) and write done, or say what you see"

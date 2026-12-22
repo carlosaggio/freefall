@@ -589,6 +589,7 @@ class Brain:
         from ..skydive.send_once import SendOnce
 
         self.sends = SendOnce()
+        self._unsure_t: float | None = None  # when a typed text came back unconfirmed: no Send before a new look
         self._target_changes = 0  # Drive: clicks refused in a row because their target changed
         self.takeover = (
             TakeoverGuard(cursor, self.cfg.takeover_mode)
@@ -1681,6 +1682,8 @@ class Brain:
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
+            if res.error.startswith(("type_unverified", "type_joined")):
+                self._unsure_t = self.clock.now()
             self._not_run(cmd)
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
@@ -1798,6 +1801,7 @@ class Brain:
         the pointer was taken over, the approved target changed, or the line
         already changed nothing twice. Each only refuses, never allows."""
         from ..skydive import guard
+        from ..skydive.send_once import LOOK_BEFORE_SEND
 
         if self.takeover is not None and self.takeover.moved():
             return guard.TAKEOVER
@@ -1812,6 +1816,8 @@ class Brain:
         if not self.cfg.dry_run and self.sends.is_send(cmd, el, self.frontmost_app(), self.task):
             if (sent := self.sends.refuses(el)) is not None:
                 return sent
+            if self._unsure_t is not None:
+                return LOOK_BEFORE_SEND
         if self.cfg.recheck_after_approval and guard.approved(verdict.reason) and self.elements:
             newest = self.elements.latest
             if newest is not None and (self.table is None or newest is not self.table):
@@ -1888,7 +1894,7 @@ class Brain:
         - A second Send (skydive/send_once.py): the planner checks Sent instead.
         - A scroll that moved nothing twice: the page ends there."""
         from ..skydive import guard
-        from ..skydive.send_once import SENT_ALREADY
+        from ..skydive.send_once import LOOK_BEFORE_SEND, SENT_ALREADY
 
         if not self._drive():
             return False
@@ -1901,11 +1907,13 @@ class Brain:
             self._refused_streak = 0  # this has its own bound, above
         elif why == guard.RETRY_SPENT and cmd.verb == "scroll":
             told = guard.SCROLL_ENDS
-        elif why == SENT_ALREADY or timing.extra.pop("revisit", False):
+        elif why in (SENT_ALREADY, LOOK_BEFORE_SEND) or timing.extra.pop("revisit", False):
             told = why
         else:
             return False
         self._look_again(cmd, timing, told, why)
+        if why == LOOK_BEFORE_SEND:
+            await self.ring.wait_for(lambda f: f.t > self._unsure_t, 2.0)
         if changed:
             await self.ring.wait_for(lambda f: f.seq > frame.seq, 1.0)
         return True
@@ -2261,7 +2269,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         images = list(frames) + self.extra_images
-        if self.cfg.ax_first and not self.cfg.guide and self.ui_test is None:  # a UI test is about the picture
+        if self.cfg.ax_first and not self.cfg.guide and self.ui_test is None and self._unsure_t is None:  # a UI test is about the picture
             from ..skydive.ax_first import TEXT_ONLY_NOTE
 
             need, why = self.ax_policy.needs_image(
@@ -2271,6 +2279,8 @@ class Brain:
                 images = []
                 context += "\n" + TEXT_ONLY_NOTE
             self._log("ax_first", image=need, why=why)
+        if self._unsure_t is not None and frame.t > self._unsure_t:
+            self._unsure_t = None  # this turn's picture was taken after the unconfirmed text
         self.feedback = []
         self.extra_images = []
         prompt = system_prompt(

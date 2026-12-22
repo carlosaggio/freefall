@@ -110,6 +110,28 @@ import Testing
         #expect(TypedText.check("", before: "", after: "") == .landed)
     }
 
+    @Test func textStuckToOtherTextIsNoticed() {
+        let t = "Test 4: hello."
+        #expect(TypedText.joined(t, after: "--Test 4: hello.\nAna", own: nil))
+        #expect(TypedText.joined(t, after: "Test 4: hello.-- \nAna", own: nil))
+        #expect(!TypedText.joined(t, after: "Test 4: hello.\n\n-- \nAna", own: nil))
+        #expect(!TypedText.joined(t, after: "-- \nTest 4: hello.", own: nil))
+        #expect(!TypedText.joined(" and more", after: "Hello and more", own: nil))  // it brings its space
+        #expect(!TypedText.joined("world", after: "Hello,world", own: "Hello,"))  // goes on from its own text
+        #expect(!TypedText.joined("abc", after: "nothing", own: nil))
+    }
+
+    @Test func onlyASignatureMeansTheTop() {
+        #expect(ComposeBody.signatureStart("\n\n-- \nAna Silva\nBakery") == 2)
+        #expect(ComposeBody.signatureStart("--\nAna") == 0)
+        #expect(ComposeBody.signatureStart("\n--\u{00A0}\nAna") == 1)
+        for other in ["", "\n\n", "Dear Bo,\n\n-- \nAna", "\n-- \nAna\n\nOn Mon, Bo wrote:\n> hi", "\n-- \nAna\nBo escreveu:\nola",
+                      "\n-- \nAna\n---------- Forwarded message", "a -- b", "--flag", "\n-- \n" + String(repeating: "line\n", count: 30)] {
+            #expect(ComposeBody.signatureStart(other) == nil)
+        }
+        #expect(ComposeBody.hasTail("\nOn Mon, Bo wrote:\nhi") && ComposeBody.hasTail("Hi\n--\nAna") && !ComposeBody.hasTail("Hi there"))
+    }
+
     // MARK: page addresses
 
     @Test func addressesCarryNoSecrets() {

@@ -37,9 +37,9 @@ async def show(ws, seq, name, *els, color="gray"):
     await send(ws, "ax.elements", **table(seq, name, *els))
 
 
-def drive(monkeypatch, turns, script):
+def drive(monkeypatch, turns, script, seen=None):
     as_brain_host(monkeypatch, "macos")
-    seen = []
+    seen = [] if seen is None else seen
     planner(monkeypatch, turns, seen)
 
     async def run():
@@ -214,6 +214,40 @@ def test_an_unverified_type_is_told_and_bounded(monkeypatch):
 
 
 # ------------------------------------------------------------------- scroll
+@pytest.mark.parametrize("error", ["type_unverified", "type_joined: against the signature"])
+def test_no_send_before_a_new_look_at_unconfirmed_text(monkeypatch, error):
+    """Run 20261222-235929: Send went out right after a text that could not be confirmed. A Send planned on
+    the picture from before the text is refused; the next picture settles it. Nothing is typed twice."""
+    lines, told = [], []
+
+    async def script(ws, s):
+        first = await _next_cmd(ws)
+        lines.append(first["line"])
+        await refuse(ws, first, error)
+        # No new picture yet: the planner's next turn still has the old one.
+        for _ in range(400):
+            if len(told) > 1:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)
+        await show(ws, 18, "t2", FIELD, SEND)
+        while True:
+            c = await _next_cmd(ws)
+            lines.append(c["line"])
+            await ack(ws, c)
+            if c["line"].startswith("done"):
+                break
+            await show(ws, 19, "t3", FIELD, color="black")
+        await until(ws, "task.updated", state="done")
+
+    seen = drive(
+        monkeypatch, [['type #1 "Hello"', "press #2"], ["press #2"], ["press #2"], ['done "sent"']], script, told
+    )
+    assert lines[0] == 'type #1 "Hello"' and lines.count("press #2") == 1 and sum("type" in x for x in lines) == 1
+    assert "Never type it again on top" in seen[1][1] or "directly against text" in seen[1][1]
+    assert "Look at the message in the new screenshot first" in seen[2][1]
+
+
 def _f(color, seq, t, size=(W, H), display=1):
     from test_drive_element_recovery import frame as wire
     from freefall.server.session import HEADER

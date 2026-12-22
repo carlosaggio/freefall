@@ -96,6 +96,81 @@ import Testing
         }
     }
 
+    // MARK: a message body with a signature
+
+    /// A page's message body: cmd+up moves the caret when `obeys`, typed keys go in at the caret.
+    final class Body {
+        var text: String, caret: NSRange, obeys = true, says = true
+        init(_ text: String, at caret: Int, length: Int = 0) { self.text = text; self.caret = NSRange(location: caret, length: length) }
+    }
+
+    func compose(_ b: Body) -> (Executor, RecordingPoster) {
+        let (e, poster) = drive()
+        e.frontmostPID = { 1 }
+        var field = Executor.AXTextField(readValue: { b.text }, isSettable: { _ in true }, set: { _, _ in false })
+        field.readRange = {
+            let ups = poster.log.filter { $0.0.kind == .keyDown && $0.0.key == "up" }.count
+            if ups > 0, b.obeys { b.caret = NSRange(location: 0, length: 0) }
+            return b.says ? b.caret : nil
+        }
+        e.bodyField = { field }
+        return (e, poster)
+    }
+
+    func keys(_ p: RecordingPoster) -> [String] { p.log.filter { $0.0.kind == .keyDown }.compactMap { $0.0.key } }
+    func typed(_ p: RecordingPoster) -> Bool { p.log.contains { $0.0.kind == .unicode } }
+
+    @Test func aBodyWithOnlyASignatureIsWrittenFromTheTop() {
+        let (e, p) = compose(Body("\n\n-- \nAna Silva", at: 4))  // the click landed on the "--" line
+        #expect(e.execute(.type(text: "Test 4: hello."), mapping: nil).ok)
+        #expect(keys(p).contains("up") && !keys(p).contains("return") && typed(p))
+        #expect((p.log.firstIndex { $0.0.key == "up" } ?? 99) < (p.log.firstIndex { $0.0.kind == .unicode } ?? 0))
+        // No empty line above the signature: one is made with shift+return, which submits nothing.
+        let (e2, p2) = compose(Body("--\nAna", at: 2))
+        #expect(e2.execute(.type(text: "Hi"), mapping: nil).ok)
+        #expect(keys(p2).filter { $0 == "return" }.count == 1 && keys(p2).contains("shift") && typed(p2))
+    }
+
+    @Test func aValueWithoutLineBreaksIsReadPieceByPiece() {
+        #expect(Executor.bodyText(value: "-- Ana", pieces: ["-- ", "Ana"]).flatMap(ComposeBody.signatureStart) == 0)
+        #expect(Executor.bodyText(value: "\n\n-- \nAna", pieces: ["-- ", "Ana"]).flatMap(ComposeBody.signatureStart) == 2)
+        #expect(Executor.bodyText(value: "Hi -- Ana", pieces: ["Hi", "-- ", "Ana"]).flatMap(ComposeBody.signatureStart) == nil)
+        #expect(Executor.bodyText(value: "", pieces: nil) == "")
+    }
+
+    @Test func repliesDraftsAndSelectionsAreLeftAlone() {
+        for b in [Body("Dear Bo,\n\n-- \nAna", at: 8), Body("\n-- \nAna\n\nOn Mon, Bo wrote:\n> hi", at: 0), Body("", at: 0), Body("notes", at: 5),
+                  Body("\n\n-- \nAna", at: 0, length: 9)] {
+            let (e, p) = compose(b)
+            #expect(e.execute(.type(text: "Hi"), mapping: nil).ok && typed(p) && !keys(p).contains("up"))
+        }
+    }
+
+    @Test func aCaretThatStaysInTheSignatureTypesNothing() {
+        let b = Body("\n\n-- \nAna", at: 4)
+        b.obeys = false
+        let (e, p) = compose(b)
+        let out = e.execute(.type(text: "Hi"), mapping: nil)
+        #expect(!out.ok && out.error == Executor.caretUnplaced && !typed(p))
+        b.says = false  // the page does not say where the caret is: typed, and the read-back decides
+        #expect(e.execute(.type(text: "Hi"), mapping: nil).ok && typed(p))
+    }
+
+    @Test func textStuckToTheSignatureIsReported() {
+        let (e, p) = drive()
+        var out = done()
+        e.confirm(.init(text: "Test 4: hello.", before: "\n--\nAna", read: { "\n--Test 4: hello.\nAna" }, area: true), &out)
+        #expect(!out.ok && out.error == Executor.typeJoined && p.log.isEmpty)
+        // The value runs lines together, the pieces do not: no join.
+        out = done()
+        e.confirm(.init(text: "Hello.", before: "--Ana", read: { "Hello.--Ana" }, pieces: { "Hello.\n--\nAna" }, area: true), &out)
+        #expect(out.ok)
+        // A one-line field may well hold joined text.
+        out = done()
+        e.confirm(.init(text: "bc", before: "a", read: { "abc" }), &out)
+        #expect(out.ok)
+    }
+
     // MARK: two instances of one app
 
     @Test func openStaysInTheInstanceTheTaskWorksIn() {

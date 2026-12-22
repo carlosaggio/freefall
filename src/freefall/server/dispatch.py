@@ -527,8 +527,14 @@ DRIVE_LOOK_HINTS = {
     "hidden_window": "another window is over that point, and Drive only acts in the window the screenshot shows. "
     'Bring the app you need forward with open "App name", then use the new screenshot.',
     "type_unverified": "the text was typed, but the field does not show it. It may be there partly or in another "
-    "form: look at the field first. If it is wrong, click it, press cmd+a, then type the whole text once. Never "
-    "type it again on top.",
+    "form: look at the field first. If it is wrong, take back only what was typed (press cmd+z, then look), then "
+    "type the whole text once. Never type it again on top, and send nothing before the text is right.",
+    "type_joined": "the text was typed, but directly against text that was already there (such as the -- line of a "
+    "signature). Look at the field. Take back only what was typed (press cmd+z, then look), put the caret in the empty "
+    "line at the top (press cmd+up), then type the whole text once. Keep the text that was there, and send nothing "
+    "before the text is right.",
+    "caret_unplaced": "the message holds only a signature and the caret could not be put above it, so nothing was "
+    "typed. Click the empty line at the top of the message, then type the text once.",
     "press_unverified": "the press may already have worked. Look at the screen first, and press again only if "
     "nothing happened. Never press Send again.",
 }
@@ -748,7 +754,7 @@ class SessionBrain(Brain):
             )
             if element_hint is None and timing.extra.get("verdict") != "deny":
                 element_hint = drive_look(error, s.mode)
-                if element_hint and error.startswith("type_unverified"):
+                if element_hint and error.startswith(("type_unverified", "type_joined", "caret_unplaced")):
                     self._unverified = self._unverified or {}
                     text = cmd.args.get("text", "")
                     self._unverified[text] = self._unverified.get(text, 0) + 1
@@ -763,7 +769,7 @@ class SessionBrain(Brain):
                 # and let it replan.
                 self._element_recoveries += 1
                 code = error.split(":")[0]
-                ran = "ran but is not confirmed" if code.endswith("_unverified") else "did not run"
+                ran = "ran but is not confirmed" if code.endswith(("_unverified", "_joined")) else "did not run"
                 self.feedback.append(f"{cmd.raw} {ran} ({code}): {element_hint}")
                 self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
                 if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):

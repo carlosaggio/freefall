@@ -67,6 +67,9 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   the model has seen nothing.
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
   confirmed is `type_unverified`: never typed again by itself. A Send button or shortcut that ran is refused a second time.
+- **Message bodies.** Text for a body that holds only a signature (a `--` line first, no quoted message) starts at the top,
+  above it; replies, drafts with text and selections are left alone. Text stuck to other text is `type_joined`. After any
+  unconfirmed text a Send is refused until the planner has seen a newer picture.
 - **UI tests.** `freefall ui-test --text "Test https://..."`, or MCP `freefall_run_task` with `job: "ui-test"`; retest with
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
 - **Refused controls in a UI test.** A payment, order or sign-in control the gate refuses is listed under "Check by hand"

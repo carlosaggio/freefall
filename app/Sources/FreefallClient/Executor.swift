@@ -214,6 +214,8 @@ public final class Executor {
     var seenWindows: Set<Int>?
     static let hiddenWindow = "hidden_window: that point is not in the window the screenshot shows"
     static let typeUnverified = "type_unverified: the field does not show the text"
+    static let typeJoined = "type_joined: the text went in directly against text that was there"
+    static let caretUnplaced = "caret_unplaced: the caret did not move to the top of the message, so nothing was typed"
     static let pressUnverified = "press_unverified: the app did not confirm the press"
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
 
@@ -361,6 +363,9 @@ public final class Executor {
                 keysTo = keyPID.map { .process($0) }
             }
             // Fork: text typed into a web page is read back; pages drop, reorder or reject keys.
+            if case .type = cmd, let why = startOfBody() {
+                return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+            }
             let typed = readBack(cmd)
             let t = clock.now()
             do {
@@ -379,6 +384,14 @@ public final class Executor {
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
             var out = ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
             if let typed { confirm(typed, &out) }
+            switch cmd {
+            case .click:
+                let p = planned.last { $0.x != nil && $0.y != nil }
+                (clickedAt, typedBefore) = (p.map { CGPoint(x: $0.x ?? 0, y: $0.y ?? 0) }, nil)
+            case .type(let text): (clickedAt, typedBefore) = (nil, text)
+            case .wait, .move: break
+            default: (clickedAt, typedBefore) = (nil, nil)
+            }
             return out
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
@@ -394,16 +407,84 @@ public final class Executor {
         var read: () -> String?
         /// The page takes the keys elsewhere (Google Docs' hidden field): nothing to read is no failure.
         var mayHide = false
+        /// The text piece by piece, to tell a join from two lines the field's value runs together. nil: `read`.
+        var pieces: () -> String? = { nil }
+        /// A multi-line field, where text stuck to other text is a mistake.
+        var area = false
+    }
+
+    /// Set while a `type #N` runs: the field it names.
+    var pendingBody: AXTextField?
+    /// The multi-line web field that is about to take text. Tests replace it.
+    lazy var bodyField: () -> AXTextField? = { [unowned self] in
+        guard let node = self.webField(), node.role == "AXTextArea", !node.isSecure else { return nil }
+        return Self.body(node)
+    }
+
+    /// A message body's lines. A page may give its value without line breaks; its pieces of text still tell them apart.
+    static func bodyText(value: String?, pieces: [String]?) -> String? {
+        if let value, value.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) { return value }
+        return pieces.map { $0.joined(separator: "\n") } ?? value
+    }
+
+    static func body(_ node: AXNode) -> AXTextField {
+        var f = AXTextField(node)
+        f.readValue = { bodyText(value: node.value, pieces: staticText(node)) }
+        return f
+    }
+
+    /// Before text goes into a message body that holds only a signature: put the caret at the top. A click
+    /// may have landed on the "--" line (run 20261222-235910: "--Test 4: ..."). Moves the caret only; text
+    /// that is there stays, a selection is left alone. An error: it could not, and nothing was typed.
+    func startOfBody() -> String? {
+        guard mode == .drive, offScope != nil, held.isEmpty, let f = pendingBody ?? bodyField(), let raw = f.readValue(),
+              let signature = ComposeBody.signatureStart(raw), (f.readRange()?.length ?? 0) == 0 else { return nil }
+        let up = { self.execute(.press(keys: ["cmd", "up"]), mapping: nil).ok }
+        /// true: at the top; false: elsewhere; nil: the page does not say.
+        func atTop(_ limit: Int) -> Bool? {
+            var last: Bool?
+            for _ in 0..<10 {
+                if let r = f.readRange() {
+                    last = r.length == 0 && r.location <= limit
+                    if last == true { return true }
+                }
+                axTypeSleep(20_000)
+            }
+            return last
+        }
+        let limit = max(0, signature - 1)
+        guard up() else { return Self.caretUnplaced }
+        if atTop(limit) == false {
+            _ = f.setRange(NSRange(location: 0, length: 0))
+            guard atTop(limit) == true else { return Self.caretUnplaced }
+        }
+        if signature == 0 {  // no empty line above the signature: make one (a line break, never a submit)
+            guard execute(.press(keys: ["shift", "return"]), mapping: nil).ok, up() else { return Self.caretUnplaced }
+            axTypeSleep(40_000)
+        }
+        return nil
     }
 
     /// Set while a `type #N` does its own read-back.
     var pendingRead: ReadBack?
     /// Tests replace how the focused web field is found.
-    lazy var webField: () -> AXNode? = {
-        guard let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).focused, node.isText,
-              Self.inWebPage(node, pid: pid) else { return nil }
-        return node
+    lazy var webField: () -> AXNode? = { [unowned self] in
+        // Right after a click the page still names the field that had the focus before.
+        for i in 0..<15 {
+            if let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).focused, node.isText,
+               self.clickedAt.map({ p in node.frame?.contains(p) ?? true }) ?? true || i == 14 {
+                if i == 14 { self.clickedAt = nil }  // asked long enough: the focused field it is
+                return Self.inWebPage(node, pid: pid) ? node : nil
+            }
+            if self.clickedAt == nil { return nil }
+            self.axTypeSleep(20_000)
+        }
+        return nil
     }
+    /// Where the last line clicked, when nothing ran since.
+    var clickedAt: CGPoint?
+    /// The text the last line typed, when nothing but typing ran since.
+    var typedBefore: String?
 
     func readBack(_ cmd: Command) -> ReadBack? {
         guard case .type(let text) = cmd else { return nil }
@@ -418,13 +499,18 @@ public final class Executor {
             // A page may swap the field for a new one while typing: then the focused one speaks.
             if !node.role.isEmpty { return fieldText(node) }
             return AXNode.application(pid: node.pid).focused.flatMap { $0.isText && !$0.isSecure ? fieldText($0) : nil }
-        }, mayHide: f.map { $0.width < 12 || $0.height < 8 || $0.minX < -1000 } ?? true)
+        }, mayHide: f.map { $0.width < 12 || $0.height < 8 || $0.minX < -1000 } ?? true,
+           pieces: { staticText(node).map { $0.joined(separator: "\n") } }, area: node.role == "AXTextArea")
     }
 
     /// A field's text: its value, else (a rich editor without one) the text inside it.
     static func fieldText(_ node: AXNode) -> String? {
         let value = node.value
         if let value, !TypedText.clean(value).isEmpty { return value }
+        return staticText(node)?.joined(separator: " ") ?? value
+    }
+
+    static func staticText(_ node: AXNode) -> [String]? {
         var parts: [String] = []
         var stack = Array(node.children.reversed())
         var seen = 0
@@ -434,7 +520,7 @@ public final class Executor {
             if n.role == "AXStaticText", let v = n.value { parts.append(v) }
             stack.append(contentsOf: n.children.reversed())
         }
-        return parts.isEmpty ? value : parts.joined(separator: " ")
+        return parts.isEmpty ? nil : parts
     }
 
     /// Poll until the field shows the text; then `observed.value`. Otherwise `type_unverified`: the keys
@@ -451,7 +537,11 @@ public final class Executor {
         }
         // A Return in the text can submit and empty the field; a hidden field says nothing.
         let silent = last == nil || (result == .unchanged && r.mayHide) || r.text.contains(where: \.isNewline)
-        if result == .landed {
+        if result == .landed, r.area, let shown = r.pieces() ?? last, TypedText.joined(r.text, after: shown, own: typedBefore) {
+            out.ok = false
+            out.error = Self.typeJoined
+            out.observed["readback"] = "joined"
+        } else if result == .landed {
             out.observed["value"] = String((last ?? "").prefix(200))
         } else if silent {
             out.observed["readback"] = "none"
@@ -491,15 +581,19 @@ public final class Executor {
             return false
         }
         let already = hasFocus()
-        if !node.isSecure { pendingRead = Self.readBack(text, node) }
-        defer { pendingRead = nil }
+        if !node.isSecure {
+            pendingRead = Self.readBack(text, node)
+            if node.role == "AXTextArea" { pendingBody = Self.body(node) }
+        }
+        defer { (pendingRead, pendingBody) = (nil, nil) }
         return typeIntoElement(text, pid: pid, mapping: mapping, focus: {
             guard !already else { return true }
             guard focus() else { return false }
             for _ in 0..<15 where !hasFocus() { axTypeSleep(20_000) }
             guard hasFocus() else { return false }
-            // Typing goes on after what is there, never into the middle of it.
-            if let n = node.value?.utf16.count, n > 0 { _ = AXTextField(node).setRange(NSRange(location: n, length: 0)) }
+            // Typing goes on after what is there, never into the middle of it. A message with a signature or a
+            // quoted text below: the page's own place for the caret, or startOfBody.
+            if let n = node.value?.utf16.count, n > 0, !ComposeBody.hasTail(Self.bodyText(value: node.value, pieces: Self.staticText(node)) ?? "") { _ = AXTextField(node).setRange(NSRange(location: n, length: 0)) }
             return true
         }, axOnly: axOnly, axInsert: { nil }, clickCenter: clickCenter)
     }
