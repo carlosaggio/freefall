@@ -1534,12 +1534,13 @@ class Brain:
             res = ExecResult(cmd, error=refocus_error)
         else:
             res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast and verdict.backend == "fast path" else cmd,
+                frame,
             )
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
-        if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
+        if verdict.fast and verdict.backend == "fast path" and res.error and res.error.startswith(AX_FOCUS_FAILED):
             # The fast path assumed AX focus. The field refused it, and the
             # client did not fall back to a click or keys at the element's
             # centre (`ax_only`). Check the line the normal way (the decider,
@@ -1992,7 +1993,19 @@ class Brain:
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        # Fork (carlos/drive-10x): Drive waits up to 1 s for the frontmost app's table read for this frame
+        # (a large window can take that long); a turn on text is 1-2 s faster than one with the screenshot.
+        drive_table = self._drive() and not self.cfg.guide
+        if self.elements is None:
+            self.table = None
+        elif drive_table:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=1.0)
+        else:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+        if self.table is not None and drive_table and getattr(self.table, "frame_seq", frame.seq) < frame.seq:
+            # Fork (carlos/drive-10x): in Drive the table is the frontmost app's; one read before this
+            # frame may name another app's elements (the app just changed), so the turn goes on pixels.
+            self.table = None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2360,7 +2373,7 @@ class Brain:
             checked_seq = f.seq
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
-            if self._already_changing(f) and await self._same_elements(f, base):
+            if (self._already_changing(f) or self._drive_table()) and await self._same_elements(f, base):
                 # The area that changed was already changing (a video, a
                 # ticker) and accessibility sees nothing new: the plan still
                 # holds, and no frame goes to a model. A change in a new area
@@ -2379,6 +2392,12 @@ class Brain:
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
+
+    def _drive_table(self) -> bool:
+        """Fork (carlos/drive-10x): Drive with the frontmost app's element table. Other windows on the
+        screen (a terminal printing, a video) change all the time; while the app being driven shows the
+        same elements, the plan still holds and the turn is not cut short."""
+        return self._drive() and self.table is not None
 
     def _already_changing(self, f: Frame, margin: int = 8) -> bool:
         """True when the area that changed in `f` lies inside an area that

@@ -142,8 +142,8 @@ def test_the_app_brain_starts_with_carloss_defaults(monkeypatch, tmp_path):
     assert c.load_config().approval == "app"  # a checkout: upstream defaults
     monkeypatch.setattr(sys, "executable", "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3")
     cfg = c.load_config()
-    assert cfg.provider == "anthropic:claude-haiku-5-5@low" and cfg.route_order[1] == "chatgpt:" and cfg.approval == "app"
-    assert cfg.drive_allowed is True and cfg.decider == "fast:anthropic:claude-haiku-5-5@low"
+    assert cfg.provider == "anthropic:claude-sonnet-5-5@low" and cfg.route_order[1] == "chatgpt:" and cfg.approval == "app"
+    assert cfg.drive_allowed is True and cfg.decider == "local"  # carlos/drive-10x: no model safety check
     (tmp_path / "user.toml").write_text('approval = "app"\n')
     monkeypatch.setattr(c, "CONFIG_PATHS", [tmp_path / "user.toml"])
     assert c.load_config().approval == "app"  # a config file still wins

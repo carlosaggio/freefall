@@ -28,10 +28,12 @@ from ..commands import element_name
 from ..elements import ACTIONABLE
 
 VISUAL = re.compile(
-    r"\b(this|that|these|those|here|there|looks?|see|seen|colou?rs?|pictures?|images?|photos?|charts?|graphs?|"
+    r"\b(this|these|those|here|looks?|see|seen|colou?rs?|pictures?|images?|photos?|charts?|graphs?|"
     r"icons?|screenshot|screen ?shot|draw|visible|highlight(?:ed)?|red|green|blue|yellow|left|right|top|bottom)\b",
     re.I,
 )
+# Fork (carlos/drive-10x): "that" and "there" left out: in typed tasks they are almost never about the
+# screen ("the file there", "a folder that has"), and each match cost a screenshot upload every turn.
 PROBLEM = re.compile(r"(failed|refused|denied|no visible change|did not change|same actions|not run)", re.I)
 MIN_NAMED = 3
 

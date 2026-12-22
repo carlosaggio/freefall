@@ -11,7 +11,12 @@ API_VERSION = "2023-06-01"
 
 
 def build_payload(
-    model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int, effort: str = ""
+    model: str,
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    effort: str = "",
+    thinking: bool = True,
 ) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
@@ -35,6 +40,10 @@ def build_payload(
     payload["metadata"] = {"user_id": "freefall"}
     if effort:
         payload["output_config"] = {"effort": effort}
+    if not thinking:
+        # Fork (carlos/drive-10x): no thinking before the first command line. Accepted at effort high or
+        # below on the models that allow it (Haiku 5.5); measured 22 Dec: about 300-500 ms less to the first line.
+        payload["thinking"] = {"type": "disabled"}
     return payload
 
 
@@ -42,9 +51,10 @@ class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = ""):
+    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = "", thinking: bool = True):
         self.model = model
         self.effort = effort
+        self.thinking = thinking
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -62,7 +72,7 @@ class AnthropicProvider:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens, self.effort)
+        payload = build_payload(self.model, messages, images, max_tokens, self.effort, self.thinking)
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,
@@ -99,7 +109,14 @@ class AnthropicProvider:
         raise ProviderError("Anthropic stream ended before message_stop")
 
 
+def parse_spec(model: str) -> tuple[str, str, bool]:
+    """Fork: `<model>@<effort>[+nothink]` -> (model, effort, thinking). Effort low, medium, high, xhigh or
+    max (default low, for screen-control speed); `+nothink` turns thinking off (effort high or below)."""
+    model, _, rest = model.partition("@")
+    effort, *flags = rest.split("+") if rest else ("",)
+    return model, effort or "low", "nothink" not in flags
+
+
 def create(model: str, config) -> AnthropicProvider:
-    # Fork: `<model>@<effort>` (low, medium, high, xhigh, max); default low for screen-control speed.
-    model, _, effort = model.partition("@")
-    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"), effort or "low")
+    model, effort, thinking = parse_spec(model)
+    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"), effort, thinking)

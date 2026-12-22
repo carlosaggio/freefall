@@ -103,12 +103,13 @@ def _cmd(line):
     return parse_line(line)
 
 
-def test_hard_stops_are_credentials_and_system_prompts_only():
+def test_the_hard_stop_is_credentials_only():
     secure = {"role": "AXSecureTextField", "title": "Password"}
     assert guard.hard_stop(_cmd('type "hunter2"'), "Safari", [secure]) == guard.HARD_STOP_SECRET
     assert guard.hard_stop(_cmd('type "123456"'), "Safari", [{"role": "AXTextField", "title": "Verification code"}]) == guard.HARD_STOP_SECRET
-    assert guard.hard_stop(_cmd("click 10 10"), "SecurityAgent", []) == guard.HARD_STOP_PROMPT
-    assert guard.hard_stop(_cmd("press return"), "UserNotificationCenter", []) == guard.HARD_STOP_PROMPT
+    # carlos/drive-10x (Carlos, 22 Dec 2026): Drive answers macOS permission and authentication prompts.
+    assert guard.hard_stop(_cmd("click 10 10"), "SecurityAgent", []) is None
+    assert guard.hard_stop(_cmd("press return"), "UserNotificationCenter", []) is None
     # Ordinary navigation runs.
     assert guard.hard_stop(_cmd('type "~/dev"'), "Finder", [GO_FIELD]) is None
     assert guard.hard_stop(_cmd("press return"), "Finder", [GO_FIELD]) is None

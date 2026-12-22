@@ -741,7 +741,38 @@ public final class Executor {
             }
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
-        return failed ? "open_failed" : nil
+        if failed { return "open_failed" }
+        if activate { Executor.bringForward(target) }
+        return nil
+    }
+
+    /// The frontmost app when it can open `url` (a browser), else nil (the default handler).
+    static func frontBrowser(for url: URL) -> URL? {
+        guard let front = Apps.frontmost?.bundleURL?.standardizedFileURL else { return nil }
+        let handlers = NSWorkspace.shared.urlsForApplications(toOpen: url).map(\.standardizedFileURL)
+        return handlers.contains(front) ? front : nil
+    }
+
+    /// Fork (carlos/drive-10x): macOS may refuse `activates` from a process that is not itself active
+    /// (a menu-bar app, the headless client), so the opened app stayed behind the terminal and Drive
+    /// typed into the wrong app. Ask the app itself to come forward through accessibility
+    /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
+    static func bringForward(_ target: OpenTarget) {
+        let bundle: String?
+        switch target {
+        case .folder: bundle = "com.apple.finder"
+        case .app(let path): bundle = Bundle(path: path)?.bundleIdentifier
+        case .link(_, let browser): bundle = browser.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        }
+        guard let id = bundle else { return }
+        for _ in 0..<20 {  // up to 1 s for a launching app to appear
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
+                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
+                _ = AXNode.application(pid: app.processIdentifier).set(kAXFrontmostAttribute, kCFBooleanTrue)
+                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     /// Set by the session. Missing capture identity must never select a default browser.
@@ -774,6 +805,10 @@ public final class Executor {
                         return fail("off_target_app")
                     }
                     browser = app
+                } else if mode == .drive, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    // Fork (carlos/drive-10x): a web page opens in the browser in front (the one the task is
+                    // using, Safari when the task says Safari), not always in the default browser.
+                    browser = Executor.frontBrowser(for: url)
                 }
                 target = .link(url: url, browser: browser)
             } else {
@@ -907,7 +942,17 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        let pid: pid_t
+        if let name = targetApp {
+            guard let p = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+            pid = p
+        } else if mode == .drive, let front = Apps.frontmost?.processIdentifier {
+            // Fork (carlos/drive-10x): Drive's table is the frontmost app's; act only while that
+            // app is still in front.
+            pid = front
+        } else {
+            return fail("no_target_app")
+        }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }

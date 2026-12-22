@@ -139,6 +139,9 @@ class WireGate(SafetyGate):
             confirmations=getattr(session, "confirmations", True) or getattr(cfg, "approval", "app") in ("refuse", "hermes"),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
+            # Fork (carlos/drive-10x): the second fast tier only in Drive, where acts_first would run
+            # these steps anyway; the model is asked only where a confirmation could result.
+            fast_press=session.mode == "drive" and bool(getattr(cfg, "risk_fast_press", False)),
         )
 
         self.held = session.held

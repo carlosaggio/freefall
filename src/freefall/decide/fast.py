@@ -145,4 +145,8 @@ def create(spec_rest: str, config):
     # not JSON answers (measured 21 Dec). A failed check goes to the fallback, else the offline check.
     primary = StructuredDecider(get_provider(primary_spec, config, chain=False))
     fallback = get_decider(fallback_spec.strip(), config) if fallback_spec.strip() else None
-    return FastSlotDecider(primary, fallback)
+    # Fork (carlos/drive-10x): `fast_timeout_s` in the config (default 1.5 s). Measured 22 Dec on the
+    # Mac mini: Haiku 5.5 answers a risk or step_done question with the screenshot in 1.2-1.5 s, so at
+    # 1.5 s half the answers were lost and done could not be verified.
+    timeout = float(getattr(config, "fast_timeout_s", 1.5) or 1.5)
+    return FastSlotDecider(primary, fallback, fast_timeout_s=timeout)
