@@ -89,7 +89,9 @@ def test_an_approved_click_whose_target_moved_is_refused():
     result = asyncio.run(brain.run("send it"))
     assert approved == ["press #4"]
     assert not [e for e in backend.posted if e.kind == "mouse_down"]
-    assert result.status == "stopped" and guard.TARGET_CHANGED in result.summary
+    # Drive looks again instead of ending the task (test_drive_replan_send_once.py has the bound).
+    assert result.status != "stopped"
+    assert "press #4 did not run: the screen changed" in provider.calls[1]["messages"][1].content
 
 
 def test_an_approved_click_on_an_unchanged_target_runs():

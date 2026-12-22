@@ -354,6 +354,7 @@ class Session:
         self.last_error = None
         self.capabilities = set()
         self.shots_dirs: dict = {}  # task id -> its screenshot folder (fork, skydive/shots.py)
+        self.feedback_files: dict[int, str] = {}  # fork: task id -> its ui-test feedback.json
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -941,6 +942,8 @@ class Session:
         d = self.describe(t)
         if t.id in getattr(self, "shots_dirs", {}):
             d["screenshots"] = self.shots_dirs[t.id]  # fork: the run's screenshot folder (skydive/shots.py)
+        if t.id in getattr(self, "feedback_files", {}):
+            d["feedback"] = self.feedback_files[t.id]  # fork: the ui-test's feedback.json (skydive/ui_test.py)
         ap = self.remote.outcome(t.id) if self.remote is not None else None
         if self.progress.get(t.id):
             d["progress"] = list(self.progress[t.id][-50:])
@@ -1138,11 +1141,21 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False, screenshots=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False, screenshots=None, job=None, retest=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
         self.idle()
+        if job is not None or retest is not None:
+            from ..skydive import ui_test
+
+            # Fork: a UI test writes a feedback file; a bad job or retest file is refused before anything starts.
+            job, again = ui_test.check(job, retest)
+            if (mode or self.mode) == "guide":
+                raise ValueError("ui-test needs a mode that acts")
+            text = (text or "").strip() or ("Retest the earlier findings" if again else "")
+            if screenshots is None or screenshots is False:
+                screenshots = True
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
@@ -1168,7 +1181,7 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        if routine is None and key is None and provider is None and job is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1203,6 +1216,10 @@ class Session:
             # Fork (skydive/shots.py): step screenshots and a run summary on disk, for UI testing.
             b.shots = StepShots.create(screenshots, task=text, mode=self.mode, task_id=t.id)
             self.shots_dirs[t.id] = str(b.shots.folder)
+            if job is not None:
+                b.ui_test = ui_test.UITest(b.shots, task=text, retest=retest)
+                b.hints.append(b.ui_test.hint())
+                self.feedback_files[t.id] = str(b.ui_test.path)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1216,6 +1233,8 @@ class Session:
         d = self.describe(t)
         if t.id in self.shots_dirs:
             d["screenshots"] = self.shots_dirs[t.id]
+        if t.id in self.feedback_files:
+            d["feedback"] = self.feedback_files[t.id]
         return d
 
     def note_frames_held(self, reason):

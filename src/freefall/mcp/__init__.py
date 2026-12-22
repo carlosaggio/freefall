@@ -187,15 +187,25 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         provider: str | None = None,
         decider: str | None = None,
         screenshots: bool | str | None = None,
+        job: Literal["ui-test"] | None = None,
+        retest: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent.
         `screenshots`: true saves each step's screenshot (PNG, numbered, named by the action) plus
         run.json and summary.md under ~/Pictures/Freefall/<run-id>/; a folder path (in your home
-        folder) puts <run-id>/ there instead. The folder comes back as `screenshots`."""
+        folder) puts <run-id>/ there instead. The folder comes back as `screenshots`.
+        `job`: "ui-test" tests a web app: `text` says which app and what to look at; every page is visited
+        once and the findings go to a file, returned as `feedback` (feedback.json, with feedback.md next to
+        it): finding, page, screenshot path, suggested fix. `retest`: the path of an earlier feedback.json;
+        the new feedback file marks each of its findings fixed, still present or not checked."""
         args = dict(text=text, mode=mode, provider=provider, decider=decider)
         if screenshots is not None and screenshots is not False:
             args["screenshots"] = screenshots
+        if job is not None:
+            args["job"] = job
+        if retest is not None:
+            args["retest"] = retest
         return await bridge.call("run_task", **args)
 
     @m.tool()

@@ -92,6 +92,9 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    # Fork: the app these elements are in and, for a web page, its {url, title} (address without user or query).
+    app: str | None = None
+    page: dict | None = None
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -195,7 +198,14 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    app, page = _clean_text(data.get("app")), data.get("page")
+    if isinstance(page, dict):
+        page = {k: v[:300] for k in ("url", "title") if (v := _clean_text(page.get(k)))} or None
+    else:
+        page = None
+    return ElementTable(
+        table, seq, w, h, out, truncated=data.get("truncated") is True or capped, app=(app or "")[:128] or None, page=page
+    )
 
 
 class ElementStore:

@@ -32,6 +32,15 @@ NO_CHANGE_CLICK = (
     "Do not repeat the click or assume it worked."
 )
 TARGET_CHANGED = "the target changed after approval; ask again"
+# Drive (carlos/drive-privacy-typing-uitest): the same refusal is a look-again, not the end of the task.
+TARGET_CHANGED_REPLAN = (
+    "the screen changed and something else is at that place now. Look at this turn's screenshot and Elements "
+    "list, find the control again and use its new number or position"
+)
+MAX_TARGET_CHANGES = 3  # refusals of that kind in a row before Drive stops
+SCROLL_ENDS = "it already scrolled nothing twice, so the page ends there (or that area does not scroll). Go on"
+USER_APPROVED = "(confirmed by user)"
+DRIVE_APPROVED = "(Drive acts first)"
 TAKEOVER = "you took control of the pointer"
 FRONT_TAKEOVER = "user took over: another app came to the front while I was planning"
 FOCUS_WAIT_S = 1.0  # how long Return or Space waits for the client to name the focused field
@@ -111,6 +120,11 @@ def app_of(opened: str | None) -> str | None:
     if "://" in t or t.startswith(("mailto:", "tel:")):
         return None
     return "Finder" if t.startswith(("/", "~")) else t
+
+
+def approved(reason: str) -> bool:
+    """A line the gate asked about and that got a yes, from the user or from Drive (act_first.py)."""
+    return USER_APPROVED in reason or DRIVE_APPROVED in reason
 
 
 def no_change_hint(line: str, click: bool) -> str:

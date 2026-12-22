@@ -583,6 +583,11 @@ class Brain:
 
         self.ax_policy = AxFirstPolicy()
         self.retry = RetryBudget()
+        # Fork (skydive/send_once.py): a Send never fires twice in one task.
+        from ..skydive.send_once import SendOnce
+
+        self.sends = SendOnce()
+        self._target_changes = 0  # Drive: clicks refused in a row because their target changed
         self.takeover = (
             TakeoverGuard(cursor, self.cfg.takeover_mode)
             if cursor is not None and self.cfg.takeover_mode and not self.cfg.dry_run
@@ -593,6 +598,7 @@ class Brain:
         # Fork (skydive/shots.py): step screenshots saved to disk for UI testing, when the task asks.
         self.shots = None
         self._shot_tasks: list[asyncio.Task] = []
+        self.ui_test = None  # Fork: skydive/ui_test.UITest of a ui-test job
         self._local_done_refused = False  # Drive: the screen's text contradicted a done answer once
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
@@ -1514,7 +1520,13 @@ class Brain:
             now = self.frontmost_app()
             if now and now != self._front_at_plan and await self._activate(self._front_at_plan, frame):
                 self._front_checked = True  # Drive brings its app back to the front, Skydive-style
-        if cmd.verb in MUTATING and (why := self._fork_refusal(cmd, verdict)):
+        why = self._fork_refusal(cmd, verdict) if cmd.verb in MUTATING else None
+        if why is None and self.ui_test is not None and self._drive():
+            why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
+            timing.extra["revisit"] = why is not None
+        if why:
+            if await self._replans_refusal(cmd, timing, frame, why):
+                return
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             self.confirmed.append(f"{cmd.as_written} (denied: {why})")
@@ -1525,6 +1537,8 @@ class Brain:
             self.killswitch.trigger(why)  # hand back to the user
             return
         self._send_to = None
+        target_el = self._target_element(cmd)
+        sending = self.sends.is_send(cmd, target_el, self.frontmost_app(), self.task)
         refocus_error = await self._refocus(cmd)
         if self._stopping():
             # Stopped while the gate ran (a decider call, a confirmation):
@@ -1577,6 +1591,18 @@ class Brain:
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         timing.extra["changes0"] = changes0
+        if self.cfg.dry_run:
+            pass  # nothing was sent for real
+        elif sending:
+            self.sends.ran(target_el, res.error)
+        elif cmd.verb in ("type", "el_type", "paste") and res.error is None:
+            self.sends.typed_text(cmd.args.get("text", ""))
+        if res.error is None and cmd.verb in MUTATING:
+            self._target_changes = 0
+        if self.ui_test is not None and res.error is None:
+            self.ui_test.checklist.ran(cmd, target_el)
+            if cmd.verb == "note":
+                self.ui_test.note(cmd.args["text"], frame.jpeg)
         if res.error is None:
             self._ran.append(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
@@ -1760,7 +1786,11 @@ class Brain:
                 return guard.FRONT_TAKEOVER
         if not self.cfg.dry_run and not self.retry.allows(cmd.raw):
             return guard.RETRY_SPENT
-        if self.cfg.recheck_after_approval and "(confirmed by user)" in verdict.reason and self.elements:
+        el = self._target_element(cmd)
+        if not self.cfg.dry_run and self.sends.is_send(cmd, el, self.frontmost_app(), self.task):
+            if (sent := self.sends.refuses(el)) is not None:
+                return sent
+        if self.cfg.recheck_after_approval and guard.approved(verdict.reason) and self.elements:
             newest = self.elements.latest
             if newest is not None and (self.table is None or newest is not self.table):
                 before, now = [], []
@@ -1774,6 +1804,58 @@ class Brain:
                 if not guard.target_still_there(before, now):
                     return guard.TARGET_CHANGED
         return None
+
+    def _target_element(self, cmd: Command) -> dict | None:
+        """The element of this turn's table a click or element line lands on, or None."""
+        if (el := command_element(cmd)) is not None:
+            return el
+        if cmd.verb in ("click", "double") and "x" in cmd.args:
+            return self._hit(cmd.args["x"], cmd.args["y"])
+        return None
+
+    async def _replans_refusal(self, cmd: Command, timing: ActionTiming, frame: Frame, why: str) -> bool:
+        """Fork: the refusals Drive looks again after instead of ending the task. The refused line never
+        runs. False: the caller stops, as in every other mode.
+
+        - The target changed since the plan (typing moved the page, a newer element list has something else
+          there): at most MAX_TARGET_CHANGES in a row, counted until a line runs.
+        - A second Send (skydive/send_once.py): the planner checks Sent instead.
+        - A scroll that moved nothing twice: the page ends there."""
+        from ..skydive import guard
+        from ..skydive.send_once import SENT_ALREADY
+
+        if not self._drive():
+            return False
+        changed = why == guard.TARGET_CHANGED
+        if changed:
+            self._target_changes += 1
+            if self._target_changes > guard.MAX_TARGET_CHANGES:
+                return False
+            told = guard.TARGET_CHANGED_REPLAN
+            self._refused_streak = 0  # this has its own bound, above
+        elif why == guard.RETRY_SPENT and cmd.verb == "scroll":
+            told = guard.SCROLL_ENDS
+        elif why == SENT_ALREADY or timing.extra.pop("revisit", False):
+            told = why
+        else:
+            return False
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["replan"] = True  # SessionBrain: not a denial that ends the task
+        self.confirmed.append(f"{cmd.as_written} (not run: {told.split('.')[0][:80]})")
+        self.feedback.append(f"{cmd.as_written} did not run: {told}.")
+        self.print(f"  NOT RUN {cmd.raw}: {told}")
+        self._log("drive_replan", line=cmd.raw, why=why, n=self._target_changes)
+        self._finish_timing(timing)
+        self._not_run(cmd)
+        if self._turn_actions:
+            self._turn_actions.pop()  # it never ran, so it is no repeated action
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("refused: look again")
+        if changed:
+            await self.ring.wait_for(lambda f: f.seq > frame.seq, 1.0)
+        return True
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1902,6 +1984,9 @@ class Brain:
         await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n)
 
     async def _finish_shots(self, status: str, summary: str = "") -> None:
+        if self.ui_test is not None:
+            with suppress(Exception):
+                self.print(f"feedback: {self.ui_test.save(status, summary)}")
         if self.shots is None:
             return
         tasks, self._shot_tasks = self._shot_tasks, []
@@ -2108,6 +2193,10 @@ class Brain:
         # Read once, after the turn's own reads, and shared with the desktop skills.
         front = self.frontmost_app()
         self._front_at_plan, self._front_checked = front, False
+        if self.ui_test is not None:
+            page = getattr(table, "page", None) or {}
+            self.ui_test.checklist.see(page.get("url"), page.get("title"))
+            context += "\n" + self.ui_test.turn_note()
         if (tips := skills_for(self.task, front)) and not self.cfg.guide:
             context += "\nDesktop skills (Freefall's own hints): " + " ".join(tips)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2115,7 +2204,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         images = list(frames) + self.extra_images
-        if self.cfg.ax_first and not self.cfg.guide:
+        if self.cfg.ax_first and not self.cfg.guide and self.ui_test is None:  # a UI test is about the picture
             from ..skydive.ax_first import TEXT_ONLY_NOTE
 
             need, why = self.ax_policy.needs_image(
@@ -2949,6 +3038,10 @@ class Brain:
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
             if self._done_summary is not None:
+                if self.ui_test is not None and turn < self.cfg.max_turns and (left := self.ui_test.unfinished()):
+                    self.feedback.append(left)
+                    self._done_summary = None
+                    continue
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle():

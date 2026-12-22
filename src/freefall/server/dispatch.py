@@ -81,7 +81,7 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def stale(cmd, frame, latest, now):
+def stale(cmd, frame, latest, now, scoped=False):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -95,6 +95,10 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
+    if scoped and cmd.verb == "scroll":
+        # Fork: a scroll needs no unchanged picture under the pointer (a page that loads or animates).
+        # This client checks that it still lands in the window the frame showed, right before it posts.
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
@@ -354,7 +358,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        scoped = s.mode == "drive" and "capture.scoped" in getattr(s, "capabilities", ())
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), scoped=scoped):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -515,6 +520,27 @@ def element_recoverable(error, mode, verb):
     return ELEMENT_HINTS.get(error.split(":")[0].strip())
 
 
+# Fork (carlos/drive-privacy-typing-uitest), Drive only. hidden_window: the line would have landed in a
+# window the picture does not show, so nothing was posted. The two *_unverified codes mean the client did
+# act and could not see the result: the planner looks first and never simply writes the line again.
+DRIVE_LOOK_HINTS = {
+    "hidden_window": "another window is over that point, and Drive only acts in the window the screenshot shows. "
+    'Bring the app you need forward with open "App name", then use the new screenshot.',
+    "type_unverified": "the text was typed, but the field does not show it. It may be there partly or in another "
+    "form: look at the field first. If it is wrong, click it, press cmd+a, then type the whole text once. Never "
+    "type it again on top.",
+    "press_unverified": "the press may already have worked. Look at the screen first, and press again only if "
+    "nothing happened. Never press Send again.",
+}
+MAX_UNVERIFIED_TYPES = 3  # times one text may come back unverified before the task stops
+
+
+def drive_look(error, mode):
+    if mode != "drive" or not isinstance(error, str):
+        return None
+    return DRIVE_LOOK_HINTS.get(error.split(":")[0].strip())
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
@@ -529,6 +555,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
     _element_recoveries = 0  # Drive element lines refused in a row (element_recoverable)
+    _unverified = None  # text -> times the client typed it and could not read it back
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -658,7 +685,7 @@ class SessionBrain(Brain):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
-        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
+        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped") or timing.extra.get("replan"):
             # The repeat guard skipped it, or a stop landed while it was gated
             # and it was never sent: the stop or interrupt already in force
             # decides what happens next.
@@ -678,6 +705,15 @@ class SessionBrain(Brain):
             element_hint = (
                 element_recoverable(error, s.mode, cmd.verb) if timing.extra.get("verdict") != "deny" else None
             )
+            if element_hint is None and timing.extra.get("verdict") != "deny":
+                element_hint = drive_look(error, s.mode)
+                if element_hint and error.startswith("type_unverified"):
+                    self._unverified = self._unverified or {}
+                    text = cmd.args.get("text", "")
+                    self._unverified[text] = self._unverified.get(text, 0) + 1
+                    if self._unverified[text] >= MAX_UNVERIFIED_TYPES:
+                        self.killswitch.trigger("the text could not be typed into that field")
+                        return
             if element_hint is not None:
                 if self._element_recoveries >= MAX_ELEMENT_RECOVERIES:
                     self.killswitch.trigger("command failed or denied")
@@ -685,7 +721,9 @@ class SessionBrain(Brain):
                 # Nothing was posted: tell the planner, wait for a fresh frame (its table comes with it)
                 # and let it replan.
                 self._element_recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {element_hint}")
+                code = error.split(":")[0]
+                ran = "ran but is not confirmed" if code.endswith("_unverified") else "did not run"
+                self.feedback.append(f"{cmd.raw} {ran} ({code}): {element_hint}")
                 self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
                 if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")

@@ -15,6 +15,9 @@ The picture of a step is the screen just after it (the first frame after the cli
 waited for at most AFTER_WAIT_S), else the newest one. Only the screen the app already sends the brain
 is saved: password fields are masked by the client before a frame leaves it. Files are written only
 inside the run's own new folder, under the home folder or the system temporary folder.
+
+Run folders older than KEEP_DAYS are removed (`prune`): only folders this module made (its marker file, or
+a run.json that names the folder), only the files it writes, and the folder only once it is empty.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import os
 import re
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -34,6 +38,14 @@ from PIL import Image
 DEFAULT_ROOT = "~/Pictures/Freefall"
 AFTER_WAIT_S = 0.6  # how long a step waits for the screen after it, before the newest frame is used
 MAX_STEPS = 500  # pictures per run; later steps are listed without one
+KEEP_DAYS = 7
+MARKER = ".freefall-run"  # holds the run id; written when the folder is made, until run.json is there
+RUN_NAME = re.compile(r"(\d{8}-\d{6})(?:-task\d+)?(?:-\d+)?")
+# The only files a run folder gets from Freefall; anything else in it is somebody's and stays.
+OWN_FILES = re.compile(
+    r"\d{3,}-[a-z0-9-]+\.png|final\.png|run\.json|summary\.md|feedback\.(?:json|md)|finding-F\d+(?:-retest)?\.png"
+    + r"|" + re.escape(MARKER)
+)
 NO_PICTURE = frozenset({"wait", "note", "say", "task", "point", "label"})
 
 
@@ -65,6 +77,58 @@ def resolve_root(spec) -> Path:
     if resolved.exists() and not resolved.is_dir():
         raise ShotsError("screenshots: that path is a file, not a folder")
     return resolved
+
+
+def _ours(folder: Path) -> bool:
+    """Freefall made this folder: its marker, or (runs before the marker) its run.json, names it."""
+    try:
+        marker = folder / MARKER
+        if marker.is_file() and not marker.is_symlink():
+            return marker.read_text(encoding="utf-8").strip() == folder.name
+        run = folder / "run.json"
+        if run.is_symlink() or not run.is_file() or run.stat().st_size > 20_000_000:
+            return False
+        data = json.loads(run.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("run_id") == folder.name and isinstance(data.get("steps"), list)
+    except (OSError, ValueError):
+        return False
+
+
+def prune(root: Path, *, days: float = KEEP_DAYS, now: float | None = None) -> list[str]:
+    """Delete Freefall's own run folders in `root` older than `days`. Returns their names. Never follows
+    a link, never touches another file or folder, never raises."""
+    now = now if now is not None else time.time()
+    gone = []
+    try:
+        entries = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return gone
+    for e in entries:
+        m = RUN_NAME.fullmatch(e.name)
+        if m is None:
+            continue
+        folder = Path(e.path)
+        try:
+            made = time.mktime(time.strptime(m[1], "%Y%m%d-%H%M%S"))
+            if max(made, e.stat(follow_symlinks=False).st_mtime) > now - days * 86400 or not _ours(folder):
+                continue
+            files = list(os.scandir(folder))
+            for f in sorted(files, key=lambda f: f.name in (MARKER, "run.json")):  # the proof goes last
+                if f.is_file(follow_symlinks=False) and OWN_FILES.fullmatch(f.name):
+                    os.unlink(f.path)
+            os.rmdir(folder)  # refuses when somebody else's file is still there
+            gone.append(e.name)
+        except (OSError, ValueError, OverflowError):
+            continue
+    return gone
+
+
+async def prune_forever(every_s: float = 6 * 3600) -> None:
+    """The brain's housekeeping of the default folder, at start and every few hours."""
+    while True:
+        with suppress(Exception):
+            await asyncio.to_thread(prune, resolve_root(True))
+        await asyncio.sleep(every_s)
 
 
 def slug(line: str, extra: str = "", limit: int = 48) -> str:
@@ -103,6 +167,7 @@ class StepShots:
     @classmethod
     def create(cls, spec, *, task: str, mode: str, task_id=None, now: float | None = None) -> "StepShots":
         root = resolve_root(spec)
+        prune(root)
         t = time.localtime(now if now is not None else time.time())
         run_id = time.strftime("%Y%m%d-%H%M%S", t) + (f"-task{task_id}" if task_id is not None else "")
         folder = root / run_id
@@ -111,7 +176,9 @@ class StepShots:
             n += 1
             folder = root / f"{run_id}-{n}"
         folder.mkdir(parents=True, mode=0o700)
-        return cls(folder=folder, run_id=folder.name, task=task, mode=mode)
+        run = cls(folder=folder, run_id=folder.name, task=task, mode=mode)
+        run._write_text(MARKER, folder.name + "\n")
+        return run
 
     def _write_png(self, name: str, jpeg: bytes) -> str | None:
         path = self.folder / name
@@ -161,6 +228,9 @@ class StepShots:
         )
         await asyncio.to_thread(self._write_text, "run.json", json.dumps(data, indent=2, ensure_ascii=False))
         await asyncio.to_thread(self._write_text, "summary.md", self.markdown(data))
+        if (self.folder / "run.json").is_file():
+            with suppress(OSError):
+                (self.folder / MARKER).unlink()  # run.json names the folder from here on
         return self.folder
 
     def _write_text(self, name: str, text: str) -> None:
