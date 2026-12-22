@@ -953,8 +953,19 @@ public final class Executor {
         } else {
             return fail("no_target_app")
         }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
-        let now = ElementReader.snapshot(node)
+        // Fork (carlos/drive-settings-recovery-shots): an element of a helper process inside the app
+        // (System Settings' panes) acts like the app's own; a table read for another app is out of date.
+        let nodePid = node.pid
+        let regular = nodePid == pid || NSRunningApplication(processIdentifier: nodePid)?.activationPolicy == .regular
+        switch ElementOwner.check(front: pid, expected: expected, nodePid: nodePid, nodeIsRegularApp: regular) {
+        case .acts: break
+        case .appChanged:
+            // Drive's front table: another app came forward since it was read; nothing was done. With a
+            // target app the table can only be the target's: anything else stays a refusal.
+            return targetApp == nil ? fail("stale_target", "another app is in front since the table") : fail("off_target_element")
+        case .otherApp: return fail("off_target_element")
+        }
+        let now = ElementReader.snapshot(node, host: expected.host)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }

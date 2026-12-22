@@ -1085,6 +1085,12 @@ async def _run_async(args, cfg: Config) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
+        if getattr(args, "screenshots", None) is not None:
+            from .skydive.shots import StepShots
+
+            # Fork (skydive/shots.py): each step's screenshot plus run.json and summary.md.
+            brain.shots = StepShots.create(args.screenshots, task=task_text, mode="drive" if live else "dry-run", task_id=request.id)
+            out(f"screenshots: {brain.shots.folder}")
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
@@ -1257,6 +1263,14 @@ def cmd_run(args) -> int:
             return 2
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
+            return 2
+    if getattr(args, "screenshots", None) is not None:
+        from .skydive.shots import ShotsError, resolve_root
+
+        try:
+            resolve_root(args.screenshots)
+        except ShotsError as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 2
     # Before the live confirmation and before capture starts.
     if not (args.voice or args.voice_file or (args.text or "").strip()):
@@ -1504,6 +1518,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
+    r.add_argument(
+        "--screenshots",
+        nargs="?",
+        const="",
+        metavar="FOLDER",
+        help="save each step's screenshot (PNG) with run.json and summary.md in FOLDER/<run-id>/ "
+        "(default ~/Pictures/Freefall)",
+    )
     r.set_defaults(func=cmd_run)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")

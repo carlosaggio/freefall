@@ -13,7 +13,7 @@ import asyncio
 import re
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
@@ -44,6 +44,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
+from ..skydive.settings_panes import settings_url_ok
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
@@ -590,6 +591,10 @@ class Brain:
         )
         self.routines = None  # skydive.learned.RoutineBook, set by the caller
         self.learning = None  # tasks.routines.Recording of the run in progress (learned routines)
+        # Fork (skydive/shots.py): step screenshots saved to disk for UI testing, when the task asks.
+        self.shots = None
+        self._shot_tasks: list[asyncio.Task] = []
+        self._local_done_refused = False  # Drive: the screen's text contradicted a done answer once
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
         self._drive_forwards = 0  # Drive: times this task the brain brought the app forward itself
@@ -1614,7 +1619,8 @@ class Brain:
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
-                self._opened = None
+                # Fork: a System Settings pane URL opens System Settings: Drive waits for it in front.
+                self._opened = "System Settings" if settings_url_ok(cmd.args["text"]) else None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
             if self._drive() and (app := guard_app_of(self._opened)) is not None:
@@ -1864,6 +1870,49 @@ class Brain:
 
     def _finish_timing(self, timing: ActionTiming) -> None:
         self.timings.append(timing)
+        if self.shots is not None:
+            n = self.shots.next_n()  # numbered now: the picture waits for the screen in the background
+            self._shot_tasks.append(asyncio.create_task(self._shoot(n, timing)))
+
+    async def _shoot(self, n: int, timing: ActionTiming) -> None:
+        """Fork (skydive/shots.py): one step's picture and outcome."""
+        from ..skydive.shots import AFTER_WAIT_S, NO_PICTURE
+
+        x = timing.extra
+        line = timing.command or ""
+        verb = line.split(" ", 1)[0].lower()
+        if x.get("skipped") or x.get("repeat_skipped"):
+            outcome = "skipped"
+        elif x.get("error"):
+            outcome = f"failed: {x['error']}"
+        elif x.get("verdict") == "deny":
+            outcome = "denied"
+        else:
+            outcome = "ok"
+        frame = None
+        try:
+            if outcome == "ok" and verb not in NO_PICTURE | {"done", "inspect"} and timing.dispatched_t is not None:
+                after = timing.dispatched_t
+                await self.ring.wait_for(lambda f: f.t > after, AFTER_WAIT_S)
+            frame = self.ring.newest()
+        except Exception:
+            frame = None
+        label = ""
+        if (m := re.search(r"#(\d+)", line)) and self.table is not None:
+            el = self.table.get(int(m.group(1)))
+            label = element_name(el) if el else ""
+        await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n)
+
+    async def _finish_shots(self, status: str, summary: str = "") -> None:
+        if self.shots is None:
+            return
+        tasks, self._shot_tasks = self._shot_tasks, []
+        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            folder = await self.shots.finish(status, summary or "", self.ring.newest())
+            self.print(f"screenshots: {folder}")
+        except Exception as exc:  # never fail a run over its pictures
+            self.print(f"screenshots not saved: {type(exc).__name__}")
 
     def _task_cmd(self, cmd: Command) -> None:
         op = cmd.args["op"]
@@ -2602,6 +2651,25 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    async def _local_done(self, summary: str) -> bool | None:
+        """Fork (skydive/done_check.py), Drive only: does the app's accessibility text read after the
+        turn's steps show the numbers the done answer claims? None when there is nothing to check."""
+        from ..skydive.done_check import claims, confirms
+
+        if not self._drive() or self.cfg.dry_run or self.elements is None or not claims(summary, self.task):
+            return None
+        if self._app_check():
+            return None  # the usual check refuses it with its own reason
+        frame = self.ring.newest()
+        if frame is None:
+            return None
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.8)
+        if table is None or table.frame_seq < frame.seq:
+            return None  # no table read after the steps: never judge on an older screen
+        ok = confirms(summary, self.task, table.elements.values())
+        self.print(f"local done check: {ok}")
+        return ok
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2643,9 +2711,14 @@ class Brain:
         with self.acting(), awake:
             try:
                 if self.cfg.learned_routines and self.routines is not None:
-                    return await self._run_learned(task)
-                return await self._run(task)
+                    result = await self._run_learned(task)
+                else:
+                    result = await self._run(task)
+                await self._finish_shots(result.status, result.summary or result.error or "")
+                return result
             except BaseException:
+                with suppress(BaseException):
+                    await asyncio.shield(self._finish_shots("error"))
                 for w in self._watchers:
                     w.cancel()
                 self._watchers = []
@@ -2897,6 +2970,23 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                local = await self._local_done(summary) if acted else None
+                if local is True:
+                    # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
+                    # step_done model call and no further planner turn.
+                    self._log("done_check", ok=True, reason="answer on screen (accessibility text)")
+                    result.status, result.summary = "done", summary
+                    break
+                if local is False and not self._local_done_refused and turn < self.cfg.max_turns:
+                    self._local_done_refused = True
+                    self.print("done not confirmed: the answer is not in the app's text on screen")
+                    self._log("done_check", ok=False, reason="answer not in the accessibility text")
+                    self.feedback.append(
+                        f'You wrote done "{summary[:120]}", but the app\'s text on screen does not show that '
+                        "answer yet. Look at the screen and the Elements list, then finish or correct it."
+                    )
+                    self._done_summary = None
+                    continue
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:

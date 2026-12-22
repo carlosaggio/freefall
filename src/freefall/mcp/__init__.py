@@ -186,10 +186,17 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         mode: Mode | None = None,
         provider: str | None = None,
         decider: str | None = None,
+        screenshots: bool | str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
+        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent.
+        `screenshots`: true saves each step's screenshot (PNG, numbered, named by the action) plus
+        run.json and summary.md under ~/Pictures/Freefall/<run-id>/; a folder path (in your home
+        folder) puts <run-id>/ there instead. The folder comes back as `screenshots`."""
+        args = dict(text=text, mode=mode, provider=provider, decider=decider)
+        if screenshots is not None and screenshots is not False:
+            args["screenshots"] = screenshots
+        return await bridge.call("run_task", **args)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:

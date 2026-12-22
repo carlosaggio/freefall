@@ -481,6 +481,33 @@ def recoverable(error, mode):
     return None
 
 
+# Fork (carlos/drive-settings-recovery-shots): an element line (press #N, type #N, focus #N) that the
+# client could not run in Drive. The client re-reads the element right before acting and posts nothing
+# for any of these: the element changed or went away since the table, its number belongs to a table the
+# client no longer holds, it took no AX focus on the fast path, or the click fallback had no frame or a
+# covered centre. Live (Mac mini, build e3ef421, 22 Dec): a `press #7` on a System Settings switch failed
+# and the whole task stopped at 191 s. Now the planner hears why, gets a fresh table and tries again, up
+# to MAX_ELEMENT_RECOVERIES times in a row. off_target_element stays out (macOS `type #N` can return it
+# after a real click), and safety denials carry no client error, so both still end the step.
+ELEMENT_HINTS = {
+    "stale_target": "that element changed or is gone since the list you used (numbers are renumbered every "
+    "turn). Use this turn's Elements list; if the control is not listed, scroll or inspect to find it.",
+    "ax_focus_failed": "that element did not take accessibility focus. Try press #N on it again from this "
+    "turn's list, or click its position.",
+    "no_frame_mapping": "the screen moved while the element was pressed. Use this turn's list and try again.",
+    "off_target_window": "the element's centre is covered or off the window. Bring the window forward with "
+    'open "App name", scroll the control into view, or use another element.',
+}
+MAX_ELEMENT_RECOVERIES = 3  # failed element lines in a row before the task stops
+
+
+def element_recoverable(error, mode, verb):
+    """The planner hint for a Drive element line the client refused before acting, else None."""
+    if mode != "drive" or verb not in ELEMENT_REF_VERBS or not isinstance(error, str):
+        return None
+    return ELEMENT_HINTS.get(error.split(":")[0].strip())
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
@@ -494,6 +521,7 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _element_recoveries = 0  # Drive element lines refused in a row (element_recoverable)
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -640,6 +668,21 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            element_hint = (
+                element_recoverable(error, s.mode, cmd.verb) if timing.extra.get("verdict") != "deny" else None
+            )
+            if element_hint is not None:
+                if self._element_recoveries >= MAX_ELEMENT_RECOVERIES:
+                    self.killswitch.trigger("command failed or denied")
+                    return
+                # Nothing was posted: tell the planner, wait for a fresh frame (its table comes with it)
+                # and let it replan.
+                self._element_recoveries += 1
+                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {element_hint}")
+                self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
+                if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                    self.killswitch.trigger("no fresh frame")
+                return
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
@@ -653,7 +696,7 @@ class SessionBrain(Brain):
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._recoveries = 0
+            self._recoveries = self._element_recoveries = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:

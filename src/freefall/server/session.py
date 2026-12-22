@@ -353,6 +353,7 @@ class Session:
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
+        self.shots_dirs: dict = {}  # task id -> its screenshot folder (fork, skydive/shots.py)
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -938,6 +939,8 @@ class Session:
         not read the task as done. "completed", "stopped", and None while it
         is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
+        if t.id in getattr(self, "shots_dirs", {}):
+            d["screenshots"] = self.shots_dirs[t.id]  # fork: the run's screenshot folder (skydive/shots.py)
         ap = self.remote.outcome(t.id) if self.remote is not None else None
         if self.progress.get(t.id):
             d["progress"] = list(self.progress[t.id][-50:])
@@ -1135,7 +1138,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False, screenshots=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1143,6 +1146,10 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if screenshots is not None and screenshots is not False:
+            from ..skydive.shots import resolve_root
+
+            resolve_root(screenshots)  # a bad folder is refused before anything starts (ShotsError)
         if (
             mcp
             and mode == "drive"
@@ -1183,7 +1190,19 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if not self.local and self.mode == "drive" and resolve_platform(self.platform) == "macos":
+            from ..skydive.settings_panes import settings_hint
+
+            # Fork: System Settings by direct pane URL, not by its search field (settings_panes.py).
+            if hint := settings_hint(text):
+                b.hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if screenshots is not None and screenshots is not False:
+            from ..skydive.shots import StepShots
+
+            # Fork (skydive/shots.py): step screenshots and a run summary on disk, for UI testing.
+            b.shots = StepShots.create(screenshots, task=text, mode=self.mode, task_id=t.id)
+            self.shots_dirs[t.id] = str(b.shots.folder)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1194,7 +1213,10 @@ class Session:
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
-        return self.describe(t)
+        d = self.describe(t)
+        if t.id in self.shots_dirs:
+            d["screenshots"] = self.shots_dirs[t.id]
+        return d
 
     def note_frames_held(self, reason):
         """client.state's frames_held: a short reason while the client holds
