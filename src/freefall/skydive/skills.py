@@ -16,7 +16,12 @@ SKILLS: dict[str, list[str]] = {
     ],
     "Safari": ["New tab: cmd+t, type the address, press return. Read the page from the element table before clicking."],
     "TextEdit": ["New document: cmd+n, then type. Do not save or close unless asked."],
-    "System Settings": ["Use the search field (cmd+f) to find a setting; read its state from the element table before changing it."],
+    # carlos/drive-settings-recovery-shots: the search field sent the live Dock task round in circles for
+    # 191 s; panes open directly (skydive/settings_panes.py).
+    "System Settings": [
+        'Go to a pane with open "System Settings > <pane name>" (for example open "System Settings > Desktop & Dock"); '
+        "do not use the search field. Read a switch's state (value 1 on, 0 off) from the element table before and after changing it."
+    ],
     "Mail": ["Read only: answer from the element table. Never press Send or reply unless asked."],
 }
 

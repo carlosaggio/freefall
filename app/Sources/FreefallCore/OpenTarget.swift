@@ -18,11 +18,25 @@ public enum OpenTarget: Equatable, Sendable {
         case invalid = "open_invalid_url"
     }
 
+    public static let settingsScheme = "x-apple.systempreferences"
+
+    /// `x-apple.systempreferences:<pane id>` with an optional `?<section>`: names only, no query, no path.
+    public static func isSettingsPane(_ text: String) -> Bool {
+        text.range(of: #"^x-apple\.systempreferences:[A-Za-z0-9._-]{1,100}(\?[A-Za-z0-9_.-]{1,60})?\z"#,
+                   options: .regularExpression) != nil
+    }
+
     /// A refused scheme never falls through to an application lookup.
     public static func linkURL(_ name: String) throws -> URL? {
         let text = name.trimmingCharacters(in: .whitespaces)
         guard text.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil else { return nil }
         let scheme = text.prefix { $0 != ":" }.lowercased()
+        if scheme == settingsScheme {
+            // Fork (carlos/drive-settings-recovery-shots): a System Settings pane by its URL, and nothing
+            // else under that scheme (src/freefall/skydive/settings_panes.py keeps the same rule).
+            guard isSettingsPane(text), let url = URL(string: text) else { throw LinkError.invalid }
+            return url
+        }
         guard ["http", "https", "mailto"].contains(scheme) else { throw LinkError.scheme }
         guard text.count <= 200, !text.contains("\\"),
               let decoded = text.removingPercentEncoding,

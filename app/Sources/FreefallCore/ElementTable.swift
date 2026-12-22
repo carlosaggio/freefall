@@ -13,13 +13,18 @@ public struct ElementSnapshot: Equatable, Sendable {
     public var frame: [Double]
     public var enabled: Bool
     public var pid: Int32
+    /// The app whose tree listed it (the table's app). Usually `pid`; System Settings' panes and other
+    /// app extensions answer for their own elements from a helper process (`pid`), inside the app's
+    /// window (fork, carlos/drive-settings-recovery-shots).
+    public var host: Int32
 
-    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32) {
+    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32, host: Int32? = nil) {
         self.role = role
         self.name = name
         self.frame = frame
         self.enabled = enabled
         self.pid = pid
+        self.host = host ?? pid
     }
 
     public var center: (x: Double, y: Double)? {
@@ -42,6 +47,25 @@ public enum ElementCheck {
         guard now.frame.count == 4, then.frame.count == 4 else { return "frame unknown" }
         for i in 0..<4 where abs(now.frame[i] - then.frame[i]) > tolerance { return "frame changed" }
         return nil
+    }
+}
+
+/// Fork (carlos/drive-settings-recovery-shots): may an element listed in a table be acted on now?
+/// Live (Mac mini, 22 Dec 2026): every switch in a System Settings pane failed `press #N` because the
+/// pane is an app extension whose elements report the extension's pid, not System Settings'.
+public enum ElementOwner {
+    public enum Verdict: Equatable { case acts, appChanged, otherApp }
+
+    /// `front`: the app input goes to now (the target app, or Drive's frontmost app). `nodePid`: the
+    /// element's process now. `nodeIsRegularApp`: that process is an ordinary app of its own (Dock icon),
+    /// not a helper or extension. An element of the table's app acts; one of a helper inside the table's
+    /// app acts while it is still the same process; another app's never. A table read while another app
+    /// was in front is out of date (`appChanged`: nothing was done, the brain replans on a fresh table).
+    public static func check(front: Int32, expected: ElementSnapshot, nodePid: Int32, nodeIsRegularApp: Bool) -> Verdict {
+        guard expected.host == front else { return .appChanged }
+        guard nodePid == expected.pid else { return .otherApp }
+        if nodePid == front { return .acts }
+        return nodeIsRegularApp ? .otherApp : .acts
     }
 }
 

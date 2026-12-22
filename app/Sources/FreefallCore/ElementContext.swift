@@ -67,6 +67,28 @@ public enum ElementContext {
         pressable && !(help.isEmpty && ancestor.isEmpty)
     }
 
+    /// Fork (carlos/drive-settings-recovery-shots): roles of controls that sit at the end of a labelled
+    /// row (System Settings: the label on the left, an unnamed switch or menu on the right).
+    public static let rowControls: Set<String> = ["AXCheckBox", "AXPopUpButton", "AXSlider", "AXRadioButton"]
+
+    /// The text on the same row, left of an unnamed control, nearest to it: the name it inherits
+    /// (`ancestor`), so `press #N` on "Automatically hide and show the Dock" can be found and named.
+    /// Rects are x, y, w, h in one coordinate space. nil when no text sits on that row.
+    public static func rowLabel(control c: [Double], texts: [(rect: [Double], text: String)]) -> String? {
+        guard c.count == 4 else { return nil }
+        let cy = c[1] + c[3] / 2
+        var best: (gap: Double, text: String)?
+        for t in texts where t.rect.count == 4 && !t.text.isEmpty {
+            let r = t.rect
+            let ty = r[1] + r[3] / 2
+            guard abs(ty - cy) <= max(r[3], c[3]) / 2 + 2 else { continue }  // same row
+            let gap = c[0] - (r[0] + r[2])
+            guard gap >= -2 else { continue }  // left of the control
+            if best == nil || gap < best!.gap { best = (gap, t.text) }
+        }
+        return best.map { String($0.text.prefix(nameLimit)) }
+    }
+
     /// A password field: never read, and nothing under it either.
     public static func isSecure(role: String, subrole: String) -> Bool {
         role == "AXSecureTextField" || subrole == "AXSecureTextField"

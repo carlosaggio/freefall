@@ -77,6 +77,8 @@ public enum AXSearch {
         // have had walked from its window: the gate reads it.
         stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
         var seen = 0
+        // Unnamed row controls (System Settings' switches) waiting for the label beside them.
+        var unlabelled: [(AXNode, AXElementInfo)] = []
         while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
             // An open container is walked once, from its own entry: not again
@@ -103,6 +105,10 @@ public enum AXSearch {
                                                  x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
                                                  help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
                                                  dialog: dialog.nilIfEmpty, layer: layer)))
+                } else if ElementContext.rowControls.contains(role) {
+                    unlabelled.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), value: value.nilIfEmpty,
+                                                        x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
+                                                        dialog: dialog.nilIfEmpty, layer: layer)))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -111,6 +117,18 @@ public enum AXSearch {
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
                 stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+            }
+        }
+        if !unlabelled.isEmpty {
+            let texts = out.compactMap { _, i -> (rect: [Double], text: String)? in
+                guard i.role == "AXStaticText", let t = i.value ?? i.title ?? i.label else { return nil }
+                return ([Double(i.x), Double(i.y), Double(i.w), Double(i.h)], t)
+            }
+            for (n, var info) in unlabelled where out.count < limit {
+                guard let label = ElementContext.rowLabel(control: [Double(info.x), Double(info.y), Double(info.w), Double(info.h)],
+                                                          texts: texts) else { continue }
+                info.ancestor = label
+                out.append((n, info))
             }
         }
         return (a.localizedName, out)
