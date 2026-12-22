@@ -432,11 +432,25 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Fork: in Drive, the client refusals that posted nothing and say only that the
+# line could not run as written (no app taking input, no such app, a disabled
+# element) are feedback too, as in Background: the planner tries
+# another way instead of the task ending on its first misstep. Safety denials
+# (a gate "deny", a declined confirmation) carry no client error and still stop
+# the task; Background-only refusals stay fail-closed in Drive.
+# off_target_element stays out: the macOS client can return it after `type #N`
+# already clicked the element (Executor.typeIntoElement), so it may have posted.
+DRIVE_RECOVERABLE = frozenset({"no_target_app", "open_not_found", "element_disabled"})
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode in ("background", "dry-run") or (mode == "drive" and code in DRIVE_RECOVERABLE):
+        return RECOVERY_HINTS.get(code)
+    return None
 
 
 def client_to_session(at, frame):

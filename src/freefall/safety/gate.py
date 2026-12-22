@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, drop_prohibitions, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -2151,7 +2151,10 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        # The keyword check reads the task without the things it rules out
+        # (decide/local.py PROHIBITION); the action line is read as written.
+        keywords = f"{action}\n{drop_prohibitions(context)}".strip()
+        answers = await self.fallback.decide([question], text=keywords if not what or is_focus_key(cmd) else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)

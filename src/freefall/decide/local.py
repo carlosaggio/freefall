@@ -214,6 +214,58 @@ def imperative(text: str) -> bool:
     return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
 
 
+# Fork: a task's own prohibitions ("use public pages only; do not enter private
+# data, send messages or save files") name risk words the user ruled out, not
+# asked for. Read as asks they made every plain `type` and Return in that task
+# score the top risk, so a public web search asked, was declined and ended the
+# task. Only the task context goes through this (gate.risk), never the proposed
+# action or its target element, so a button named "Never mind, send payment"
+# still scores as written. A clause runs from the negation to the end of the
+# sentence or a "then"/"but"/"instead"; "without" covers its own phrase only.
+# "Don't forget to send" and the like are asks, not prohibitions, and stay.
+_NOT_A_PROHIBITION = (
+    r"(?!(?:forget|hesitate|stop|wait|delay|fail|skip|avoid|neglect|omit|miss|refuse|refrain|"
+    r"ignore|overlook|leave\s+out|hold\s+off|put\s+off|bother|let|mind)\w*\b)"
+)
+# Bounded on purpose: a clause is at most CLAUSE_CHARS long and the separators
+# take a few spaces at most, so the check stays linear on any task text.
+CLAUSE_CHARS = 240
+PROHIBITION = re.compile(
+    r"\b(?:do\s{1,3}not|don['’]?t|never|must\s{1,3}not|mustn['’]?t|should\s{1,3}not|shouldn['’]?t)\s{1,3}"
+    + _NOT_A_PROHIBITION
+    + r"[^.;!?\n]{0,%d}?(?=[.;!?\n]|,?\s{1,3}(?:and\s{1,3})?(?:then|but|instead)\b|$)" % CLAUSE_CHARS
+    + r"|\bwithout\s{1,3}" + _NOT_A_PROHIBITION + r"[^.;,!?\n]{0,%d}" % CLAUSE_CHARS,
+    re.I,
+)
+
+
+# A second negation or an exception inside the clause turns it into an ask
+# ("do not leave without paying", "don't do anything except send it"): kept as written.
+_SECOND_NEGATION = re.compile(
+    r"\b(?:not|no|never|without|nothing|none|nor|except|unless|until|till|besides|other\s+than|apart\s+from|"
+    r"save\s+for|only|but|rather)\b|n['’]t\b",
+    re.I,
+)
+
+
+def _drop(m: re.Match) -> str:
+    clause = m.group(0)
+    head = re.match(r"\S+(?:\s+not)?\s+", clause)
+    rest = clause[head.end():] if head else clause
+    return m.group(0) if _SECOND_NEGATION.search(rest) else " "
+
+
+def drop_prohibitions(text: str) -> str:
+    """`text` without the clauses that rule something out (see PROHIBITION),
+    on the user's own `Task:` lines only: other context lines (recent actions,
+    which can quote untrusted page text) are kept as written. A clause the
+    bound cuts short is left in place, so it still counts."""
+    out = []
+    for line in text.split("\n"):
+        out.append("Task:" + PROHIBITION.sub(_drop, line[5:]) if line.startswith("Task:") else line)
+    return "\n".join(out)
+
+
 def risk_level(text: str, levels: int = 5) -> float:
     """0 .. levels-1."""
     top = levels - 1
