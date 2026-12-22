@@ -1809,6 +1809,30 @@ def fast_name_ok(text: str) -> bool:
     return not any(SENSITIVE_FIELD.search(r) for r in readings(text))
 
 
+FAST_PRESS_BACKEND = "fast path (drive)"
+# Fork (carlos/drive-10x): controls `press #N` may act on without a model call (fast_press_allow).
+FAST_PRESS_ROLES = {
+    "AXButton",
+    "AXLink",
+    "AXTab",
+    "AXRadioButton",
+    "AXCheckBox",
+    "AXCell",
+    "AXRow",
+    "AXDisclosureTriangle",
+}
+_KEYPAD = re.compile(r"^[0-9.,+\-×x*/÷=%()]{1,3}$")
+
+
+def fast_press_name_ok(text: str) -> bool:
+    """A control name the second fast tier clears: `fast_name_ok`, or a short keypad label ("1", "=",
+    "×"). Fails closed on a risky word or a sensitive stem in any reading."""
+    n = normalize(text).strip()
+    if _KEYPAD.match(n):
+        return not risky(text)
+    return fast_name_ok(text)
+
+
 def plain_line(text: str) -> bool:
     """One line of plain text: no line break, no control character (Tab,
     Escape, backtab ...) and no format character (zero-width, bidi)."""
@@ -1868,8 +1892,11 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        fast_press: bool = False,
     ):
         self.fast_path = fast_path
+        # Fork (carlos/drive-10x): the second fast tier (fast_press_allow), Drive only.
+        self.fast_press = fast_press
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2086,9 +2113,48 @@ class SafetyGate:
 
     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
         """First tier: why this command needs no decider call, or None. Only
-        `press #N` on, and `type #N` into, an ordinary named text field."""
-        if not self.fast_path or self.mode == "off" or cmd.verb not in FAST_VERBS:
+        `press #N` on, and `type #N` into, an ordinary named text field; with
+        `fast_press` also the second tier (`fast_press_allow`)."""
+        if not self.fast_path or self.mode == "off":
             return None
+        if cmd.verb not in FAST_VERBS:
+            return self.fast_press_allow(cmd, held)
+        why = self._fast_field_allow(cmd, held)
+        return why if why is not None else self.fast_press_allow(cmd, held)
+
+    def fast_press_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
+        """Fork (carlos/drive-10x), second fast tier, only with `fast_press` (Drive): no model call for
+        a step the confirmations would never stop, so the check is not on the action path.
+
+        - `press #N` on a named control of the accessibility table (button, link, tab, radio button,
+          checkbox, cell, row, disclosure triangle) outside any dialog, whose every name clears
+          `fast_press_name_ok` (no send, pay, delete, sign-in or credential word in any language of
+          the lists) and whose floor is empty;
+        - `open "Name"` of an app or a folder (no URL or scheme), with no risky word.
+
+        Applied after the deny rules and hard stops (rule_check), so those are unchanged; never with a
+        key or mouse button held; a held key planned later withdraws it (ordered_verdict). Everything
+        else (pixel clicks, typing, keys, links that leave the app) still gets the model's score."""
+        if not self.fast_press or self.held_keys(held) or self.mouse_held(held):
+            return None
+        if cmd.verb == "el_press":
+            el = command_element(cmd)
+            if not isinstance(el, dict) or str(el.get("role") or "") not in FAST_PRESS_ROLES:
+                return None
+            if not element_name(el) or element_dialog(el) or "secure" in str(el.get("subrole") or "").lower():
+                return None
+            names = element_names(el)
+            if not names or not all(fast_press_name_ok(n) for n in names) or self.floor(cmd, "", [el]):
+                return None
+            return f"presses {element_describe(el)}"
+        if cmd.verb == "open":
+            text = str(cmd.args.get("text") or "")
+            if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", text) or "@" in text or risky(text):
+                return None  # a link or a scheme (mailto:, a web page): the model scores it
+            return "opens an app or a folder"
+        return None
+
+    def _fast_field_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
         if self.held_keys(held) or self.mouse_held(held):
             return None  # a held key turns typing and presses into chords
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
@@ -2196,7 +2262,10 @@ class SafetyGate:
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+                # The second tier (Drive) acts like any allowed line: the client may fall back from AX to
+                # the element's centre, so its lines go without `ax_only` (backend FAST_PRESS_BACKEND).
+                tier = FAST_PRESS_BACKEND if self._fast_field_allow(cmd, held) is None else "fast path"
+                return Verdict("allow", f"fast path: {why}", None, 0.0, tier, fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:

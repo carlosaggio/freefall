@@ -27,6 +27,11 @@ public struct SessionConfig {
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
+    /// Fork (carlos/drive-10x): Drive over the whole screen sends the frontmost app's element table
+    /// with each frame, so the planner can act on `press #N` instead of guessing pixels (Skydive-like
+    /// accessibility-first). Only what the screen already shows: the brain drops elements outside the
+    /// frame, and secure fields are never listed.
+    public var readsFrontElements: Bool { targetApp == nil && mode == .drive && captureMode == .screen }
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
@@ -266,6 +271,7 @@ public final class ClientSession {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
+        if config.readsFrontElements { c.append("ax.elements.front") }
         return c
     }
 
@@ -730,7 +736,7 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        guard config.targetApp != nil || config.readsFrontElements, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -739,10 +745,11 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
+        let front = target == nil  // Drive's front table: the window the user works in
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontWindowOnly: front)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }

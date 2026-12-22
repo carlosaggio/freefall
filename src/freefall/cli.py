@@ -1279,8 +1279,11 @@ def cmd_run(args) -> int:
             if answer.strip() != "live":
                 print("aborted")
                 return 2
+    from .keychain_keys import load_anthropic_key
     from .safety.acting import AgentActing
 
+    if key_note := load_anthropic_key(cfg):
+        print(f"note: {key_note}", flush=True)
     try:
         return asyncio.run(_run_async(args, cfg))
     except KeyboardInterrupt:
@@ -1821,6 +1824,10 @@ def cmd_serve(args):
 
         cfg.kept_local += keep_unnamed_local(cfg, "this brain sends data only to hosted services you named")
     print(interpreter_line(), flush=True)
+    from .keychain_keys import load_anthropic_key
+
+    if key_note := load_anthropic_key(cfg):
+        print(f"note: {key_note}", flush=True)
     if cfg.provider_note:
         print(f"note: {cfg.provider_note}", flush=True)
     for note in serve_notes(cfg):

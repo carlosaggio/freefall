@@ -94,6 +94,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "fast_timeout_s",
+        "risk_fast_press",
         "confirmations",
         "drive_allowed",
         "drive_acts_first",
@@ -129,6 +131,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Fork: which Keychain item the brain reads its Anthropic key from.
+        "anthropic_keychain_service",
     }
 )
 
@@ -237,6 +241,11 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # Fork (carlos/drive-10x): in Drive, `press #N` on a plainly named control and `open "App"` skip
+    # the model risk call (safety/gate.py fast_press_allow). Off upstream.
+    risk_fast_press: bool = False
+    # Fork (carlos/drive-10x): the fast safety slot's own timeout (decide/fast.py).
+    fast_timeout_s: float = 1.5
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app
@@ -309,6 +318,9 @@ class Config:
 
     # storage
     runs_dir: str = "runs"
+    # Fork: a macOS Keychain service whose item holds the Anthropic key, read by the brain when
+    # ANTHROPIC_API_KEY is unset (freefall/keychain_keys.py). Empty: never read.
+    anthropic_keychain_service: str = ""
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
@@ -546,7 +558,12 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
     On another service the app's choice stays: the app told the user which
     company gets the screen, and that company must not change behind it.
     Through OpenRouter or Vercel the service is the model's company."""
-    if user_named and _service(cfg.provider) == _service(app):
+    mine = cfg.provider
+    if split_spec(mine)[0] == "routes" and cfg.route_order:
+        # Fork (carlos/drive-10x): a route chain goes first to its first route; it is the user's model on
+        # that service (the app's Anthropic choice keeps the user's Sonnet chain and its ChatGPT fallback).
+        mine = cfg.route_order[0]
+    if user_named and _service(mine) == _service(app):
         if cfg.provider != app:
             cfg.provider_note = f"planner {cfg.provider} from your config file or environment, not the app's {app}"
         return
@@ -563,19 +580,28 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
 # then the ChatGPT plan through his Codex sign-in, each moving on quietly at a billing or usage limit.
 # Nothing asks: what the gate would confirm is refused. Drive may be picked in the app.
 FORK_DECIDER = "fast:anthropic:claude-haiku-5-5@low"
+FORK_PLANNER = "anthropic:claude-sonnet-5-5@low"
 FORK_APP_DEFAULTS = (
     # Measured 21 Dec on the MacBook: the ChatGPT plan answers a one-line planner turn in 4.3-8.1 s (first
-    # token 2.7-6.1 s), so the credit-funded Haiku 5.5 leads and the plan takes over when the credit runs out.
-    ("provider", "anthropic:claude-haiku-5-5@low"),
-    ("route_order", ["anthropic:claude-haiku-5-5@low", "chatgpt:"]),
-    # The safety check: Haiku 5.5 on the credit (fast, about USD 0.10 per million input tokens), the
-    # ChatGPT plan when it cannot answer.
-    ("decider", FORK_DECIDER),
+    # token 2.7-6.1 s). Measured 22 Dec on the Mac mini (carlos/drive-10x): Haiku 5.5 is fast but picks the
+    # wrong control (0/5 on a Calculator turn at low effort, 3/5 at high); Sonnet 5.5 at low effort got
+    # 4/5 at a 605 ms median first token, so Sonnet leads on the credit and the plan takes over after it.
+    ("provider", FORK_PLANNER),
+    ("route_order", [FORK_PLANNER, "chatgpt:"]),
+    # No model safety check (Carlos, 22 Dec 2026: speed first; he runs Drive on his own apps). The offline
+    # rules answer in about 0 ms: deny rules, hard stops (skydive/guard.py) and act_first's keep-asking
+    # list are unchanged. FORK_DECIDER stays allowed for anyone who turns the model check back on.
+    ("decider", "local"),
     ("allowed_providers", ["chatgpt", "anthropic"]),
     ("allowed_deciders", [FORK_DECIDER]),
     ("risk_timeout_s", 8.0),
     ("approval", "app"),  # upstream: confirm on screen only what is risky; the app's Safety toggle rules
     ("drive_allowed", True),
+    # Fork (carlos/drive-10x, 22 Dec): the credit-funded key Carlos keeps for his workers. The app passes
+    # its brain only keys saved in Freefall's own Keychain service, so the brain reads this one itself.
+    ("anthropic_keychain_service", "ed-platform/claude-credits/workers"),
+    ("fast_timeout_s", 3.0),
+    ("risk_fast_press", True),
 )
 
 

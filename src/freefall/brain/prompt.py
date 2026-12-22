@@ -146,6 +146,18 @@ BACKGROUND_HINT = (
     "the front), and keys go to it all the same: never open it again to bring it forward."
 )
 
+# Fork (carlos/drive-10x): Drive plans for speed, like Skydive. Said every Drive turn (in the context,
+# after the cached system prompt). Fewer turns is the biggest speed lever: each turn is a model call.
+DRIVE_HINT = (
+    "Mode: drive. You control the real pointer and keyboard; act fast, in as few turns as you can. "
+    'open "Name" (an app, a folder, a URL) brings it to the front and Freefall waits until it is ready, so never '
+    "write wait after it. When the Elements list shows what you need, use press #N or type #N for every step "
+    "you can see in it, all in this turn. Read results from the list (an element's value) or the screenshot; "
+    "use inspect only when neither shows it. Write done with the answer as soon as the result is visible. "
+    'To go to a web page or a site search, write open "https://..." with the full URL (a search URL when the '
+    "site has one) instead of typing into the address bar. Plain command lines only: never XML or tool-call markup."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

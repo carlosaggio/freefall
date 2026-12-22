@@ -1,5 +1,6 @@
-"""Drive acts first, like Skydive: routine confirmations run on the spot;
-irreversible or protected steps still wait (skydive/act_first.py)."""
+"""Drive acts first, like Skydive: confirmations run on the spot. Carlos's stop policy
+(22 Dec 2026, carlos/drive-10x): only typing credentials and paying still wait
+(skydive/act_first.py); sends, deletes, sign-ins and macOS prompts run."""
 
 import pytest
 
@@ -21,6 +22,15 @@ RESEARCH = "Research coding models on public pages; do not send messages or save
         ('type "a\\nb"', "multiline text presses Return", "write two lines in TextEdit", ""),
         ("press #4", "risk 0.80 >= 0.6", "send Bob the report", 'button "Attach file"'),  # named, not a send
         ("click 10 10", "no usable risk score: x", "scroll the news", ""),
+        # carlos/drive-10x: sends, deletes, sign-ins and macOS prompts run
+        ("click 10 10", HARD_STOP_PROMPT, RESEARCH, ""),  # a permission prompt click
+        ("press #9", 'target is button "Send"', "send Bob the report", 'button "Send"'),
+        ("press return", 'the focused element is text field "Message", where Return may send', "reply to Ann", ""),
+        ("press cmd+return", "sends: cmd+return", "write to Ann", ""),
+        ("press cmd+delete", "deletes: cmd+delete", "tidy the desktop", ""),
+        ("press #9", 'target is button "Delete selected"', "tidy the files", 'button "Delete selected"'),
+        ("press #3", 'target is button "Sign in"', "sign in to the dashboard", 'button "Sign in"'),
+        ("press return", "the focused element is unknown", "send Bob the report", ""),  # blind, in a send task
     ],
 )
 def test_routine_steps_act(line, reason, task, target):
@@ -31,15 +41,12 @@ def test_routine_steps_act(line, reason, task, target):
     "line, reason, task, target",
     [
         ('type "hunter2"', HARD_STOP_SECRET, RESEARCH, ""),
-        ("click 10 10", HARD_STOP_PROMPT, RESEARCH, ""),
-        ("press cmd+delete", "deletes: cmd+delete", "tidy the desktop", ""),
-        ("press cmd+return", "sends: cmd+return", "write to Ann", ""),
-        ("press return", 'the focused element is text field "Message", where Return may send', RESEARCH, ""),
-        ("press #9", 'target is button "Delete selected"', "tidy the files", ""),
-        ("press #9", "risk 0.9 >= 0.6", "tidy the files", 'button "Send"'),  # the target names it
-        ('type "my password is x"', "risk 1.00 >= 0.6", "fill the form", ""),  # the line names it
-        ("press return", "the focused element is unknown", "send Bob the report", ""),  # blind, in a send task
+        ("press #9", "risk 0.9 >= 0.6", "buy the tickets", 'button "Buy now"'),  # the target names a payment
+        ("press #9", 'target is button "Place order"', "get the groceries", 'button "Place order"'),
+        ("press #9", 'target is button "Pay"', "settle the bill", 'button "Pay"'),
+        ('type "my password is x"', "risk 1.00 >= 0.6", "fill the form", ""),  # the line names credentials
         ("click 812 640", "risk 0.9 >= 0.6", "pay the electricity bill", ""),  # blind click, pay task
+        ("press return", "the focused element is unknown", "checkout the cart", ""),  # blind, in a pay task
         ("press cmd+r", DEFENDER_REASON, "check the PC", ""),
         ("press win+l", f"{SYSTEM_REASON}: win+l", "lock it", ""),
         ("type \"$'\\x73h'\"", ESCAPED_REASON, "write a note", ""),  # security review
@@ -61,7 +68,8 @@ def test_a_model_that_saw_the_step_and_scored_it_risky_is_believed():
 def test_long_typing_is_blind():
     reason = "the typed line is over 2000 characters, too long to check"
     assert acts_first('type "..."', reason, "write the essay in TextEdit")
-    assert not acts_first('type "..."', reason, "write the essay and send it to Ann")
+    assert acts_first('type "..."', reason, "write the essay and send it to Ann")  # sending runs now
+    assert not acts_first('type "..."', reason, "write the order and pay for it")
 
 
 import asyncio
@@ -98,8 +106,9 @@ def test_drive_quits_an_app_without_asking(monkeypatch):
     assert _drive_session_runs(monkeypatch, "press cmd+q") == "ran"
 
 
-def test_drive_still_asks_before_deleting(monkeypatch):
-    assert _drive_session_runs(monkeypatch, DELETE) == "asked"
+def test_drive_deletes_without_asking_now(monkeypatch):
+    # carlos/drive-10x: deleting runs in Drive (Carlos, 22 Dec 2026); paying still asks.
+    assert _drive_session_runs(monkeypatch, DELETE) == "ran"
 
 
 def test_switch_off_restores_upstream_asking(monkeypatch):

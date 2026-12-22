@@ -43,8 +43,9 @@ DRIVE_FORWARD = (
     'I brought "{app}" to the front myself (Drive mode). Carry on with the task. Never ask the user to bring an '
     'app or window forward: write open "{app}" (or the app you need) and it comes to the front.'
 )
-# The only hard stops (they hold whatever the app's confirmation setting is): Freefall never types into a
-# password or credential field, and never acts on a macOS permission, admin or authentication prompt.
+# The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
+# password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
+# returns it (carlos/drive-10x: Drive answers macOS permission prompts, like Skydive).
 HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
 HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
 SYSTEM_PROMPT_APPS = frozenset(
@@ -63,13 +64,12 @@ def hard_stop(cmd, front: str | None, elements: list[dict]) -> str | None:
     lands on and, for keys and typing, the focused field (as the client or the plan knows them)."""
     from .remote import SECURE_ROLES
 
-    if (front or "") in SYSTEM_PROMPT_APPS:
-        return HARD_STOP_PROMPT
+    # carlos/drive-10x (Carlos, 22 Dec 2026): macOS permission, admin and authentication prompts are no
+    # longer a stop; Drive may click Allow or Open System Settings like Skydive. A password box in one of
+    # those prompts is still a credential field below. macOS may ignore synthetic input on some of them.
     for el in elements:
         if not el:
             continue
-        if (el.get("owner") or "") in SYSTEM_PROMPT_APPS:
-            return HARD_STOP_PROMPT
         if cmd.verb in _TYPING or (cmd.verb == "press" and cmd.args.get("keys") not in (["return"], ["tab"], ["escape"])):
             if el.get("role") in SECURE_ROLES or el.get("subrole") in SECURE_ROLES:
                 return HARD_STOP_SECRET
@@ -82,16 +82,18 @@ def hard_stop(cmd, front: str | None, elements: list[dict]) -> str | None:
 SEND_APPS = frozenset(
     {"messages", "mail", "slack", "whatsapp", "telegram", "discord", "microsoft teams", "teams", "signal", "outlook", "messenger", "wechat", "line"}
 )
+# carlos/drive-10x: Return sends, signs in and deletes in Drive; it still asks where it may pay or where
+# the field is a password.
 SEND_CONTEXT = __import__("re").compile(
-    r"\b(message|reply|comment|chat|compose|send|post|tweet|pay|payment|purchase|buy|checkout|order|transfer|delete|remove|erase"
-    r"|sign ?in|log ?in|password|kirim|balas|pesan|bayar|hapus)\b",
+    r"\b(pay|payment|purchase|buy|checkout|order|transfer|password|passcode|bayar|beli)\b",
     __import__("re").I,
 )
 
 
 def ordinary_return(field: dict | None, front: str | None) -> bool:
-    """A known focused field where Return just confirms (Go to Folder, a search box, a name field)."""
-    if not field or not field.get("role") or (front or "").strip().lower() in SEND_APPS:
+    """A known focused field where Return runs in Drive: anything but a payment or password field
+    (carlos/drive-10x: sending from Mail or Messages runs too; SEND_APPS is kept for callers)."""
+    if not field or not field.get("role"):
         return False
     if field.get("role") in ("AXSecureTextField",) or field.get("subrole") == "AXSecureTextField":
         return False

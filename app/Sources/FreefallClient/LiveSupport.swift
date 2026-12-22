@@ -52,11 +52,17 @@ public enum AXSearch {
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                        frontWindowOnly: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
-        let windows = root.allWindows
+        // Fork (carlos/drive-10x): Drive's front table walks the window the user works in (the focused
+        // or main window), not every window of the app: Finder's desktop icons alone filled the table
+        // past its cap, so every turn needed the screenshot. Open menus, popovers and sheets still come
+        // first (transientRoots below).
+        let front = frontWindowOnly ? (root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute)) : nil
+        let windows = front.map { [$0] } ?? root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.

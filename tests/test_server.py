@@ -174,6 +174,10 @@ def test_confirmations_off_never_asks():
     asyncio.run(run())
 
 
+# carlos/drive-10x: deleting runs in Drive now; paying still asks (skydive/act_first.py).
+PAY_LINE = 'type "buy it and pay now"'
+
+
 def test_consent_confirmation_and_revocation(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
@@ -185,11 +189,11 @@ def test_consent_confirmation_and_revocation(monkeypatch):
             await send(ws, "bad")
             await until(ws, "error")
             await s.call("set_mode", mode="drive")
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            work = asyncio.create_task(s.call("act", lines=[PAY_LINE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             assert "denied" in (await work)[0]
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            work = asyncio.create_task(s.call("act", lines=[PAY_LINE]))
             await until(ws, "confirm.request")
             await send(ws, "client.state", drive_consent=False)
             with pytest.raises(ValueError):
