@@ -673,7 +673,8 @@ public final class ClientSession {
         axWork.async { [weak self] in
             // Drive answers only about the window its frames show, whatever app the query names.
             let app = scoped ? AXSearch.scopedApp() : AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping, frontWindowOnly: scoped)
+            let (name, els) = AXSearch.elements(of: app, mapping: mapping, frontWindowOnly: scoped,
+                                                shown: scoped ? FrontScope.shared.plan().plan.shown : nil)
             let wins = !scoped ? AXSearch.windowRects(of: app, mapping: mapping)
                 : mapping.map { CaptureSource.maskRects(windows: app == nil ? [] : FrontScope.shared.plan().plan.shown.map { ($0.x, $0.y, $0.w, $0.h) }, mapping: $0) } ?? []
             DispatchQueue.main.async {
@@ -771,7 +772,8 @@ public final class ClientSession {
             var app = AXSearch.app(target: target, bound: bound)
             // Only the app the frames show: a target app behind another one has no table.
             if scoped, app?.processIdentifier != AXSearch.scopedApp()?.processIdentifier { app = target == nil ? AXSearch.scopedApp() : nil }
-            var (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontWindowOnly: front)
+            var (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontWindowOnly: front,
+                                                                shown: scoped ? FrontScope.shared.plan().plan.shown : nil)
             var page: AXPage?
             if scoped {
                 page = app.flatMap { WebPage.current(pid: $0.processIdentifier) }
@@ -1322,6 +1324,8 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             backend.seenWindows = seen
+            backend.stopRequested = { self.generation != ticket }
+            defer { backend.stopRequested = { false } }
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
@@ -1349,6 +1353,8 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             backend.seenWindows = seen
+            backend.stopRequested = { self.generation != ticket }
+            defer { backend.stopRequested = { false } }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {

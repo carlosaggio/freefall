@@ -171,6 +171,62 @@ import Testing
         #expect(out.ok)
     }
 
+    // MARK: Stop
+
+    @Test func stopEndsTheReadBackAtOnce() {
+        let (e, _) = drive()
+        var reads = 0, sleeps = 0
+        e.axTypeSleep = { _ in sleeps += 1 }
+        e.stopRequested = { reads >= 2 }
+        var out = done()
+        e.confirm(.init(text: "Hello", before: "", read: { reads += 1; return "" }), &out)
+        #expect(reads == 2 && sleeps <= 2)
+    }
+
+    @Test func stopDuringTheCaretStepTypesNothing() {
+        let b = Body("\n\n-- \nAna", at: 4)
+        b.obeys = false
+        let (e, p) = compose(b)
+        var sleeps = 0
+        e.axTypeSleep = { _ in sleeps += 1 }
+        e.stopRequested = { sleeps >= 1 }
+        let out = e.execute(.type(text: "Hi"), mapping: nil)
+        #expect(!out.ok && !typed(p) && sleeps == 1)
+        // Stopped halfway a long text: the rest is not typed.
+        let (e3, p3) = drive()
+        e3.stopRequested = { p3.log.filter { $0.0.kind == .unicode }.count >= 2 }
+        _ = e3.execute(.type(text: String(repeating: "word ", count: 100)), mapping: nil)
+        #expect(p3.log.filter { $0.0.kind == .unicode }.count == 2)
+        // Stopped while the field was looked up: nothing typed either.
+        let (e2, p2) = drive()
+        var asked = false
+        e2.webField = { asked = true; return nil }
+        e2.stopRequested = { asked }
+        #expect(e2.execute(.type(text: "Hi"), mapping: nil).error == Executor.stoppedLine && !typed(p2))
+    }
+
+    @Test func aReadOfAnElementWaitsOnlyShortly() {
+        // The value is what counts: an element of a dead process answers at once, and the read hands it back.
+        #expect(AXNode.application(pid: 1).timed { $0.role }.isEmpty)
+    }
+
+    // MARK: a web address opens in a browser that comes forward
+
+    @Test func aWebAddressNamesTheDefaultBrowserWhenNoneIsInFront() {
+        let (e, _) = drive()
+        var opened: [OpenTarget] = []
+        let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app"), safari = URL(fileURLWithPath: "/Applications/Safari.app")
+        e.performOpen = { t, _ in opened.append(t); return nil }
+        e.defaultHandler = { _ in chrome }
+        e.browserInFront = { _ in nil }  // WhatsApp is in front
+        #expect(e.execute(.open(target: "https://x.io/a"), mapping: nil).ok)
+        e.browserInFront = { _ in safari }
+        #expect(e.execute(.open(target: "https://x.io/b"), mapping: nil).ok)
+        #expect(opened == [.link(url: URL(string: "https://x.io/a")!, browser: chrome), .link(url: URL(string: "https://x.io/b")!, browser: safari)])
+        let mail = OpenTarget.link(url: URL(string: "mailto:a@b.co")!, browser: nil)
+        #expect(Executor.opens(mail, handler: { _ in chrome }) == chrome)
+    }
+
     // MARK: two instances of one app
 
     @Test func openStaysInTheInstanceTheTaskWorksIn() {

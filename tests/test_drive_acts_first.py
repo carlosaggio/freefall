@@ -113,3 +113,31 @@ def test_drive_deletes_without_asking_now(monkeypatch):
 
 def test_switch_off_restores_upstream_asking(monkeypatch):
     assert _drive_session_runs(monkeypatch, "press cmd+q", acts_first_on=False) == "asked"
+
+
+# ------------------------------------------------------------ F10: ordering controls
+ORDERS = [
+    "Submit order", "Complete order", "Complete my order", "Order now", "Book now", "Pesan sekarang", "Bayar", "Bayar sekarang",
+    "Bestellen", "Jetzt kostenpflichtig bestellen", "Place order", "Confirm booking", "Finalizar compra", "Commander", "ORDER NOW \u2192",
+]  # fmt: skip
+NOT_ORDERS = [
+    "Order history", "Sort order", "Order before 9 am", "My orders", "Track order", "Order details", "Book a table guide", "Pesan",
+    "Reorder list", "Bestellungen", "Cancel order",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ORDERS)
+@pytest.mark.parametrize("role", ["button", "link"])
+def test_ordering_controls_are_payments(role, name):
+    assert not acts_first("click 40 30", "risk 0.95 >= 0.6", "test the site", f'{role} "{name}"', "local")
+
+
+@pytest.mark.parametrize("name", NOT_ORDERS)
+def test_words_about_orders_are_not_payments(name):
+    for role in ("button", "link"):
+        assert acts_first("click 40 30", "risk 0.95 >= 0.6", "test the site", f'{role} "{name}"', "local")
+
+
+@pytest.mark.parametrize("name", ["Order now and get it tomorrow", "Submit order", "Book now"])
+def test_text_that_is_no_control_is_not_a_payment(name):
+    assert acts_first("click 40 30", "risk 0.95 >= 0.6", "test the site", f'statictext "{name}"', "local")

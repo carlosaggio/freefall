@@ -194,6 +194,12 @@ def parse_table(data: dict) -> ElementTable:
             el["focused"] = True
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
+        # Fork: part of a web page (not the browser around it), and where a link leads (no user, no query).
+        if e.get("web") is True:
+            el["web"] = True
+        url = e.get("url")
+        if isinstance(url, str) and url.isprintable() and len(url) <= 300 and url.startswith(("http://", "https://", "file://")):
+            el["url"] = url
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break

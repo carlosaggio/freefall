@@ -1096,6 +1096,9 @@ class Session:
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
+        if self.mode == "drive" and "capture.scoped" in self.capabilities:
+            # Fork: the app in front before the task began may not be the task's; each turn names its own.
+            state_hint = {k: v for k, v in state_hint.items() if not k.startswith("frontmost_")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning and self.memory:

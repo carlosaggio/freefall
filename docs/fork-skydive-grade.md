@@ -65,19 +65,37 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **Clicks and scrolls** outside the shown window post nothing (`hidden_window`) and the planner looks again.
 - **A task that names an app** ("in TextEdit ...") starts by opening it; if it does not come up the task ends and
   the model has seen nothing.
+- **The task's own apps.** A task works in the app it names, else the one in front when it started, and in apps it opens
+  itself; system prompts count as its own. A picture of any other app reaches neither the model nor a file. If another
+  app comes forward the task brings its own back once, then stops with a plain message. The user's own mouse or keys
+  stop the task and nothing is pulled forward. A web task waits for a browser; the default one is opened if none is in front.
+- **Click targets are no apps**: "click on News", "scroll to Home".
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
-  confirmed is `type_unverified`: never typed again by itself. A Send button or shortcut that ran is refused a second time.
+  confirmed is `type_unverified`: never typed again by itself.
+- **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
+  (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
+  search or address field, or another person. After a Send that may have failed it also needs a new message (Compose, Reply, cmd+n).
+- **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
+- **Ordering and paying controls** (Submit order, Book now, Pesan sekarang, Bestellen, ...) are stopped by the name of the button or
+  link, also when the click lands on the text inside it. "Order history" and plain text are not.
 - **Message bodies.** Text for a body that holds only a signature (a `--` line first, no quoted message) starts at the top,
   above it; replies, drafts with text and selections are left alone. Text stuck to other text is `type_joined`. After any
   unconfirmed text a Send is refused until the planner has seen a newer picture.
 - **UI tests.** `freefall ui-test --text "Test https://..."`, or MCP `freefall_run_task` with `job: "ui-test"`; retest with
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
 - **Refused controls in a UI test.** A payment, order or sign-in control the gate refuses is listed under "Check by hand"
-  (`check_by_hand` in `feedback.json`) and the test goes on. Any later line that would reach it, by click, key or
-  number, is refused before the gate; more than 3 such tries in a row or 8 in all stop the test. Outside a UI test a hard stop
+  (`check_by_hand` in `feedback.json`) and the test goes on. Any later line that would reach it, by click, key,
+  number or address, is refused before the gate, and so is Return or a typed line break in a field of that page (search fields and the
+  address bar excepted); more than 3 such tries in a row or 8 in all stop the test. Outside a UI test a hard stop
   still ends the task.
+- **Not tried in a UI test.** `pages[].not_tried` lists every link and button the pages showed and nobody pressed, read from the element
+  tables. Paying, sign-in, sign-out and deleting ones are "not pressed: check by hand" and are in `check_by_hand` too; they are never
+  requested. Other links of the same site without a query get one HEAD request at the end (60 at most, 5 s in all); 404, 410 and
+  5xx are findings.
 - **Learned routines** that ask for an answer replay their steps, then the planner answers from the screen as it is now. No answer
   is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed.
 - **Two instances of one app** (a second Chrome with its own `--user-data-dir`): `open "Google Chrome"` brings back the one the
   task works in, or fails. A web address still goes to whichever instance macOS picks.
+- **Known limits.** Drive works on one display: a window on another one is not in the picture. A page behind a sign-in is asked for
+  without cookies, so a dead link there can look like a sign-in. Controls without a name are listed as "(no name)".
 - **Run folders** Freefall made are removed after 7 days; nothing else is touched.

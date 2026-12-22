@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -653,40 +654,54 @@ class SessionBrain(Brain):
         """Fork, Drive with scoped pictures: a task that names an installed app starts there (a UI test on
         its web address), so the window that was in front before is never sent to the model."""
         from ..skydive import scope
+        from ..skydive.task_apps import BROWSERS, same, site
 
-        s = self.executor.s
+        s, apps = self.executor.s, self.apps
         url = scope.first_url(task) if self.ui_test is not None else None
         app = None if url else scope.named_app(task)
         what = url or app
-        first = await self.ring.wait_first(timeout=5.0)
-        if what is None or first is None:
-            return None  # no name: the front window is the target. No frames: _run says so.
-        frame = self.ring.newest() or first
-        if app and scope.same_app(app, self.frontmost_app()) and scope.same_app(app, frame.meta.get("app", app)):
+        if await apps.raw.wait_first(timeout=5.0) is None:
+            return None  # no frames: _run says so
+        frame = await apps.newest()
+        shown = frame.meta.get("app")
+        if what is None or (app and same(shown, app)):
+            # No name: the app in front is the task's.
+            apps.own(shown or (self.frontmost_app() if frame.meta.get("windows") == 0 else None))
+            apps.start()
             return None
         self.task = task
         cmd = parse_line(f"open {quote(what)}")
         before, now = frame.seq, self.clock.now()
         timing = ActionTiming(0, 0, cmd.raw, frame.t, now, now, now, now)
         self.timings.append(timing)
-        await self._dispatch(cmd, timing, frame)
+        await self._dispatch(cmd, timing, apps.view(frame))
         # A refused line also interrupts, so the failure is read before any stop.
         if self.killswitch.stopped and not timing.extra.get("error"):
             return None  # the user's stop: _run ends before it looks at a picture
         if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
             return f"could not bring {what} to the front, so nothing on the screen was looked at"
-        # The app's name in a picture can differ from its file's ("Visual Studio Code" is "Code").
-        opened = self._opened if app else None
-        was = frame.meta.get("app")
+        opened, acked = self._opened, asyncio.get_running_loop().time()
 
         def shows(f):
             name = f.meta.get("app")
-            return f.seq > before and bool(name) and (url is not None or scope.same_app(name, opened) or name != was)
+            if f.seq <= before or not name:
+                return False
+            if url is None:
+                return same(name, app) or same(name, opened)
+            table = s.elements.latest
+            if table is not None and table.app == name and table.frame_seq >= f.seq and table.page:
+                if site(table.page.get("url")) == site(url):
+                    return True
+            # The browser may still show the page it had. It counts when the site does not turn up.
+            waited = asyncio.get_running_loop().time() - acked
+            return name.casefold() in BROWSERS and waited > min(scope.PAGE_WAIT_S, scope.WAIT_S / 2)
 
-        shown = await self.ring.wait_for(shows, scope.WAIT_S)
+        shown = await apps.raw.wait_for(shows, scope.WAIT_S, poll=0.05)
         if shown is None:
             return f"{what} did not come to the front, so nothing on the screen was looked at"
-        self.ring.drop_before(shown.seq)
+        apps.own(shown.meta["app"])
+        apps.start(shown.seq)
+        apps.raw.drop_before(shown.seq)
         s.fresh_after = max(s.fresh_after or 0.0, shown.t - 1e-6)
         return None
 

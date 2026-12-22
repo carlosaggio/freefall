@@ -43,7 +43,7 @@ MARKER = ".freefall-run"  # holds the run id; written when the folder is made, u
 RUN_NAME = re.compile(r"(\d{8}-\d{6})(?:-task\d+)?(?:-\d+)?")
 # The only files a run folder gets from Freefall; anything else in it is somebody's and stays.
 OWN_FILES = re.compile(
-    r"\d{3,}-[a-z0-9-]+\.png|final\.png|run\.json|summary\.md|feedback\.(?:json|md)|finding-F\d+(?:-retest)?\.png"
+    r"\d{3,}-[a-z0-9-]+\.png|final\.png|run\.json|summary\.md|feedback\.(?:json|md)|finding-F\d+(?:-retest)?\.png|by-hand-H\d+\.png"
     + r"|" + re.escape(MARKER)
 )
 NO_PICTURE = frozenset({"wait", "note", "say", "task", "point", "label"})

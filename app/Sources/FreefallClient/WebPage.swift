@@ -35,6 +35,11 @@ enum WebPage {
         return area.string(kAXURLAttribute)
     }
 
+    /// Where a link leads, written like a page's address (no query, no user name); nil for anything else.
+    static func link(_ n: AXNode) -> String? {
+        url(n).flatMap { AXPage.address($0, digest: digest) }.flatMap { $0.count <= 300 ? $0 : nil }
+    }
+
     static func digest(_ s: String) -> String {
         SHA256.hash(data: Data(s.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
     }

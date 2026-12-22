@@ -178,9 +178,16 @@ async def replay(brain, routine: Routine) -> tuple[RunResult | None, int]:
     return result, done
 
 
-def handoff_hint(routine: Routine, done: int) -> str:
+def handoff_hint(routine: Routine, done: int, unseen: bool = False) -> str:
+    """`unseen`: the last of the `done` steps changed nothing on screen, so it may not have worked."""
+    if unseen:
+        done -= 1
     step = routine.steps[done] if done < len(routine.steps) else None
     label = f" Next target (untrusted app text): {step.role} {step.label!r}." if step and step.label else ""
+    if unseen:
+        label = f" Action {done + 1} ran too, but nothing on the screen changed: look whether it worked before anything else." + (
+            f" It was (untrusted app text): {step.role} {step.label!r}." if label else ""
+        )
     return (
         f"Learned routine: {done} of {len(routine.steps)} actions already completed. "
         "Check the current screen and finish the request without repeating successful actions." + label

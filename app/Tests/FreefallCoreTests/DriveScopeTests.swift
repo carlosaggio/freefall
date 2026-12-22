@@ -132,6 +132,29 @@ import Testing
         #expect(ComposeBody.hasTail("\nOn Mon, Bo wrote:\nhi") && ComposeBody.hasTail("Hi\n--\nAna") && !ComposeBody.hasTail("Hi there"))
     }
 
+    // MARK: what the element table may hold
+
+    @Test func aDialogThePictureHidesIsNotRead() {
+        let page = ScopeWindow(number: 1, pid: 10, layer: 0, x: 0, y: 30, w: 800, h: 600, title: "Inbox", owner: "Mail")
+        let sheet = ScopeWindow(number: 2, pid: 10, layer: 0, x: 200, y: 60, w: 400, h: 200, owner: "Mail")
+        let menu = ScopeWindow(number: 3, pid: 10, layer: 101, x: 50, y: 25, w: 200, h: 300, owner: "Mail")
+        func shows(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ title: String = "", menu m: Bool = false, inFront: Bool = false) -> Bool {
+            DriveScope.shows(container: ScopeFocus(x: x, y: y, w: w, h: h, title: title), menu: m, inFront: inFront, shown: [menu, sheet, page])
+        }
+        #expect(!shows(100, 100, 300, 150, "Payroll 2026"))   // another dialog, over or behind the page
+        #expect(!shows(0, 30, 800, 600, "Payroll 2026"))      // the same place as the page, another window
+        #expect(!shows(900, 25, 200, 300, menu: true))
+        #expect(shows(200, 60, 400, 200) && shows(55, 30, 190, 290, menu: true) && shows(100, 100, 300, 150, "Save", inFront: true))
+    }
+
+    @Test func aPictureOfOnlyASystemPromptNamesItsOwner() {
+        var p = DrivePlan()
+        p.shown = [ScopeWindow(number: 5, pid: 9, layer: 1000, x: 0, y: 0, w: 300, h: 200, owner: "SecurityAgent")]
+        #expect(DriveScope.promptOwner(p, seen: [5]) == "SecurityAgent" && DriveScope.promptOwner(p, seen: []) == nil)
+        p.shown = [ScopeWindow(number: 6, pid: 10, layer: 0, x: 0, y: 0, w: 300, h: 200, owner: "Mail")]
+        #expect(DriveScope.promptOwner(p, seen: [6]) == nil)
+    }
+
     // MARK: page addresses
 
     @Test func addressesCarryNoSecrets() {

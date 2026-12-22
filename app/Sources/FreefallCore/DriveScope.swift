@@ -137,6 +137,23 @@ public enum DriveScope {
             ? nil : near.first)
     }
 
+    /// May the element table hold this dialog, sheet, popover or menu of the app in front? Only what the
+    /// picture shows: something in the front window (`inFront`), or one of the `shown` windows. Another
+    /// dialog of the app is black in the picture, so its text stays here too.
+    public static func shows(container c: ScopeFocus, menu: Bool, inFront: Bool, shown: [ScopeWindow]) -> Bool {
+        if inFront { return true }
+        return shown.contains { w in
+            // A menu's window has a margin around what accessibility calls the menu.
+            if menu, w.layer > 0 { return w.contains(c.x + c.w / 2, c.y + c.h / 2) }
+            return abs(w.x - c.x) <= 12 && abs(w.y - c.y) <= 12 && abs(w.w - c.w) <= 24 && abs(w.h - c.h) <= 24 && sameTitle(w.title, c.title)
+        }
+    }
+
+    /// The app a picture belongs to when no app's window is in it: the system prompt it shows.
+    public static func promptOwner(_ plan: DrivePlan, seen: Set<Int>) -> String? {
+        plan.shown.first { seen.contains($0.number) && systemPrompts.contains($0.owner) }?.owner
+    }
+
     /// Browsers add their own name to one of the two titles ("Inbox" and "Inbox - Google Chrome").
     static func sameTitle(_ a: String, _ b: String) -> Bool {
         guard !a.isEmpty, !b.isEmpty else { return a == b }

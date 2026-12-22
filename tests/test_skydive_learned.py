@@ -174,3 +174,19 @@ def test_a_repeated_request_is_not_shown_its_own_old_answer():
 
     again, other = asyncio.run(go())
     assert "OLD-LINE" not in again and "MAIL-DONE" in again and "OLD-LINE" in other
+
+
+def test_a_last_step_that_changed_nothing_is_not_said_to_have_worked():
+    """F7: the planner was told "No visible change" and "all worked" about the same steps."""
+    book = RoutineBook()
+    q = "Turn on bluetooth in settings and tell me its state"
+    run(ask(FixtureTask.load(TASKS / "settings.json"), q), book)
+    task = ask(FixtureTask.load(TASKS / "settings.json"), q)
+
+    def dead(t):
+        t.transitions = t.transitions[:-1]
+
+    r, p, *_ = run(task, book, mutate=dead, script=['done "It is off"\n'])
+    told = "\n".join(m.content for m in p.calls[0]["messages"])
+    assert "No visible change" in told
+    assert "all worked" not in told and "2 of 2 actions already completed" not in told

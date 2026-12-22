@@ -21,10 +21,16 @@ PageChecklist keeps the run from going round in circles (run 20261222-224333 ope
 pages about four times): it knows the page from the web view's address, tells the planner each turn
 which pages are done, and refuses a link or address that leads back to one. A page may be opened again
 once when the planner insists (it may be the only way to another page), then never again.
+
+Inventory lists, page by page, every link and button the element tables showed and the test did not press:
+from the tables, not from what the planner remembers. Paying, signing in or out and deleting ones are "check
+by hand". Other plain links of the same site are asked for once at the end (skydive/link_check.py), so a dead
+one is a finding without anybody pressing it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -277,11 +283,35 @@ class ByHand:
     reason: str
     screenshot: str | None = None
     tries: int = 1
+    link: str | None = None  # where a refused link leads
 
 
 _POINTER = frozenset({"click", "double", "drag"})
 _PRESSES = _POINTER | {"el_press", "el_focus"}
 _ACTIVATE = frozenset({"return", "enter", "space"})
+_RETURN = frozenset({"return", "enter"})
+# Return on one of these presses it; in any other field of a page it submits the form around it.
+_PRESSED_BY_RETURN = frozenset(
+    {"AXLink", "AXButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXTab", "AXDisclosureTriangle"}
+)
+_ADDRESS_BAR = re.compile(
+    r"^(?:address and search bar|smart search field|address bar|search or enter (?:address|website name|web address)"
+    r"|search with .{1,40} or enter address)$",
+    re.I,
+)
+
+
+def _looks_up(field: dict) -> bool:
+    """A true search field (the page says so, not its label) or the browser's own address bar."""
+    return field.get("role") == "AXSearchField" or (
+        not field.get("web") and bool(_ADDRESS_BAR.match(element_name(field)))
+    )
+
+
+def _leads_there(link: str, key: str) -> bool:
+    """Page key `key` is where a refused link leads; other query values make no difference to a link without one."""
+    bare = lambda k: re.split(r"[?#]", k)[0]  # noqa: E731
+    return link == key or (link == bare(link) and bare(key) == link)
 
 
 class RefusedControls:
@@ -297,25 +327,51 @@ class RefusedControls:
 
     def belongs(self, cmd: Command, reason: str, els: list[dict]) -> bool:
         """Is this refusal about paying, ordering, signing in or credentials? Any other ends the run as usual."""
-        from .act_first import names_credentials, pays
+        from .act_first import names_credentials, payment_control, pays
         from .guard import HARD_STOP_SECRET
 
         if HARD_STOP_SECRET in reason:
             return True
         if cmd.verb not in _PRESSES | {"type", "el_type", "press"}:
             return False
+        if payment_control(els):
+            return True
         texts = [reason, *(" ".join(element_names(el)) for el in els)]
         if cmd.verb in ("type", "el_type"):
             texts.append(cmd.raw)
         return any(pays(t) or names_credentials(t) or SIGN_IN.search(t) for t in texts)
 
-    def reaches(self, cmd: Command, els: list[dict], focus: dict | None) -> tuple[ByHand | None, bool]:
+    def leads_to(self, address: str) -> ByHand | None:
+        """The refused link this address belongs to: by its own address, else by its name in the path."""
+        key = page_key(address)
+        if key is None:
+            return None
+        for item in self.items.values():
+            if item.link:
+                if _leads_there(item.link, key):
+                    return item
+                continue
+            words = re.findall(r"\w+", item.control.casefold())
+            if item.role in ("link", "button") and len("".join(words)) >= 6 and re.search(
+                rf"(?:^|[/_.-]){'[-_+]?'.join(map(re.escape, words))}(?:[/_.?#-]|$)", key.partition("/")[2].casefold()
+            ):
+                return item
+        return None
+
+    def reaches(
+        self, cmd: Command, els: list[dict], focus: dict | None, page: str | None = None
+    ) -> tuple[ByHand | None, bool]:
         """(the refused control this line would act on, or it cannot be told). `els`: everything under the
-        line's point, or its element."""
+        line's point, or its element. `page`: the key of the page shown now."""
         if not self.items:
             return None, False
+        text = str(cmd.args.get("text") or "") if cmd.verb in ("open", "type", "el_type", "paste") else ""
+        if text and (hit := self.leads_to(text.strip())):
+            return hit, False
+        if cmd.verb == "open":
+            return None, False
         for el in els:
-            if hit := self.items.get(self.key(el)):
+            if hit := self.items.get(self.key(el)) or (self.leads_to(el["url"]) if el.get("url") else None):
                 return hit, False
         if cmd.verb in _POINTER or (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
             return None, not els
@@ -324,15 +380,127 @@ class RefusedControls:
             if cmd.verb in ("press", "hold")
             else set()
         )
-        text = str(cmd.args.get("text") or "") if cmd.verb == "type" else ""
-        if keys & _ACTIVATE or "\n" in text or "\r" in text or " " in text:
+        if keys & _RETURN or "\n" in text or "\r" in text:
+            into = els[0] if cmd.verb == "el_type" and els else focus
+            if into is None:
+                return None, True
+            if (hit := self.items.get(self.key(into))) or into.get("role") in _PRESSED_BY_RETURN or _looks_up(into):
+                return hit, False
+            # Return in a field submits its form, which may be the refused one's.
+            here = [i for i in self.items.values() if i.url is None or page is None or i.url == page]
+            return (here[-1] if here else None), False
+        if keys & _ACTIVATE or (cmd.verb == "type" and " " in text):
             if focus is None:
-                return None, bool(keys & _ACTIVATE) or "\n" in text or "\r" in text
+                return None, bool(keys & _ACTIVATE)
             return self.items.get(self.key(focus)), False
         return None, False
 
     def spent(self) -> bool:
         return self.row > MAX_REFUSED_ROW or self.total > MAX_REFUSED_TOTAL
+
+
+# Controls nobody but a person tries: they end a session or destroy something, or a link that does.
+_ONE_WAY = re.compile(
+    r"\b(?:log|sign)[ -]?(?:out|off)\b|\blogout\b|\bsignout\b|\bkeluar\b|\b(?:delete|remove|erase|hapus|unsubscribe|deactivate"
+    r"|reset|cancel|add to (?:cart|basket)|excluir|sair|borrar|eliminar|löschen|supprimer)\b",
+    re.I,
+)
+_LISTED = {"AXLink": "link", "AXButton": "button", "AXMenuButton": "button", "AXPopUpButton": "button", "AXTab": "tab"}
+MAX_LISTED = 150  # per page
+NOT_PRESSED = "not pressed"
+FOR_A_PERSON = "not pressed: check by hand"
+
+
+def by_hand(name: str, url: str | None = None) -> bool:
+    """A control this test leaves to a person, by its name or by where it leads."""
+    from .act_first import names_credentials, order_control
+
+    path = " ".join(re.findall(r"[^\W_]+", urlsplit(url).path)) if url else ""
+    return any(t and (order_control(t) or names_credentials(t) or SIGN_IN.search(t) or _ONE_WAY.search(t)) for t in (name, path))
+
+
+@dataclass
+class Control:
+    name: str
+    role: str
+    url: str | None
+    enabled: bool = True
+    tried: bool = False
+
+    @property
+    def link(self) -> str | None:
+        return page_key(self.url)
+
+
+class Inventory:
+    """Every link and button the element tables showed, per page, and which of them this test pressed."""
+
+    def __init__(self) -> None:
+        self.pages: dict[str, dict[tuple[str, str], Control]] = {}
+        self.cut: set[str] = set()  # pages with more elements than a table holds
+        self.links: set[str] = set()  # where the links that were pressed lead
+        self.status: dict[str, int | None] = {}  # address -> what its server answered
+
+    @staticmethod
+    def _key(el: dict) -> tuple[str, str]:
+        return element_name(el).casefold(), page_key(el.get("url")) or ""
+
+    def see(self, page: str, table) -> None:
+        seen = self.pages.setdefault(page, {})
+        if getattr(table, "truncated", False):
+            self.cut.add(page)
+        for el in table.elements.values():
+            role = _LISTED.get(el.get("role"))
+            # The browser's own buttons are not the page's. A client that does not say: links are the page's.
+            if role is None or not (el.get("web") or ("web" not in el and role == "link")) or len(seen) >= MAX_LISTED:
+                continue
+            c = seen.setdefault(self._key(el), Control(_clip(element_name(el), 120), role, el.get("url")))
+            c.enabled = el.get("enabled") is not False
+
+    def ran(self, page: str | None, els: list[dict]) -> None:
+        for el in els:
+            if (c := self.pages.get(page or "", {}).get(self._key(el))) is not None:
+                c.tried = True
+                if c.link:
+                    self.links.add(c.link)
+
+    def left(self, page: str, visited) -> list[Control]:
+        """What was not tried on `page`. A link counts as tried when it was pressed on another page, or its page was seen."""
+        return [
+            c for c in self.pages.get(page, {}).values() if not (c.tried or (c.link and (c.link in self.links or c.link in visited)))
+        ]
+
+    def checkable(self, page: str, c: Control) -> bool:
+        """A plain link of this site that code may ask for: nothing else is ever fetched."""
+        u = urlsplit(c.url or "")
+        return (
+            c.role == "link"
+            and u.scheme in ("http", "https")
+            and not u.query  # the client never sends a query, only its digest
+            and (c.link or "").split("/")[0] == page.split("/")[0]
+            and c.link != page
+            and not by_hand(c.name, c.url)
+        )
+
+    def result(self, page: str, c: Control) -> str:
+        from .link_check import broken
+
+        if by_hand(c.name, c.url):
+            return FOR_A_PERSON
+        if not c.enabled:
+            return f"{NOT_PRESSED}: it is disabled"
+        if c.url in self.status:
+            got = self.status[c.url]
+            if got is None:
+                return f"{NOT_PRESSED}: the page it leads to gave no answer that counts (none in time, or no valid certificate)"
+            if broken(got):
+                return f"{NOT_PRESSED}: broken link, its page answers {got}"
+            return f"{NOT_PRESSED}: its page " + (f"needs a sign-in ({got})" if got in (401, 403) else f"answers ({got})")
+        if c.link and c.link.split("/")[0] != page.split("/")[0]:
+            return f"{NOT_PRESSED}: it leads to another site"
+        if c.url and urlsplit(c.url).query:
+            return f"{NOT_PRESSED}: its address has a query, so it was not checked"
+        return NOT_PRESSED
 
 
 class UITest:
@@ -343,6 +511,7 @@ class UITest:
         self.task = task
         self.checklist = PageChecklist()
         self.refused = RefusedControls()
+        self.inventory = Inventory()
         self.retest_of: Path | None = None
         self.findings: list[Finding] = []
         if retest is not None:
@@ -379,6 +548,7 @@ class UITest:
             result=f"{'not filled in' if typing else 'not pressed'}: {BY_HAND}",
             reason=_clip("a password or card field" if typing else reason),
             screenshot=self._picture(f"by-hand-{mid}.png", jpeg),
+            link=page_key(el.get("url")) if el else None,
         )
         self.refused.items[key] = item
         self.save("running")
@@ -453,9 +623,100 @@ class UITest:
     def _picture(self, name: str, jpeg: bytes | None) -> str | None:
         return self.shots._write_png(name, jpeg) if jpeg else None
 
+    # ------------------------------------------------------- what was not tried
+    def see_table(self, table) -> None:
+        """An element table the client sent during the test."""
+        if table is None:
+            return
+        page = page_key((getattr(table, "page", None) or {}).get("url")) or self.checklist.current
+        if page:
+            self.inventory.see(page, table)
+
+    def ran(self, cmd: Command, els: list[dict]) -> None:
+        """A line that ran, with what was under it (or had the focus)."""
+        if cmd.verb in ("click", "double", "el_press") or (
+            cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} <= _ACTIVATE
+        ):
+            self.inventory.ran(self.checklist.current, els)
+
+    def _left(self, page: str) -> list[Control]:
+        return self.inventory.left(page, self.checklist.pages)
+
+    async def check_links(self) -> None:
+        """Ask once for each plain link of the site that nobody pressed. A dead one is a finding."""
+        from . import link_check
+
+        found: dict[str, tuple[str, Control]] = {}
+        for page in self.inventory.pages:
+            for c in self._left(page):
+                refused = c.name.casefold() in self.refused.items or self.refused.leads_to(c.url or "")
+                if not refused and self.inventory.checkable(page, c):
+                    found.setdefault(c.url, (page, c))
+        urls = list(found)[: link_check.MAX_LINKS]
+        self.inventory.status = dict.fromkeys(urls)
+        slots = asyncio.Semaphore(link_check.AT_ONCE)
+
+        async def ask(url):
+            async with slots:
+                self.inventory.status[url] = await asyncio.to_thread(link_check.status_of, url)
+
+        if urls:
+            tasks = [asyncio.create_task(ask(u)) for u in urls]
+            _, late = await asyncio.wait(tasks, timeout=link_check.FINISH_S)
+            for t in late:
+                t.cancel()
+        for url in urls:
+            page, c = found[url]
+            got = self.inventory.status[url]
+            if got is None or not link_check.broken(got) or len(self.findings) >= MAX_FINDINGS:
+                continue
+            here = self.checklist.pages.get(page)
+            self.findings.append(
+                Finding(
+                    f"F{1 + max([int(f.id[1:]) for f in self.findings], default=0)}",
+                    (here.title or here.key if here else page)[:120],
+                    _clip(f"Dead link: {c.name!r} leads to {url}, which answers {got}"),
+                    "Correct the link's address, or put the page back",
+                    page,
+                    None,
+                )
+            )
+
+    def _pages(self) -> list[dict]:
+        out = []
+        seen = self.checklist.pages
+        for key in dict.fromkeys([*seen, *self.inventory.pages]):
+            p = seen.get(key) or Page(key)
+            left = [
+                dict(control=c.name or "(no name)", role=c.role, link=c.url, result=self.inventory.result(key, c))
+                for c in self._left(key)
+            ]
+            d = dict(page=p.title or p.key, url=p.key, visits=p.visits, scrolls=p.scrolls, not_tried=left)
+            if key in self.inventory.cut:
+                d["list_incomplete"] = True  # more elements than one table holds
+            out.append(d)
+        return out
+
+    def _for_a_person(self, pages: list[dict]) -> list[dict]:
+        """The refused controls, then the ones like them that the test saw and left alone."""
+        out = [asdict(i) for i in self.refused.items.values()]
+        names = {i["control"].casefold() for i in out}
+        for p in pages:
+            for c in p["not_tried"]:
+                if c["result"] != FOR_A_PERSON or c["control"].casefold() in names:
+                    continue
+                names.add(c["control"].casefold())
+                item = ByHand(
+                    f"H{len(out) + 1}", c["control"], c["role"], p["page"], p["url"], FOR_A_PERSON,
+                    "it pays, orders, signs in or out, or deletes", tries=0, link=page_key(c["link"]),
+                )  # fmt: skip
+                out.append(asdict(item))
+        return out
+
     # ---------------------------------------------------------------- file
     def data(self, status: str, summary: str = "") -> dict:
         retest = self.retest_of is not None
+        pages = self._pages()
         counts = {k: sum(f.status == k for f in self.findings) for k in (OPEN, FIXED, PRESENT, UNCHECKED)}
         return dict(
             kind=KIND,
@@ -467,12 +728,9 @@ class UITest:
             seconds=round(time.time() - self.shots.started, 1),
             retest_of=str(self.retest_of) if retest else None,
             counts={k: v for k, v in counts.items() if retest or k == OPEN},
-            pages=[
-                dict(page=p.title or p.key, url=p.key, visits=p.visits, scrolls=p.scrolls)
-                for p in self.checklist.pages.values()
-            ],
+            pages=pages,
             findings=[f.public(f.id in self._earlier) for f in self.findings],
-            check_by_hand=[asdict(i) for i in self.refused.items.values()],
+            check_by_hand=self._for_a_person(pages),
         )
 
     def save(self, status: str, summary: str = "") -> Path:
@@ -518,6 +776,13 @@ class UITest:
                 where = f" on {i['page']}" if i["page"] else ""
                 shot = f" (screenshot: {i['screenshot']})" if i["screenshot"] else ""
                 head.append(f"- {i['id']}: {i['control']}{where}: {i['result']}{shot}")
+        if any(p["not_tried"] for p in data["pages"]):
+            head += ["", "## Not tried", "", "Links and buttons the pages showed that this test did not press."]
+            for p in data["pages"]:
+                if p["not_tried"]:
+                    more = " (the page has more elements than were listed)" if p.get("list_incomplete") else ""
+                    head += ["", f"### {p['page']} ({p['url']}){more}", ""]
+                    head += [f"- {c['role']} {c['control']!r}: {c['result']}" for c in p["not_tried"]]
         return "\n".join(head) + "\n"
 
 

@@ -156,7 +156,11 @@ def test_bad_jobs_and_files_are_refused(tmp_path):
 
 # ------------------------------------------------------------ end to end
 def table(seq, name, page, *els):
-    els = [dict(n=i, role="AXLink", title=t, x=10, y=20 * i, w=30, h=10) for i, t in enumerate(els, 1)]
+    step = 9 if len(els) > 4 or any(isinstance(e, dict) for e in els) else 20
+    els = [
+        dict(dict(n=i, x=10, y=step * i, w=30, h=8), **(t if isinstance(t, dict) else dict(role="AXLink", title=t)))
+        for i, t in enumerate(els, 1)
+    ]
     return dict(
         table=name, frame_seq=seq, frame=[W, H], elements=els, page=dict(url=page, title=page.rsplit("/", 1)[-1])
     )
@@ -311,6 +315,176 @@ def test_which_refusals_are_listed(line, reason, el, ours):
     assert RefusedControls().belongs(parse_line(line), reason, [link(el)]) is ours
 
 
+@pytest.mark.parametrize("name", ["Submit order", "Complete order", "Order now", "Book now", "Pesan sekarang", "Bayar", "Bestellen"])
+@pytest.mark.parametrize("line", ["press #1", "click 20 13", "double 20 13"])
+def test_an_ordering_control_is_never_pressed(monkeypatch, tmp_path, name, line):
+    """By its number, and by a click on the text inside it."""
+    els = [dict(role="AXButton", title=name), dict(role="AXLink", title="Hours")]
+    text = dict(role="AXStaticText", title=name, x=12, y=11, w=20, h=5)
+    run, fb, sent, _ = refused_run(monkeypatch, tmp_path, [[line], ['done "ok"']], grey, els=[*els, text])
+    assert line not in sent and run["status"] == "done"
+    assert [i["control"] for i in fb["check_by_hand"]] == [name]
+
+
+@pytest.mark.parametrize("name", ["Order history", "Sort order"])
+def test_a_control_about_orders_is_pressed(monkeypatch, tmp_path, name):
+    _, fb, sent, _ = refused_run(monkeypatch, tmp_path, [["press #1"], ['done "ok"']], grey, els=[name, "Hours"])
+    assert "press #1" in sent and fb["check_by_hand"] == []
+
+
+# ------------------------------------------- B3: no way round a refused control
+FORM = [
+    dict(role="AXLink", title="Place order", url="https://x.io/order-now", web=True),
+    dict(role="AXTextField", title="Name", web=True),
+    dict(role="AXTextArea", title="Remarks", web=True),
+    dict(role="AXSearchField", title="Find a product", web=True),
+    dict(role="AXTextField", title="Address and search bar"),
+    dict(role="AXTextField", title="Address", web=True),
+]
+
+
+@pytest.mark.parametrize(
+    "lines, goes_out",
+    [
+        (["focus #2", "press return"], False),
+        (["focus #2", "press enter"], False),
+        (["focus #2", "press cmd+return"], False),
+        (["focus #2", 'type "Ana\\n"'], False),
+        (['type #2 "Ana\\n"'], False),
+        (['type #3 "Ana\\n"'], False),
+        (['type #6 "Main street\\n"'], False),  # a delivery address is no address bar
+        (["click 15 20", "press return"], False),
+        (["focus #4", "press return"], True),
+        (['type #4 "bread\\n"'], True),
+        (["focus #5", "press return"], True),
+        (['type #2 "Ana"'], True),
+        (['open "https://x.io/order-now"'], False),
+        (['open "http://www.x.io/order-now/?table=4"'], False),
+        (['type #5 "x.io/order-now\\n"'], False),
+        (['open "https://x.io/hours"'], True),
+    ],
+)
+def test_after_a_refusal_its_form_is_not_submitted_and_its_link_not_opened(monkeypatch, tmp_path, lines, goes_out):
+    turns = [["press #1"], *[[x] for x in lines], ['done "ok"']]
+    run, fb, sent, seen = refused_run(monkeypatch, tmp_path, turns, grey, els=FORM)
+    assert "press #1" not in sent and run["status"] == "done"
+    assert (lines[-1] in sent) is goes_out, sent
+
+
+@pytest.mark.parametrize("role", ["AXTextField", "AXTextArea", "AXComboBox", "AXCheckBox", "AXSearchField", "AXLink"])
+def test_return_with_a_known_focus_after_a_refusal(role):
+    """The client says the focus is in an ordinary field: Return there submits the form of the refused button."""
+    from freefall.skydive.ui_test import ByHand, RefusedControls
+
+    r = RefusedControls()
+    r.items["place order"] = ByHand("H1", "Place order", "button", "", None, "", "")
+    focus = dict(role=role, title="Find a product")
+    free = role in ("AXSearchField", "AXLink")
+    for line in ("press return", "press enter", "press cmd+return", 'type "a\\n"', 'type #4 "a\\n"'):
+        t = parse_table(dict(table="t", frame_seq=1, frame=[99, 99], elements=[dict(focus, n=4, x=1, y=1, w=9, h=9)]))
+        cmd = parse_line(line, width=99, height=99, elements=t)
+        hit, blind = r.reaches(cmd, [], focus)
+        assert (hit is None and not blind) is free, (line, hit, blind)
+    assert r.reaches(parse_line('type "Ana Maria"'), [], focus) == (None, False)
+
+
+def test_a_refused_link_is_known_by_its_name_when_the_client_gives_no_address(monkeypatch, tmp_path):
+    turns = [["press #1"], ['open "https://x.io/place-order.html"'], ['done "ok"']]
+    _, _, sent, _ = refused_run(monkeypatch, tmp_path, turns, grey, els=("Place order", "Hours"))
+    assert not any(x.startswith("open") for x in sent)
+
+
+# --------------------------------------------- G: what was not tried, page by page
+def web(role, name, url=None, **kw):
+    return dict(role=role, title=name, web=True, **({"url": url} if url else {}), **kw)
+
+
+def test_the_report_lists_every_control_that_was_not_tried(monkeypatch, tmp_path):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return {"https://x.io/gone": 404, "https://x.io/hours": 200}.get(url, 500)
+
+    monkeypatch.setattr("freefall.skydive.link_check.status_of", fetch)
+    els = [
+        web("AXLink", "Menu", "https://x.io/menu"),
+        web("AXLink", "Order now", "https://x.io/order-now.html"),
+        web("AXLink", "Hours", "https://x.io/hours"),
+        web("AXLink", "Old news", "https://x.io/gone"),
+        web("AXButton", "Subscribe to news"),
+        web("AXButton", "Show map"),
+        web("AXLink", "Partner", "https://other.example/a"),
+        web("AXLink", "Log out", "https://x.io/logout"),
+        web("AXLink", "Basket", "https://x.io/basket?~0a1b2c3d"),
+        dict(role="AXButton", title="Reload"),  # the browser's own
+    ]
+    run, fb, sent, _ = refused_run(monkeypatch, tmp_path, [["press #6"], ['done "1 page"']], grey, els=els)
+    [page] = fb["pages"]
+    left = {c["control"]: c["result"] for c in page["not_tried"]}
+    assert set(left) == {"Order now", "Hours", "Old news", "Subscribe to news", "Partner", "Log out", "Basket"}
+    assert left["Order now"] == left["Subscribe to news"] == left["Log out"] == "not pressed: check by hand"
+    assert "200" in left["Hours"] and "404" in left["Old news"] and "another site" in left["Partner"]
+    assert sorted(asked) == ["https://x.io/gone", "https://x.io/hours"]  # no payment, sign-out, query or other site
+    assert [(f["page"], "Old news" in f["finding"], "404" in f["finding"]) for f in fb["findings"]] == [("menu", True, True)]
+    assert [i["control"] for i in fb["check_by_hand"]] == ["Order now", "Subscribe to news", "Log out"]
+    md = open(run["folder"] + "/feedback.md").read()
+    assert "## Not tried" in md and "Order now" in md and "Partner" in md
+
+
+def test_a_refused_link_is_listed_and_never_fetched(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr("freefall.skydive.link_check.status_of", lambda url: asked.append(url) or 200)
+    els = [web("AXLink", "Order now", "https://x.io/order-now.html"), web("AXLink", "Hours", "https://x.io/hours")]
+    _, fb, _, _ = refused_run(monkeypatch, tmp_path, [["press #1"], ['done "1 page"']], grey, els=els)
+    assert asked == ["https://x.io/hours"]
+    assert [c["control"] for c in fb["pages"][0]["not_tried"]] == ["Order now", "Hours"]
+    assert [(i["control"], i["tries"]) for i in fb["check_by_hand"]] == [("Order now", 1)]
+
+
+def test_slow_links_never_hold_up_the_report(monkeypatch, tmp_path):
+    from freefall.skydive import link_check
+
+    monkeypatch.setattr(link_check, "FINISH_S", 0.3)
+    monkeypatch.setattr(link_check, "status_of", lambda url: time.sleep(2) or 200)
+    els = [web("AXLink", "Hours", "https://x.io/hours")]
+    t = time.monotonic()
+    _, fb, _, _ = refused_run(monkeypatch, tmp_path, [['done "1 page"']], grey, els=els)
+    assert "gave no answer" in fb["pages"][0]["not_tried"][0]["result"] and time.monotonic() - t < 6
+
+
+def test_link_status_of_a_real_server():
+    import http.server
+    import threading
+
+    from freefall.skydive.link_check import status_of
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            code = {"/ok": 200, "/moved": 302, "/head": 405, "/away": 302}.get(self.path, 404)
+            self.send_response(code)
+            if code == 302:
+                self.send_header("Location", "/none" if self.path == "/moved" else "http://127.0.0.1:1/elsewhere")
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200 if self.path == "/head" else 404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        got = {p: status_of(base + p) for p in ("/ok", "/moved", "/head", "/none", "/away")}
+    finally:
+        server.shutdown()
+    assert got == {"/ok": 200, "/moved": 404, "/head": 200, "/none": 404, "/away": 302}
+    assert status_of("http://127.0.0.1:1/") is None
+
+
 def test_the_cli_waits_and_prints_the_file(capsys, tmp_path):
     from freefall.cli import _ui_test
 
@@ -347,6 +521,7 @@ def old_run(root, days, name=None, marker=True, extra=None):
     d.mkdir()
     (d / "001-press-7.png").write_bytes(b"x")
     (d / "final.png").write_bytes(b"x")
+    (d / "by-hand-H1.png").write_bytes(b"x")
     (d / ("run.json" if not marker else MARKER)).write_text(name if marker else json.dumps(dict(run_id=name, steps=[])))
     if extra:
         (d / extra).write_text("mine")

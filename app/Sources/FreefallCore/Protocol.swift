@@ -271,10 +271,17 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// Fork, Drive's scoped table: part of the web page, not of the browser around it.
+    public var web: Bool?
+    /// Fork, Drive's scoped table: where a web page's link leads (`AXPage.address`).
+    public var url: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
+                web: Bool? = nil, url: String? = nil) {
         self.n = n
+        self.web = web
+        self.url = url
         self.layer = layer
         self.enabled = enabled
         self.help = help

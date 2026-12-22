@@ -218,6 +218,16 @@ public final class Executor {
     static let caretUnplaced = "caret_unplaced: the caret did not move to the top of the message, so nothing was typed"
     static let pressUnverified = "press_unverified: the app did not confirm the press"
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
+    /// Fork: Stop, or the user's own input, ended the line this executor is on. Stop waits for the input queue
+    /// (`ClientSession.halt`), so every wait and read here asks. Set by the session for each line.
+    var stopRequested: () -> Bool = { false }
+    static let stoppedLine = "stopped"
+    /// Waits 20 ms; false: stop waiting, the line was ended.
+    func goesOn() -> Bool {
+        if stopRequested() { return false }
+        axTypeSleep(20_000)
+        return !stopRequested()
+    }
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -367,6 +377,8 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
             }
             let typed = readBack(cmd)
+            // The checks above can take a while: a Stop during them types nothing.
+            if stopRequested() { return ExecOutcome(ok: false, error: Self.stoppedLine, via: "none", planned: planned, cursor: cursor) }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -429,7 +441,7 @@ public final class Executor {
 
     static func body(_ node: AXNode) -> AXTextField {
         var f = AXTextField(node)
-        f.readValue = { bodyText(value: node.value, pieces: staticText(node)) }
+        f.readValue = { bodyText(value: node.timed { $0.value }, pieces: staticText(node)) }
         return f
     }
 
@@ -444,17 +456,19 @@ public final class Executor {
         func atTop(_ limit: Int) -> Bool? {
             var last: Bool?
             for _ in 0..<10 {
+                if stopRequested() { return false }
                 if let r = f.readRange() {
                     last = r.length == 0 && r.location <= limit
                     if last == true { return true }
                 }
-                axTypeSleep(20_000)
+                guard goesOn() else { return false }
             }
             return last
         }
         let limit = max(0, signature - 1)
         guard up() else { return Self.caretUnplaced }
         if atTop(limit) == false {
+            guard !stopRequested() else { return Self.stoppedLine }
             _ = f.setRange(NSRange(location: 0, length: 0))
             guard atTop(limit) == true else { return Self.caretUnplaced }
         }
@@ -471,13 +485,13 @@ public final class Executor {
     lazy var webField: () -> AXNode? = { [unowned self] in
         // Right after a click the page still names the field that had the focus before.
         for i in 0..<15 {
-            if let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).focused, node.isText,
+            if self.stopRequested() { return nil }
+            if let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).timed({ $0.focused }), node.timed({ $0.isText }),
                self.clickedAt.map({ p in node.frame?.contains(p) ?? true }) ?? true || i == 14 {
                 if i == 14 { self.clickedAt = nil }  // asked long enough: the focused field it is
                 return Self.inWebPage(node, pid: pid) ? node : nil
             }
-            if self.clickedAt == nil { return nil }
-            self.axTypeSleep(20_000)
+            if self.clickedAt == nil || !self.goesOn() { return nil }
         }
         return nil
     }
@@ -505,7 +519,7 @@ public final class Executor {
 
     /// A field's text: its value, else (a rich editor without one) the text inside it.
     static func fieldText(_ node: AXNode) -> String? {
-        let value = node.value
+        let value = node.timed { $0.value }
         if let value, !TypedText.clean(value).isEmpty { return value }
         return staticText(node)?.joined(separator: " ") ?? value
     }
@@ -514,11 +528,15 @@ public final class Executor {
         var parts: [String] = []
         var stack = Array(node.children.reversed())
         var seen = 0
-        while let n = stack.popLast(), seen < 200 {
+        // An app that hangs answers each read late: the whole walk gets half a second, so Stop never waits long.
+        let until = ProcessInfo.processInfo.systemUptime + 0.5
+        while let n = stack.popLast(), seen < 200, ProcessInfo.processInfo.systemUptime < until {
             seen += 1
-            if n.isSecure { continue }
-            if n.role == "AXStaticText", let v = n.value { parts.append(v) }
-            stack.append(contentsOf: n.children.reversed())
+            n.timed { n in
+                if n.isSecure { return }
+                if n.role == "AXStaticText", let v = n.value { parts.append(v) }
+                stack.append(contentsOf: n.children.reversed())
+            }
         }
         return parts.isEmpty ? nil : parts
     }
@@ -530,6 +548,10 @@ public final class Executor {
         var result = TypedText.Result.unchanged
         let polls = max(1, Int((driveSettleTimeout / 0.02).rounded()))
         for i in 0..<polls {
+            if stopRequested() {  // nobody reads this answer any more
+                out.observed["readback"] = "stopped"
+                return
+            }
             last = r.read()
             if let last { result = TypedText.check(r.text, before: r.before, after: last) }
             if result == .landed { break }
@@ -556,12 +578,13 @@ public final class Executor {
     static func inWebPage(_ node: AXNode, pid: pid_t) -> Bool {
         if FrontScope.shared.isBrowser(pid) { return true }
         var p: AXNode? = node
+        let until = ProcessInfo.processInfo.systemUptime + 0.5
         for _ in 0..<40 {
-            guard let n = p else { return false }
-            let role = n.role
+            guard let n = p, ProcessInfo.processInfo.systemUptime < until else { return false }
+            let (role, parent) = n.timed { ($0.role, $0.parent) }
             if role == "AXWebArea" { return true }
             if role == "AXWindow" || role == "AXApplication" { return false }
-            p = n.parent
+            p = parent
         }
         return false
     }
@@ -572,11 +595,11 @@ public final class Executor {
     func typeIntoWebField(_ text: String, node: AXNode, app: AXNode, pid: pid_t, mapping: Mapping?, axOnly: Bool,
                           focus: () -> Bool, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         func hasFocus() -> Bool {
-            var p = app.focused
+            var p = app.timed { $0.focused }
             for _ in 0..<12 {
-                guard let n = p else { return false }
+                guard let n = p, !stopRequested() else { return false }
                 if CFEqual(n.element, node.element) { return true }
-                p = n.parent
+                p = n.timed { $0.parent }
             }
             return false
         }
@@ -589,7 +612,9 @@ public final class Executor {
         return typeIntoElement(text, pid: pid, mapping: mapping, focus: {
             guard !already else { return true }
             guard focus() else { return false }
-            for _ in 0..<15 where !hasFocus() { axTypeSleep(20_000) }
+            for _ in 0..<15 where !hasFocus() {
+                guard goesOn() else { return false }
+            }
             guard hasFocus() else { return false }
             // Typing goes on after what is there, never into the middle of it. A message with a signature or a
             // quoted text below: the page's own place for the caret, or startOfBody.
@@ -605,7 +630,7 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
         do {
             for e in evs {
-                if let beforeKey, e.kind == .keyDown || e.kind == .unicode, !beforeKey() { throw TargetLeftFront() }
+                if e.kind == .keyDown || e.kind == .unicode, stopRequested() || beforeKey?() == false { throw TargetLeftFront() }
                 // Lock, log out and Force Quit chords reach loginwindow even when
                 // posted to one process: never, in any acting mode, however the
                 // keys were held. Nor system shortcuts where keys stay in the
@@ -995,18 +1020,22 @@ public final class Executor {
         return handlers.contains(front) ? front : nil
     }
 
+    /// The app that opens `target`. A link without a browser of its own: the default app for it, so the page
+    /// (or the draft of a mailto:) comes to the front instead of the app that was there.
+    static func opens(_ target: OpenTarget, handler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }) -> URL? {
+        switch target {
+        case .folder: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        case .app(let path): return URL(fileURLWithPath: path)
+        case .link(let url, let browser): return browser ?? handler(url)
+        }
+    }
+
     /// Fork (carlos/drive-10x): macOS may refuse `activates` from a process that is not itself active
     /// (a menu-bar app, the headless client), so the opened app stayed behind the terminal and Drive
     /// typed into the wrong app. Ask the app itself to come forward through accessibility
     /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
     static func bringForward(_ target: OpenTarget) {
-        let bundle: String?
-        switch target {
-        case .folder: bundle = "com.apple.finder"
-        case .app(let path): bundle = Bundle(path: path)?.bundleIdentifier
-        case .link(_, let browser): bundle = browser.flatMap { Bundle(url: $0)?.bundleIdentifier }
-        }
-        guard let id = bundle else { return }
+        guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return }
         for _ in 0..<20 {  // up to 1 s for a launching app to appear
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
                 if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
@@ -1041,6 +1070,9 @@ public final class Executor {
         return false
     }
 
+    /// Replaceable in tests.
+    var browserInFront: (URL) -> URL? = { Executor.frontBrowser(for: $0) }
+
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
@@ -1074,7 +1106,8 @@ public final class Executor {
                 } else if mode == .drive, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     // Fork (carlos/drive-10x): a web page opens in the browser in front (the one the task is
                     // using, Safari when the task says Safari), not always in the default browser.
-                    browser = Executor.frontBrowser(for: url)
+                    // With no browser in front, name the default one: it is then brought forward by name.
+                    browser = browserInFront(url) ?? defaultHandler(url)
                 }
                 target = .link(url: url, browser: browser)
             } else {

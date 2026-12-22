@@ -151,9 +151,9 @@ def test_new_text_starts_a_new_message_and_old_text_does_not():
     once.typed_text("a@b.c")
     once.typed_text("One")
     once.ran(SEND, None)
-    once.typed_text("a@b.c")
+    once.typed_text("a@b.c", FIELD)
     assert once.refuses(SEND)
-    once.typed_text("Two")
+    once.typed_text("Two", FIELD)
     assert once.refuses(SEND) is None
     once.ran(SEND, None)
     assert once.refuses(SEND)

@@ -31,6 +31,37 @@ def test_named_app(task, app):
     assert scope.named_app(task, APPS) == app
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "click on Home, then on Contact",
+        "click on News",
+        'Click on "News" and read the first line',
+        "open the menu, press on Maps and tell me the address",
+        "On the website, go to News and then to Contacts",
+        "klik on Home",
+        "scroll down to News",
+    ],
+)
+def test_the_name_of_a_click_target_opens_no_app(task):
+    assert scope.named_app(task, [*APPS, "Home", "News", "Contacts", "Maps"]) is None
+
+
+@pytest.mark.parametrize(
+    "task, app",
+    [
+        ("click Send in Mail", "Mail"),
+        ("open News and read the first line", "News"),
+        ("switch to Notes and write hello", "Notes"),
+        ("click on the red button in Notes", "Notes"),
+        ("on Chrome, click on Home", "Google Chrome"),
+        ("click on News in Chrome", "Google Chrome"),
+    ],
+)
+def test_an_app_is_still_named(task, app):
+    assert scope.named_app(task, [*APPS, "Home", "News"]) == app
+
+
 def test_note_says_what_is_shown():
     assert "Shown now: TextEdit." in scope.note({"windows": 1, "app": "TextEdit"})
     assert "No window is shown" in scope.note({"windows": 0}) and "No window" in scope.note({})
@@ -114,3 +145,13 @@ def test_a_live_cli_run_shows_only_the_front_window():
     assert [w[0] for w in front_windows([chat, menu, far, page, mail], 10)] == [4, 2]
     assert front_windows([chat, page], None) == [] == front_windows([chat, page], 30)
     assert front_windows([row(2, 10, "Report", alpha=0.0)], 10) == []
+
+
+def test_a_link_tells_where_it_leads_and_that_it_is_on_the_page():
+    from freefall.elements import parse_table
+
+    el = dict(n=1, role="AXLink", title="Hours", x=1, y=1, w=5, h=5)
+    rows = [dict(el, web=True, url="https://x.io/hours"), dict(el, n=2, web="yes", url="javascript:pay()"), dict(el, n=3)]
+    t = parse_table(dict(table="t", frame_seq=1, frame=[9, 9], elements=rows)).elements
+    assert (t[1]["web"], t[1]["url"]) == (True, "https://x.io/hours")
+    assert not ({"web", "url"} & (t[2].keys() | t[3].keys()))

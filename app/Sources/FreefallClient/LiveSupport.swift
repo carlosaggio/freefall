@@ -51,15 +51,16 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000,
-                                frontWindowOnly: Bool = false) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, frontWindowOnly: frontWindowOnly)
+                                frontWindowOnly: Bool = false, shown: [ScopeWindow]? = nil) -> (String?, [AXElementInfo]) {
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, frontWindowOnly: frontWindowOnly, shown: shown)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
+    /// each listed element with its AX handle. `shown`: the windows Drive's picture holds; a dialog or menu
+    /// of the app outside them is not read. Only then the web page's links say where they lead.
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
-                        frontWindowOnly: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
+                        frontWindowOnly: Bool = false, shown: [ScopeWindow]? = nil) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
@@ -73,20 +74,26 @@ public enum AXSearch {
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.
-        let transient = transientRoots(root, windows: windows)
+        let transient = transientRoots(root, windows: windows).filter { c in
+            guard let shown else { return true }
+            guard let f = c.node.frame else { return false }
+            return DriveScope.shows(container: ScopeFocus(x: Double(f.minX), y: Double(f.minY), w: Double(f.width), h: Double(f.height), title: c.node.title),
+                                    menu: c.layer == "menu", inFront: front.map { isInside(c.node, $0) } ?? false, shown: shown)
+        }
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        var stack: [(AXNode, String, String, String?, Bool, Bool)] = windows.map { ($0, "", "", nil, false, false) }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true,
+                                                shown != nil && WebPage.webArea(above: $0.node) != nil) }
         var seen = 0
         // Unnamed row controls (System Settings' switches) waiting for the label beside them.
         var unlabelled: [(AXNode, AXElementInfo)] = []
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        while let (n, ancestor, dialog, inherited, isRoot, inPage) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
@@ -95,6 +102,7 @@ public enum AXSearch {
             let role = n.role, subrole = n.subrole
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
+            let web = inPage || (shown != nil && role == "AXWebArea")
             let title = n.title, label = n.label
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
@@ -111,11 +119,12 @@ public enum AXSearch {
                                                  id: id.nilIfEmpty, value: value.nilIfEmpty,
                                                  x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
                                                  help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                                 dialog: dialog.nilIfEmpty, layer: layer)))
+                                                 dialog: dialog.nilIfEmpty, layer: layer, web: web ? true : nil,
+                                                 url: web && role == "AXLink" ? WebPage.link(n) : nil)))
                 } else if ElementContext.rowControls.contains(role) {
                     unlabelled.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), value: value.nilIfEmpty,
                                                         x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
-                                                        dialog: dialog.nilIfEmpty, layer: layer)))
+                                                        dialog: dialog.nilIfEmpty, layer: layer, web: web ? true : nil)))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -123,7 +132,7 @@ public enum AXSearch {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false, web) })
             }
         }
         if !unlabelled.isEmpty {
@@ -139,6 +148,17 @@ public enum AXSearch {
             }
         }
         return (a.localizedName, out)
+    }
+
+    /// `n` is `window` or in it.
+    static func isInside(_ n: AXNode, _ window: AXNode) -> Bool {
+        var p: AXNode? = n
+        for _ in 0..<40 {
+            guard let c = p else { return false }
+            if CFEqual(c.element, window.element) { return true }
+            p = c.parent
+        }
+        return false
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply

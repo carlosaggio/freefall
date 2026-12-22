@@ -92,7 +92,7 @@ import Testing
                              captured: 0.5, app: "TextEdit")
         #expect(try keys(meta).isSubset(of: known("FrameMeta")))
         let el = AXElementInfo(role: "AXButton", title: "Go", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: false,
-                               help: "Go there", ancestor: "Toolbar", dialog: "Delete it?")
+                               help: "Go there", ancestor: "Toolbar", dialog: "Delete it?", web: true, url: "https://x.io/a")
         #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true, app: "Safari",
                                     page: AXPage(url: "https://x.io/", title: "X"))).isSubset(of: known("AXElements")))
         #expect(try keys(el).isSubset(of: known("AXElement")))

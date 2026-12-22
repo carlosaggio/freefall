@@ -32,12 +32,63 @@ PAY_REASON = "pays:"
 # Payment words, English and Bahasa Indonesia (Carlos's languages), plus the common European ones.
 PAYMENT = re.compile(
     r"\b(pay|pays|paying|payment|paypal|purchase|purchases|buy|buying|checkout|check out|place (?:the |your |my )?order"
-    r"|order now|confirm (?:the |your )?order|transfer (?:the |some )?(?:money|funds)|wire (?:money|funds)|send money"
+    r"|confirm (?:the |your )?order|transfer (?:the |some )?(?:money|funds)|wire (?:money|funds)|send money"
     r"|subscribe|subscription|upgrade (?:the |your |my )?plan|top ?up|donate"
     r"|bayar|pembayaran|beli|membeli|checkout|transfer uang|langganan"
     r"|kaufen|bezahlen|zahlen|acheter|payer|comprar|pagar|acquista|pagare)\b",
     re.I,
 )
+
+
+ORDERS = re.compile(r"\b(?:order|book|buy) (?:it |this )?now\b|\bpesan sekarang\b", re.I)  # in a task's words
+# What a button or link that orders or pays is called, from its first word on. "Order history", "Sort order"
+# and "Order before 9 am" are none; plain text on the page never is.
+_WHAT = r"(?: (?:my|your|the|this|an?|and pay))*"
+_THING = r"(?:orders?|booking|purchase|payment|reservation)"
+ORDER_CONTROL = re.compile(
+    rf"^(?:(?:submit|complete|finish|confirm|place|send|make|review and place){_WHAT} {_THING}\b"
+    r"|(?:order|book|buy|reserve|pay|donate|subscribe)(?: (?:it|this|online|and pay))? now\b(?! and (?:get|save|receive))"
+    r"|(?:order|book|continue|proceed|go) (?:and|to) (?:pay|payment|check ?out)\b"
+    r"|(?:order|book) (?:it|this|online)$|order$"
+    r"|(?:pay|buy|purchase|check ?out|beli|kaufen|bezahlen|payer|acheter|pagar|comprar)(?: (?:\d|with\b|securely|and\b).*)?$"
+    r"|(?:pesan|beli|bayar|booking) (?:sekarang|langsung)\b|(?:buat|kirim|konfirmasi|selesaikan) (?:pesanan|pembayaran|pembelian)\b"
+    r"|bayar\b|lanjut(?:kan)? (?:ke )?pembayaran\b"
+    r"|(?:jetzt )?(?:(?:kosten|zahlungs)pflichtig )?(?:bestellen|buchen)$|bestellung (?:abschicken|abschließen|aufgeben)\b|zur kasse\b"
+    r"|commander$|(?:commander|réserver) maintenant\b|(?:passer|valider|confirmer)(?: la| ma)? commande\b"
+    r"|(?:finalizar|concluir|confirmar|completar|hacer|fazer|realizar|enviar)(?: el| la| o| a| su| tu| seu| mi)? (?:compra|pedido|reserva|pago|pagamento)\b"
+    r"|(?:pedir|comprar|reservar) (?:ahora|agora|já)\b"
+    r"|(?:ordina|acquista|prenota)(?: ora)?$|(?:nu |direct )?(?:bestellen|afrekenen)$|bestelling plaatsen\b)",
+    re.I,
+)
+_CONTROL = re.compile(r'^(?:button|link|menubutton|menuitem|popupbutton)\b[^"]*"(.*)"\s*$', re.I | re.S)
+
+
+def order_control(name: str) -> bool:
+    """A button or link of this name orders or pays."""
+    return bool(ORDER_CONTROL.search(_plain(name))) or pays(name)
+
+
+CONTROL_ROLES = frozenset({"AXButton", "AXLink", "AXMenuButton", "AXMenuItem", "AXPopUpButton"})
+
+
+def payment_control(els: list[dict]) -> dict | None:
+    """The button or link among `els` that orders or pays (never plain text that says so), or None."""
+    from ..commands import element_names
+
+    for el in els:
+        if el.get("role") in CONTROL_ROLES and any(ORDER_CONTROL.search(_plain(n)) for n in element_names(el)):
+            return el
+    return None
+
+
+def _plain(name: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]+", " ", normalize(name or "").replace("_", " ")).split())
+
+
+def pays_target(target: str) -> bool:
+    """`target`: an element as commands.element_describe writes it (`button "Order now"`)."""
+    m = _CONTROL.match(target or "")
+    return pays(target) or bool(m and order_control(m[1]))
 
 
 def pays(text: str) -> bool:
@@ -80,11 +131,11 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
         return False
     if reason.startswith("risk ") and not (backend or "local").startswith("local"):
         return False
-    if pays(line) or (target and pays(target)) or pays(reason):
+    if pays(line) or (target and pays_target(target)) or pays(reason):
         return False
     if line.lstrip().startswith(("type", "paste")) and names_credentials(line):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only
     blind = not target or any(b in reason for b in BLIND)
-    if blind and pays(drop_prohibitions(f"Task: {task or ''}")):
+    if blind and (pays(wanted := drop_prohibitions(f"Task: {task or ''}")) or ORDERS.search(wanted)):
         return False
     return True

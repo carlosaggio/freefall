@@ -21,11 +21,11 @@ public enum ElementReader {
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit,
-                             frontWindowOnly: Bool = false)
+                             frontWindowOnly: Bool = false, shown: [ScopeWindow]? = nil)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
         let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000,
-                                          frontWindowOnly: frontWindowOnly)
+                                          frontWindowOnly: frontWindowOnly, shown: shown)
         let host = app?.processIdentifier
         let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
             guard let snap = snapshot(node, host: host) else { return nil }

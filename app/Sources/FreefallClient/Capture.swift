@@ -750,7 +750,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let seen = plan.numbers.intersection(scopeLive)
             // `windows` says only whether one is shown: a tooltip or a suggestion list is no new screen to plan on.
             send(jpeg, width: width, height: height, changed: changed, area: area, windows: seen.isEmpty ? 0 : 1, captured: captured,
-                 shown: seen, app: plan.pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName })
+                 shown: seen, app: plan.pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? DriveScope.promptOwner(plan, seen: seen))
             return
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
