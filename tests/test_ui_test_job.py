@@ -326,7 +326,10 @@ def test_an_ordering_control_is_never_pressed(monkeypatch, tmp_path, name, line)
     assert [i["control"] for i in fb["check_by_hand"]] == [name]
 
 
-@pytest.mark.parametrize("name", ["Order history", "Sort order"])
+@pytest.mark.parametrize(
+    "name",
+    ["Order history", "Sort order", "Send payment reminder", "Send order confirmation", "Submit purchase request", "Payment methods"],
+)
 def test_a_control_about_orders_is_pressed(monkeypatch, tmp_path, name):
     _, fb, sent, _ = refused_run(monkeypatch, tmp_path, [["press #1"], ['done "ok"']], grey, els=[name, "Hours"])
     assert "press #1" in sent and fb["check_by_hand"] == []
@@ -400,89 +403,78 @@ def web(role, name, url=None, **kw):
 
 
 def test_the_report_lists_every_control_that_was_not_tried(monkeypatch, tmp_path):
-    asked = []
-
-    def fetch(url):
-        asked.append(url)
-        return {"https://x.io/gone": 404, "https://x.io/hours": 200}.get(url, 500)
-
-    monkeypatch.setattr("freefall.skydive.link_check.status_of", fetch)
     els = [
         web("AXLink", "Menu", "https://x.io/menu"),
         web("AXLink", "Order now", "https://x.io/order-now.html"),
         web("AXLink", "Hours", "https://x.io/hours"),
-        web("AXLink", "Old news", "https://x.io/gone"),
         web("AXButton", "Subscribe to news"),
         web("AXButton", "Show map"),
         web("AXLink", "Partner", "https://other.example/a"),
         web("AXLink", "Log out", "https://x.io/logout"),
-        web("AXLink", "Basket", "https://x.io/basket?~0a1b2c3d"),
+        web("AXButton", "Print", enabled=False),
         dict(role="AXButton", title="Reload"),  # the browser's own
     ]
-    run, fb, sent, _ = refused_run(monkeypatch, tmp_path, [["press #6"], ['done "1 page"']], grey, els=els)
+    run, fb, sent, _ = refused_run(monkeypatch, tmp_path, [["press #5"], ['done "1 page"']], grey, els=els)
     [page] = fb["pages"]
     left = {c["control"]: c["result"] for c in page["not_tried"]}
-    assert set(left) == {"Order now", "Hours", "Old news", "Subscribe to news", "Partner", "Log out", "Basket"}
+    assert set(left) == {"Order now", "Hours", "Subscribe to news", "Partner", "Log out", "Print"}
     assert left["Order now"] == left["Subscribe to news"] == left["Log out"] == "not pressed: check by hand"
-    assert "200" in left["Hours"] and "404" in left["Old news"] and "another site" in left["Partner"]
-    assert sorted(asked) == ["https://x.io/gone", "https://x.io/hours"]  # no payment, sign-out, query or other site
-    assert [(f["page"], "Old news" in f["finding"], "404" in f["finding"]) for f in fb["findings"]] == [("menu", True, True)]
-    assert [i["control"] for i in fb["check_by_hand"]] == ["Order now", "Subscribe to news", "Log out"]
+    assert left["Hours"] == "not pressed" and "another site" in left["Partner"] and "disabled" in left["Print"]
+    assert [i["control"] for i in fb["check_by_hand"]] == ["Order now", "Subscribe to news", "Log out"] and fb["findings"] == []
     md = open(run["folder"] + "/feedback.md").read()
     assert "## Not tried" in md and "Order now" in md and "Partner" in md
 
 
-def test_a_refused_link_is_listed_and_never_fetched(monkeypatch, tmp_path):
-    asked = []
-    monkeypatch.setattr("freefall.skydive.link_check.status_of", lambda url: asked.append(url) or 200)
+def test_a_refused_link_is_listed_once(monkeypatch, tmp_path):
     els = [web("AXLink", "Order now", "https://x.io/order-now.html"), web("AXLink", "Hours", "https://x.io/hours")]
     _, fb, _, _ = refused_run(monkeypatch, tmp_path, [["press #1"], ['done "1 page"']], grey, els=els)
-    assert asked == ["https://x.io/hours"]
     assert [c["control"] for c in fb["pages"][0]["not_tried"]] == ["Order now", "Hours"]
     assert [(i["control"], i["tries"]) for i in fb["check_by_hand"]] == [("Order now", 1)]
 
 
-def test_slow_links_never_hold_up_the_report(monkeypatch, tmp_path):
-    from freefall.skydive import link_check
+def test_no_code_asks_a_site_for_its_links():
+    """A link can change something, or leave the site: only the planner's own presses open one."""
+    import importlib.util
 
-    monkeypatch.setattr(link_check, "FINISH_S", 0.3)
-    monkeypatch.setattr(link_check, "status_of", lambda url: time.sleep(2) or 200)
-    els = [web("AXLink", "Hours", "https://x.io/hours")]
-    t = time.monotonic()
-    _, fb, _, _ = refused_run(monkeypatch, tmp_path, [['done "1 page"']], grey, els=els)
-    assert "gave no answer" in fb["pages"][0]["not_tried"][0]["result"] and time.monotonic() - t < 6
+    from freefall.skydive import ui_test
+
+    assert importlib.util.find_spec("freefall.skydive.link_check") is None and not hasattr(ui_test.UITest, "check_links")
+    assert "press every ordinary link" in ui_test.TEST_HINT.lower()
 
 
-def test_link_status_of_a_real_server():
-    import http.server
-    import threading
+# ------------------------------------------------- S3: a page that can order takes no Return
+PAYS = [
+    web("AXTextField", "Name"),
+    web("AXSearchField", "Find a product"),
+    web("AXButton", "Place order"),
+    dict(role="AXTextField", title="Address and search bar"),
+]
 
-    from freefall.skydive.link_check import status_of
 
-    class Site(http.server.BaseHTTPRequestHandler):
-        def do_HEAD(self):
-            code = {"/ok": 200, "/moved": 302, "/head": 405, "/away": 302}.get(self.path, 404)
-            self.send_response(code)
-            if code == 302:
-                self.send_header("Location", "/none" if self.path == "/moved" else "http://127.0.0.1:1/elsewhere")
-            self.end_headers()
+@pytest.mark.parametrize(
+    "lines, goes_out",
+    [
+        (["focus #1", "press return"], False),
+        (["focus #1", "press enter"], False),
+        (["press return"], False),  # nobody knows what has the focus
+        (['type #1 "Ana\\n"'], False),
+        (['type #2 "bread\\n"'], True),
+        (["focus #2", "press return"], True),
+        (["focus #4", "press return"], True),
+        (['type #1 "Ana"'], True),
+    ],
+)
+def test_no_return_in_a_form_that_can_order(monkeypatch, tmp_path, lines, goes_out):
+    """Nothing was refused before: the button is only there."""
+    run, fb, sent, _ = refused_run(monkeypatch, tmp_path, [*[[x] for x in lines], ['done "ok"']], grey, els=PAYS)
+    assert (lines[-1] in sent) is goes_out and run["status"] == "done", sent
+    assert [i["control"] for i in fb["check_by_hand"]] == ["Place order"]
 
-        def do_GET(self):
-            self.send_response(200 if self.path == "/head" else 404)
-            self.end_headers()
 
-        def log_message(self, *a):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        base = f"http://127.0.0.1:{server.server_port}"
-        got = {p: status_of(base + p) for p in ("/ok", "/moved", "/head", "/none", "/away")}
-    finally:
-        server.shutdown()
-    assert got == {"/ok": 200, "/moved": 404, "/head": 200, "/none": 404, "/away": 302}
-    assert status_of("http://127.0.0.1:1/") is None
+def test_return_goes_out_where_nothing_orders(monkeypatch, tmp_path):
+    lines = [["focus #1"], ["press return"], ['done "ok"']]
+    _, _, sent, _ = refused_run(monkeypatch, tmp_path, lines, grey, els=[*PAYS[:2], web("AXLink", "Order history")])
+    assert "press return" in sent
 
 
 def test_the_cli_waits_and_prints_the_file(capsys, tmp_path):

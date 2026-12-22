@@ -370,9 +370,9 @@ def guard_app_of(opened):
 
 def in_front(app: str, front: str) -> bool:
     """Fork: strict form of same_app for Drive's bring-forward (no Finder wildcard)."""
-    a = app.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a)
+    from ..skydive.task_apps import same
+
+    return same(front, app)
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -595,6 +595,7 @@ class Brain:
         from ..skydive.send_once import SendOnce
 
         self.sends = SendOnce()
+        self._send_t: float | None = None  # when a Send ran: the next picture shows what came of it
         self._unsure_t: float | None = None  # when a typed text came back unconfirmed: no Send before a new look
         self._target_changes = 0  # Drive: clicks refused in a row because their target changed
         self.takeover = (
@@ -1454,9 +1455,18 @@ class Brain:
         cmd = self._snap(cmd)
         if self.ui_test is not None and not self.cfg.dry_run and cmd.verb in MUTATING:
             # Fork: a control this UI test was refused stays refused by every route, before the gate.
+            focus = self.client_focus() or self.sends.field
             known, unclear = self.ui_test.refused.reaches(
-                cmd, self._elements_under(cmd), self.client_focus() or self.sends.field, self.ui_test.checklist.current
+                cmd, self._elements_under(cmd), focus, self.ui_test.checklist.current
             )
+            if known is None and not unclear and self.table is not None:
+                pay = self.ui_test.refused.may_submit(cmd, focus, list(self.table.elements.values()))
+                if pay is not None:
+                    if assessment is not None:
+                        assessment.cancel()
+                    await self.gate.finalize(cmd, Verdict("deny", "Return may submit an order in this UI test"))
+                    self._carry_on_refused(cmd, timing, self.ui_test.refuse(cmd, pay, "Return in a field may press it", frame.jpeg))
+                    return
             if known is not None or unclear:
                 if assessment is not None:
                     assessment.cancel()
@@ -1570,6 +1580,8 @@ class Brain:
             why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
             timing.extra["revisit"] = why is not None
         if why:
+            if self.learning is not None:
+                self.learning.unclean()
             if await self._replans_refusal(cmd, timing, frame, why):
                 return
             timing.dispatched_t = self.clock.now()
@@ -1592,7 +1604,7 @@ class Brain:
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
         if self.apps is not None and cmd.verb in MUTATING:
-            self.apps.acting(cmd, self._elements_under(cmd), self.clock.now())
+            self.apps.acting(cmd, target_el, self.clock.now())
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
@@ -1648,9 +1660,10 @@ class Brain:
                 self.sends.acted(cmd, target_el, self.frontmost_app())
             if cmd.verb in ("type", "el_type", "paste"):
                 into = target_el or self.client_focus() or self.sends.field
-                self.sends.typed_text(cmd.args.get("text", ""), into, chat, res.error)
+                self.sends.typed_text(cmd.args.get("text", ""), into, chat, res.error, self.task)
             if sending:
                 self.sends.ran(send_el, res.error)
+                self._send_t = self.clock.now()
         if res.error is None and cmd.verb in MUTATING:
             self._target_changes = 0
         if self.ui_test is not None and res.error is None and cmd.verb in MUTATING:
@@ -1664,6 +1677,8 @@ class Brain:
             self._ran.append(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
+        if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
+            self.learning.unclean(res.error is None)
         if self.learning is not None and res.error is None and cmd.verb in MUTATING:
             hit = self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" and "x" in cmd.args else None
             self.learning.acknowledge(cmd, hit)
@@ -1702,10 +1717,12 @@ class Brain:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
+                opener = res.opened_app or guard_app_of(cmd.args["text"])
             else:
                 self._opened = res.opened_app or cmd.args["text"]
-                if self.apps is not None and res.opened_kind != "url":
-                    self.apps.own(guard_app_of(self._opened))
+                opener = "Finder" if res.opened_kind == "folder" else guard_app_of(self._opened)
+            if self.apps is not None and not (self.takeover is not None and self.takeover.moved()):
+                self.apps.own(opener)
             if self._drive() and (app := guard_app_of(self._opened)) is not None:
                 # Fork: Drive acts on the app in front, so the next line waits until the opened app is.
                 if not await self._wait_front(app, 1.0):
@@ -1750,7 +1767,7 @@ class Brain:
                 return False
             await asyncio.sleep(0.05)
 
-    async def _activate(self, app: str | None, frame: Frame | None, force: bool = False) -> bool:
+    async def _activate(self, app: str | None, frame: Frame | None) -> bool:
         """Fork (Drive): bring `app` forward the way the model would (`open "App"`, which activates it in
         Drive), then wait until the client reports it frontmost. True when it is in front."""
         from ..skydive import guard
@@ -1758,7 +1775,7 @@ class Brain:
         if not app or not self._drive() or self._stopping():
             return False
         front = self.frontmost_app()
-        if front and in_front(app, front) and not force:
+        if front and in_front(app, front):
             return True
         parsed = parse_line(f"open {quote(app)}")
         cmd = getattr(parsed, "command", parsed)
@@ -1867,7 +1884,7 @@ class Brain:
             from ..skydive.send_once import is_chat
 
             text = str(cmd.args.get("text") or "") if cmd.verb in ("type", "el_type") else ""
-            if (sent := self.sends.refuses(send_el, text, is_chat(self.frontmost_app()))) is not None:
+            if (sent := self.sends.refuses(send_el, text, is_chat(self.frontmost_app()), self.task)) is not None:
                 return sent
             if self._unsure_t is not None:
                 return LOOK_BEFORE_SEND
@@ -2119,9 +2136,6 @@ class Brain:
 
     async def _finish_shots(self, status: str, summary: str = "") -> None:
         if self.ui_test is not None:
-            if status not in ("stopped", "error"):  # a stop never waits for a web server
-                with suppress(Exception):
-                    await self.ui_test.check_links()
             with suppress(Exception):
                 self.print(f"feedback: {self.ui_test.save(status, summary)}")
         if self.shots is None:
@@ -2361,6 +2375,9 @@ class Brain:
                 images = []
                 context += "\n" + TEXT_ONLY_NOTE
             self._log("ax_first", image=need, why=why)
+        if self._send_t is not None and frame.t > self._send_t:
+            self._send_t = None
+            self.sends.looked()
         if self._unsure_t is not None and frame.t > self._unsure_t:
             self._unsure_t = None  # this turn's picture was taken after the unconfirmed text
         self.feedback = []
@@ -2456,6 +2473,8 @@ class Brain:
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    if self.learning is not None:
+                        self.learning.unclean()
                     rejected = True
                     continue
                 n_cmds += 1
@@ -2985,7 +3004,7 @@ class Brain:
 
         if self.apps is not None:
             return
-        self.apps = TaskApps(self.ring, self.elements)
+        self.apps = TaskApps(self.ring)
         self.ring = TaskFrames(self.apps)
         if self.elements is not None:
             self.elements = TaskElements(self.elements, self.apps)
@@ -3002,8 +3021,17 @@ class Brain:
         app, last = a.names[-1], a.raw.seq
         if (f := self._last_own) is not None:
             app = f
-        await self._activate(app, self.ring.newest(), force=True)
-        return await a.raw.wait_for(lambda f: f.seq > last and bool(f.meta.get("app")) and a.belongs(f), BACK_WAIT_S) is not None
+        try:
+            async with asyncio.timeout(BACK_WAIT_S):
+                res = await self.executor.execute(parse_line(f"open {quote(app)}"), self.ring.newest())
+                self._log("bring_back", app=app, error=res.error)
+                if res.error is not None:
+                    return False
+                self._note_focus_moved()
+                await a.raw.wait_for(lambda f: f.seq > last and bool(f.meta.get("app")) and a.belongs(f), BACK_WAIT_S + 1)
+                return True
+        except TimeoutError:
+            return False
 
     async def _keep_to_task(self) -> str | None:
         """Fork: before a turn, is the task's app in front? If not: bring it back once, else the reason to

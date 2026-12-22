@@ -2,15 +2,16 @@
 
 After a line that sends (a click, press, Return or Space on a Send control, cmd+return, Return in a chat
 app) ran, or may have run (the client could not tell), another Send in the same task is refused until the
-task has written a new message:
+task has typed, in a field that is no search or address field,
 
-- text it had not typed before, in a field that is no search or address field. The same text with other
-  spaces, capitals or punctuation is the same text, and so is text that came back unconfirmed;
-- or the same text to someone else: another conversation was chosen since.
+- text it had not typed before: one changed word makes a new message. The same letters with other spaces,
+  capitals or punctuation, or a part of what was typed, are the same text;
+- or any text to somebody this task has not written to (chat apps only): a conversation row in the list left
+  of the message field was chosen, or a name from the task was looked up in the search field. Only the name
+  counts. When it is not clear who was chosen, it is nobody new.
 
-When the first Send may not have worked (the client could not tell), the new text must also be in a new
-message: Compose, Reply, cmd+n or another conversation. Everything else goes on, so the planner can look
-for the message in Sent instead of pressing Send again.
+When the first Send may not have worked, nothing typed before the planner has seen a newer picture counts.
+Everything else goes on, so the planner can look for the message in Sent instead of pressing Send again.
 
 One exception: a Send inside a sheet or dialog that the first Send opened ("Send without a subject?")
 runs once, because it answers the first one rather than repeating it.
@@ -19,7 +20,6 @@ runs once, because it answers the first one rather than repeating it.
 from __future__ import annotations
 
 import re
-from difflib import SequenceMatcher
 
 from ..commands import Command, element_name
 from .guard import SEND_APPS
@@ -69,13 +69,8 @@ SEARCHES = re.compile(
     re.I,
 )
 OPERATOR = re.compile(r"^\s*(?:in|is|has|label|from|to|subject|before|after|filename)\s*:\s*\S", re.I)
-NEW_MESSAGE = re.compile(
-    r"^(?:compose|new (?:message|mail|e-?mail|chat|conversation)|reply(?: all)?|forward|write(?: message)?|tulis|balas"
-    r"|balas semua|teruskan|pesan baru|chat baru|escrever|responder(?: a todos)?|encaminhar|nova mensagem|redactar)\b",
-    re.I,
-)
 FIELD_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
-_PERSON_ROLES = frozenset({"AXRow", "AXCell", "AXStaticText", "AXLink", "AXButton", "AXGroup", "AXRadioButton"})
+_PART = 8  # letters: a shorter text inside an earlier one ("ok" in "book") is no part of it
 _CHAT_APPS = SEND_APPS - {"mail", "outlook"}
 _UNCONFIRMED = ("type_unverified", "type_joined")
 
@@ -97,20 +92,18 @@ def _letters(text: str) -> str:
     return "".join(c for c in (text or "").casefold() if c.isalnum())
 
 
-def _same_text(a: str, b: str) -> bool:
-    """`a` and `b` (letters and digits only) are one text, perhaps typed again with a small change."""
-    if a == b:
-        return True
-    if min(len(a), len(b)) >= 8 and (a in b or b in a):
-        return True
-    if [c for c in a if c.isdigit()] != [c for c in b if c.isdigit()]:
-        return False
-    return SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.85
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def _person(name: str) -> str | None:
+    """The name in a conversation row ("Ana Pratiwi, see you at nine, 10:24"), or None."""
+    return re.split(r"[,\n\d]|\bunread\b", re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", name))[0].strip() or None
 
 
 def _same_person(a: str, b: str) -> bool:
-    x, y = (set(re.findall(r"\w+", s.casefold())) for s in (a, b))
-    return bool(x and y) and (x <= y or y <= x)
+    x, y = _words(a), _words(b)
+    return x <= y or y <= x
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -125,14 +118,15 @@ class SendOnce:
     def __init__(self) -> None:
         self.typed: list[str] = []  # letters of every text typed into an ordinary field, confirmed or not
         self.sent = False
-        self.unsure = False  # the last Send came back with an error that may have been a success
+        self.unsure = False  # the last Send may have been a success, and nobody has looked since
         self.new_text = False
         self.first_in_sheet = False
         self.answered = False  # the one follow-up dialog's Send ran
-        self.new_message = False  # Compose, Reply or cmd+n since the last Send
         self.field: dict | None = None  # the field the task last clicked, focused or typed in
-        self.person: str | None = None  # the conversation it last chose
-        self.sent_to: str | None = None
+        self.searched: str | None = None  # what the search field holds, until something is chosen
+        self._chosen: list[dict | str] = []  # rows and names chosen since text was last typed
+        self.person: str | None = None  # who gets the message, None when it is not clear
+        self.sent_to: list[str | None] = []
 
     def is_send(
         self, cmd: Command, el: dict | None, app: str | None, task: str, focus: dict | None = None, visible: bool = False
@@ -157,9 +151,11 @@ class SendOnce:
             return is_chat(app) and len(keys) == 1
         return front == "mail" and keys == {"cmd", "shift", "d"}
 
-    def refuses(self, el: dict | None, text: str = "", chat: bool = False) -> str | None:
+    def refuses(self, el: dict | None, text: str = "", chat: bool = False, task: str = "") -> str | None:
         """Why this Send must not run, or None. Call only for a line `is_send` names; `text`: what the line
         itself types before it sends."""
+        if text and chat:
+            self._choose(el or self.field, text, task)
         if not self.sent or self.new_text or (text and self._unlocks(text, el or self.field, chat)):
             return None
         if _in_sheet(el) and not self.first_in_sheet and not self.answered:
@@ -174,51 +170,86 @@ class SendOnce:
             self.answered = True
         else:
             self.first_in_sheet, self.answered = _in_sheet(el), False
-        self.sent, self.new_text, self.new_message = True, False, False
-        self.unsure, self.sent_to = bool(error), self.person
+        self.sent, self.new_text, self.unsure = True, False, bool(error)
+        self.sent_to.append(self.person)
+
+    def looked(self) -> None:
+        """The planner has a picture taken after the last Send."""
+        self.unsure = False
 
     def acted(self, cmd: Command, el: dict | None, app: str | None = None) -> None:
-        """Any other line that ran: does it start a new message, choose a person or move to another field?"""
+        """Any other line that ran: does it choose a person or move to another field?"""
         if cmd.verb == "open":
             self.field = None
-            self.new_message |= str(cmd.args.get("text") or "").lower().startswith("mailto:")
         elif cmd.verb == "press":
             keys = _keys(cmd)
-            self.new_message |= keys == {"cmd", "n"}
-            if "tab" in keys or keys & {"cmd", "ctrl"} or keys == {"/"}:
+            if keys & {"return", "enter"} and is_search(self.field):
+                self._looked_up()
+            if keys & {"tab", "cmd", "ctrl"} or keys == {"/"}:
                 self.field = None  # the focus may be elsewhere now
         elif cmd.verb in ("click", "double", "el_press", "el_focus", "el_type"):
             self.field = el if el and (el.get("role") in FIELD_ROLES or cmd.verb == "el_focus") else None
-            name = element_name(el) if el else ""
-            if cmd.verb in ("el_focus", "el_type") or not name or send_name(name) or self.field is not None:
+            if cmd.verb in ("el_focus", "el_type") or not el or self.field is not None or not is_chat(app):
                 return
-            if NEW_MESSAGE.search(name):
-                self.new_message = True
-            elif el.get("role") in _PERSON_ROLES and (is_chat(app) or el.get("role") in ("AXRow", "AXCell")):
-                self.person = name
+            if el.get("role") in ("AXRow", "AXCell"):
+                self._chosen.append(el)
+            elif self.searched and _words(self.searched) <= _words(_person(element_name(el)) or ""):
+                self._looked_up()
+
+    def _looked_up(self) -> None:
+        if self.searched:
+            self._chosen.append(self.searched)
+        self.field = self.searched = None
+
+    def _choose(self, field: dict | None, text: str, task: str) -> None:
+        """Who the text now typed into `field` is for."""
+        written = " ".join(self.typed) + " " + _letters(text)
+        for one in self._chosen:
+            if isinstance(one, str):  # the task's own word for somebody, and not a word of the message
+                clear = _words(one) <= _words(task) and _letters(one) not in written
+                self.person = one if clear else None
+            elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
+                self.person = None
+            elif one["x"] + one["w"] <= field["x"]:
+                self.person = _person(element_name(one))
+        self._chosen = []
+
+    def _somebody_new(self) -> bool:
+        return bool(self.person) and all(p and not _same_person(self.person, p) for p in self.sent_to)
+
+    def _typed_before(self, said: str) -> bool:
+        if len(said) >= _PART and said in "".join(self.typed):
+            return True
+        n = len(self.typed)
+        return any(said == "".join(self.typed[i:j]) for i in range(n) for j in range(i + 1, n + 1))
 
     def _unlocks(self, text: str, field: dict | None, chat: bool) -> bool:
         """This text, typed into `field`, makes a new message."""
-        if is_search(field) or OPERATOR.match(text or ""):
-            return False
-        if field is None and not (chat or self.new_message):
-            return False  # it cannot be told where the text went
-        someone_else = bool(self.person and self.sent_to) and not _same_person(self.person, self.sent_to)
-        if someone_else and (chat or self.new_message):
-            return True
-        if self.unsure and not self.new_message:
-            return False
         said = _letters(text)
-        return bool(said) and not any(_same_text(said, t) for t in self.typed)
+        if self.unsure or not said or is_search(field) or OPERATOR.match(text) or (field is None and not chat):
+            return False
+        return (chat and self._somebody_new()) or not self._typed_before(said)
 
-    def typed_text(self, text: str, field: dict | None = None, chat: bool = False, error: str | None = None) -> None:
-        """Text went into `field`. `error`: the client typed it and could not confirm it."""
-        field = field or self.field
-        said = _letters(text)
-        if not said or is_search(field) or OPERATOR.match(text or ""):
-            return
+    def typed_text(
+        self, text: str, field: dict | None = None, chat: bool = False, error: str | None = None, task: str = ""
+    ) -> None:
+        """Text went into `field`. `error`: the client typed it and could not confirm it (the planner has to
+        look at it before it can send it)."""
+        field, text = field or self.field, text or ""
         if error is not None and not error.startswith(_UNCONFIRMED):
             return
-        if error is None and self.sent and self._unlocks(text, field, chat):
+        if is_search(field):
+            self.searched = text.strip()
+            if text.endswith(("\n", "\r")):
+                self._looked_up()
+            return
+        said = _letters(text)
+        if not said or OPERATOR.match(text):
+            return
+        if chat:
+            self._choose(field, text, task)
+        if self.sent and self._unlocks(text, field, chat):
             self.new_text = True
+        if self.unsure and not self._typed_before(said):
+            return  # typed before the look: it does not count, so the same words typed after it still can
         self.typed.append(said)

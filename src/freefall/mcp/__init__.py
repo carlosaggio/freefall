@@ -171,10 +171,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         m.allowed_sources = list(allowed_sources) if allowed_sources is not None else None
 
     @m.tool()
-    async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
-        data = await bridge.call("observe")
+    async def freefall_observe(fresh: bool = False):
+        """Return the latest JPEG, frame sequence, mode, label and task states. During a Drive task, and after it,
+        there is a picture only while one of the task's own apps is in front, else a `message` says so. `fresh`: once
+        the task has ended, show whatever is in front now."""
+        data = await bridge.call("observe", **({"fresh": True} if fresh else {}))
         jpeg = data.pop("jpeg")
+        if jpeg is None:
+            return [TextContent(type="text", text=json.dumps(data))]
         return [
             TextContent(type="text", text=json.dumps(data)),
             ImageContent(type="image", data=jpeg, mimeType="image/jpeg"),

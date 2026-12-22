@@ -13,7 +13,6 @@ from pathlib import Path
 
 APP_FOLDERS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities")
 WAIT_S = 6.0  # for the first picture of the app just opened
-PAGE_WAIT_S = 2.0  # and in a browser, for the page itself, before whatever the browser shows counts
 
 _BEFORE = r"(?:\b(?P<how>in|on|using|use|open|launch|start|via|with|to)\s+(?:the\s+)?(?P<app>app\s+)?[\"'“‘]?)"
 # "in Notes field", "open Calendar tab": a part of some other app that shares an app's name.

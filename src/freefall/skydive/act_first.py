@@ -45,8 +45,13 @@ ORDERS = re.compile(r"\b(?:order|book|buy) (?:it |this )?now\b|\bpesan sekarang\
 # and "Order before 9 am" are none; plain text on the page never is.
 _WHAT = r"(?: (?:my|your|the|this|an?|and pay))*"
 _THING = r"(?:orders?|booking|purchase|payment|reservation)"
+# "Payment reminder", "order confirmation", "pay attention": a paper or a page about paying, no payment. The
+# rest of the name still counts ("Pay now, see payment terms"), and so does agreeing to a request to pay.
+_ABOUT = r"(?:reminders?|confirmations?|requests?|methods?|history|receipts?|status|terms|policy|policies|reports?|records?|attention)"
+_ABOUT_PAYING = re.compile(rf"\b(?:pay|orders?|booking|purchases?|payments?|reservation|subscription) {_ABOUT}\b", re.I)
 ORDER_CONTROL = re.compile(
-    rf"^(?:(?:submit|complete|finish|confirm|place|send|make|review and place){_WHAT} {_THING}\b"
+    rf"^(?:(?:submit|complete|finish|confirm|place|send|make|review and place){_WHAT} {_THING}\b(?! {_ABOUT}\b)"
+    rf"|(?:confirm|complete|approve|accept){_WHAT} {_THING} requests?\b"
     r"|(?:order|book|buy|reserve|pay|donate|subscribe)(?: (?:it|this|online|and pay))? now\b(?! and (?:get|save|receive))"
     r"|(?:order|book|continue|proceed|go) (?:and|to) (?:pay|payment|check ?out)\b"
     r"|(?:order|book) (?:it|this|online)$|order$"
@@ -65,7 +70,8 @@ _CONTROL = re.compile(r'^(?:button|link|menubutton|menuitem|popupbutton)\b[^"]*"
 
 def order_control(name: str) -> bool:
     """A button or link of this name orders or pays."""
-    return bool(ORDER_CONTROL.search(_plain(name))) or pays(name)
+    plain = _plain(name)
+    return bool(ORDER_CONTROL.search(plain)) or pays(_ABOUT_PAYING.sub(" ", plain))
 
 
 CONTROL_ROLES = frozenset({"AXButton", "AXLink", "AXMenuButton", "AXMenuItem", "AXPopUpButton"})
@@ -76,7 +82,7 @@ def payment_control(els: list[dict]) -> dict | None:
     from ..commands import element_names
 
     for el in els:
-        if el.get("role") in CONTROL_ROLES and any(ORDER_CONTROL.search(_plain(n)) for n in element_names(el)):
+        if el.get("role") in CONTROL_ROLES and any(order_control(n) for n in element_names(el)):
             return el
     return None
 
@@ -88,7 +94,7 @@ def _plain(name: str) -> str:
 def pays_target(target: str) -> bool:
     """`target`: an element as commands.element_describe writes it (`button "Order now"`)."""
     m = _CONTROL.match(target or "")
-    return pays(target) or bool(m and order_control(m[1]))
+    return order_control(m[1]) if m else pays(target)
 
 
 def pays(text: str) -> bool:
@@ -131,7 +137,8 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
         return False
     if reason.startswith("risk ") and not (backend or "local").startswith("local"):
         return False
-    if pays(line) or (target and pays_target(target)) or pays(reason):
+    told = reason.removeprefix("target is ")
+    if pays(line) or (target and pays_target(target)) or pays_target(told):
         return False
     if line.lstrip().startswith(("type", "paste")) and names_credentials(line):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only

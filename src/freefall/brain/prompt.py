@@ -151,7 +151,7 @@ BACKGROUND_HINT = (
 DRIVE_HINT = (
     "Mode: drive. You control the real pointer and keyboard; act fast, in as few turns as you can. "
     'open "Name" (an app, a folder, a URL) brings it to the front and Freefall waits until it is ready, so never '
-    "write wait after it. When the Elements list shows what you need, use press #N or type #N for every step "
+    'write wait after it. When the Elements list shows what you need, use press #N "label" or type #N for every step '
     "you can see in it, all in this turn. Read results from the list (an element's value) or the screenshot; "
     "use inspect only when neither shows it. When your steps this turn finish the task and you know the "
     'result they give (a sum you can work out, a switch you set), end the same turn with done "<the result>": '
@@ -172,7 +172,7 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
-press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
+press #N "label"          (press a button, link, checkbox, tab or menu item; on a text field it focuses it; the label is the element's name from the list and decides when it does not fit the number)
 type #N "text"            (focus field #N and type into it)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.

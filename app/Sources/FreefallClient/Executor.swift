@@ -1176,8 +1176,18 @@ public final class Executor {
         if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+        } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
+            // The brain counts this app as the task's own, so say who took the address, also a mail one.
+            observed["opened_app"] = appName(app)
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    /// What the frames will call the app at `url`. Replaceable in tests.
+    var appName: (URL) -> String = { url in
+        let path = url.standardizedFileURL
+        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == path }?.localizedName
+            ?? url.deletingPathExtension().lastPathComponent
     }
 
     // MARK: - copy X Y W H

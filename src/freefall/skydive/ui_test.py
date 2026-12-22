@@ -24,13 +24,11 @@ once when the planner insists (it may be the only way to another page), then nev
 
 Inventory lists, page by page, every link and button the element tables showed and the test did not press:
 from the tables, not from what the planner remembers. Paying, signing in or out and deleting ones are "check
-by hand". Other plain links of the same site are asked for once at the end (skydive/link_check.py), so a dead
-one is a finding without anybody pressing it.
+by hand". Nothing here opens or fetches a link: only the planner's own presses do.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
@@ -40,7 +38,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..commands import Command, element_name, element_names, element_role
+from ..commands import Command, command_element, element_describe, element_name, element_role
 
 JOB = "ui-test"
 KIND = "freefall-ui-feedback"
@@ -51,7 +49,8 @@ MAX_FILE_BYTES = 2_000_000
 FIXED, PRESENT, UNCHECKED, OPEN = "fixed", "still present", "not checked", "open"
 
 TEST_HINT = (
-    "UI test job. Visit every page of this app once: work through its navigation in order and look at the whole "
+    "UI test job. Visit every page of this app once: press every ordinary link of this site you have not pressed yet, "
+    "also the ones outside the menu, so a dead one shows; go through them in order and look at the whole "
     "page, scrolling down in big steps (scroll X Y 0 700) until its end. Check the picture and the Elements list for: "
     "misspelled or placeholder text, wrong or missing totals, numbers and dates that disagree, error messages, broken "
     "images, empty sections, overlapping or cut-off text, unreadable contrast, misaligned or missing controls, dead or "
@@ -327,19 +326,19 @@ class RefusedControls:
 
     def belongs(self, cmd: Command, reason: str, els: list[dict]) -> bool:
         """Is this refusal about paying, ordering, signing in or credentials? Any other ends the run as usual."""
-        from .act_first import names_credentials, payment_control, pays
+        from .act_first import PAY_REASON, names_credentials, payment_control, pays_target
         from .guard import HARD_STOP_SECRET
 
-        if HARD_STOP_SECRET in reason:
+        if HARD_STOP_SECRET in reason or reason.startswith(PAY_REASON):
             return True
         if cmd.verb not in _PRESSES | {"type", "el_type", "press"}:
             return False
         if payment_control(els):
             return True
-        texts = [reason, *(" ".join(element_names(el)) for el in els)]
+        texts = [reason.removeprefix("target is "), *map(element_describe, els)]
         if cmd.verb in ("type", "el_type"):
             texts.append(cmd.raw)
-        return any(pays(t) or names_credentials(t) or SIGN_IN.search(t) for t in texts)
+        return any(pays_target(t) or names_credentials(t) or SIGN_IN.search(t) for t in texts)
 
     def leads_to(self, address: str) -> ByHand | None:
         """The refused link this address belongs to: by its own address, else by its name in the path."""
@@ -395,6 +394,21 @@ class RefusedControls:
             return self.items.get(self.key(focus)), False
         return None, False
 
+    @staticmethod
+    def may_submit(cmd: Command, focus: dict | None, shown: list[dict]) -> dict | None:
+        """The ordering or paying control a Return of this line may press: any the page shows now, refused
+        before or not. None for a line without a Return, and in a search field or the address bar."""
+        from .act_first import payment_control
+
+        text = str(cmd.args.get("text") or "") if cmd.verb in ("type", "el_type", "paste") else ""
+        keys = {str(k).lower() for k in cmd.args.get("keys", [])} if cmd.verb == "press" else set()
+        if not (keys & _RETURN or "\n" in text or "\r" in text):
+            return None
+        into = command_element(cmd) or focus
+        if into is not None and (into.get("role") in _PRESSED_BY_RETURN or _looks_up(into)):
+            return None
+        return payment_control(shown)
+
     def spent(self) -> bool:
         return self.row > MAX_REFUSED_ROW or self.total > MAX_REFUSED_TOTAL
 
@@ -439,7 +453,6 @@ class Inventory:
         self.pages: dict[str, dict[tuple[str, str], Control]] = {}
         self.cut: set[str] = set()  # pages with more elements than a table holds
         self.links: set[str] = set()  # where the links that were pressed lead
-        self.status: dict[str, int | None] = {}  # address -> what its server answered
 
     @staticmethod
     def _key(el: dict) -> tuple[str, str]:
@@ -470,36 +483,13 @@ class Inventory:
             c for c in self.pages.get(page, {}).values() if not (c.tried or (c.link and (c.link in self.links or c.link in visited)))
         ]
 
-    def checkable(self, page: str, c: Control) -> bool:
-        """A plain link of this site that code may ask for: nothing else is ever fetched."""
-        u = urlsplit(c.url or "")
-        return (
-            c.role == "link"
-            and u.scheme in ("http", "https")
-            and not u.query  # the client never sends a query, only its digest
-            and (c.link or "").split("/")[0] == page.split("/")[0]
-            and c.link != page
-            and not by_hand(c.name, c.url)
-        )
-
     def result(self, page: str, c: Control) -> str:
-        from .link_check import broken
-
         if by_hand(c.name, c.url):
             return FOR_A_PERSON
         if not c.enabled:
             return f"{NOT_PRESSED}: it is disabled"
-        if c.url in self.status:
-            got = self.status[c.url]
-            if got is None:
-                return f"{NOT_PRESSED}: the page it leads to gave no answer that counts (none in time, or no valid certificate)"
-            if broken(got):
-                return f"{NOT_PRESSED}: broken link, its page answers {got}"
-            return f"{NOT_PRESSED}: its page " + (f"needs a sign-in ({got})" if got in (401, 403) else f"answers ({got})")
         if c.link and c.link.split("/")[0] != page.split("/")[0]:
             return f"{NOT_PRESSED}: it leads to another site"
-        if c.url and urlsplit(c.url).query:
-            return f"{NOT_PRESSED}: its address has a query, so it was not checked"
         return NOT_PRESSED
 
 
@@ -641,46 +631,6 @@ class UITest:
 
     def _left(self, page: str) -> list[Control]:
         return self.inventory.left(page, self.checklist.pages)
-
-    async def check_links(self) -> None:
-        """Ask once for each plain link of the site that nobody pressed. A dead one is a finding."""
-        from . import link_check
-
-        found: dict[str, tuple[str, Control]] = {}
-        for page in self.inventory.pages:
-            for c in self._left(page):
-                refused = c.name.casefold() in self.refused.items or self.refused.leads_to(c.url or "")
-                if not refused and self.inventory.checkable(page, c):
-                    found.setdefault(c.url, (page, c))
-        urls = list(found)[: link_check.MAX_LINKS]
-        self.inventory.status = dict.fromkeys(urls)
-        slots = asyncio.Semaphore(link_check.AT_ONCE)
-
-        async def ask(url):
-            async with slots:
-                self.inventory.status[url] = await asyncio.to_thread(link_check.status_of, url)
-
-        if urls:
-            tasks = [asyncio.create_task(ask(u)) for u in urls]
-            _, late = await asyncio.wait(tasks, timeout=link_check.FINISH_S)
-            for t in late:
-                t.cancel()
-        for url in urls:
-            page, c = found[url]
-            got = self.inventory.status[url]
-            if got is None or not link_check.broken(got) or len(self.findings) >= MAX_FINDINGS:
-                continue
-            here = self.checklist.pages.get(page)
-            self.findings.append(
-                Finding(
-                    f"F{1 + max([int(f.id[1:]) for f in self.findings], default=0)}",
-                    (here.title or here.key if here else page)[:120],
-                    _clip(f"Dead link: {c.name!r} leads to {url}, which answers {got}"),
-                    "Correct the link's address, or put the page back",
-                    page,
-                    None,
-                )
-            )
 
     def _pages(self) -> list[dict]:
         out = []

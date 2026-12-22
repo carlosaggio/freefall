@@ -227,6 +227,41 @@ import Testing
         #expect(Executor.opens(mail, handler: { _ in chrome }) == chrome)
     }
 
+    /// The brain counts only an app the client names as the task's own.
+    @Test func anOpenedAddressNamesTheAppThatTookIt() {
+        let (e, _) = drive()
+        let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app"), mail = URL(fileURLWithPath: "/Applications/Mail.app")
+        e.browserInFront = { _ in nil }
+        e.defaultHandler = { $0.scheme == "mailto" ? mail : chrome }
+        e.appName = { $0.deletingPathExtension().lastPathComponent }
+        e.performOpen = { _, _ in nil }
+        #expect(e.execute(.open(target: "https://x.io/a"), mapping: nil).observed["opened_app"] == "Google Chrome")
+        #expect(e.execute(.open(target: "mailto:a@b.co"), mapping: nil).observed["opened_app"] == "Mail")
+        e.performOpen = { _, _ in "open_failed" }
+        #expect(e.execute(.open(target: "https://x.io/a"), mapping: nil).observed["opened_app"] == nil)
+    }
+
+    /// A line under a used id got no answer, and the brain waited half a minute for it (23 Dec 2026).
+    @Test func aLineUnderAUsedIdIsAnsweredAtOnce() throws {
+        var c = SessionConfig()
+        c.mode = .dryRun
+        let s = ClientSession(config: c)
+        var sent: [Envelope] = []
+        s.connection.sentTap = { sent.append($0) }
+        s.brainVerified = true
+        let cmd: JSONValue = ["cmd_id": "c_000000000007", "line": "press #1"]
+        let commands = Envelope(type: EventType.commands, ts: 0, data: ["cmds": [cmd]])
+        #expect(s.seenCmds.take("c_000000000007"))
+        s.inFlight = WireCommand(cmdID: "c_000000000007", line: "press #1", frameSeq: nil, mode: nil)
+        s.handle(commands)
+        #expect(sent.isEmpty)  // still running: its own answer comes
+        s.inFlight = nil
+        s.handle(commands)
+        let results = sent.filter { $0.type == EventType.commandResults }
+        #expect(results.count == 1 && s.queue.isEmpty)
+        #expect(results.first?.data["results"]?.array?.first?["error"]?.string == ClientSession.repeated)
+    }
+
     // MARK: two instances of one app
 
     @Test func openStaysInTheInstanceTheTaskWorksIn() {

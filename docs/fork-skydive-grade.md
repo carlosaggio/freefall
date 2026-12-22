@@ -66,15 +66,24 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **A task that names an app** ("in TextEdit ...") starts by opening it; if it does not come up the task ends and
   the model has seen nothing.
 - **The task's own apps.** A task works in the app it names, else the one in front when it started, and in apps it opens
-  itself; system prompts count as its own. A picture of any other app reaches neither the model nor a file. If another
-  app comes forward the task brings its own back once, then stops with a plain message. The user's own mouse or keys
-  stop the task and nothing is pulled forward. A web task waits for a browser; the default one is opened if none is in front.
+  itself (for a web or mail address: the app the Mac app says took it); system prompts count as its own. Nothing is adopted
+  on a guess: after a link or a Finder file opens another app, the planner writes `open "App"` when it needs that one.
+  Names are compared whole. A picture of any other app reaches neither the model nor a file. If another app comes forward
+  the task brings its own back once, within 3 s, then stops with a plain message. The user's own mouse or keys stop the
+  task and nothing is pulled forward. A UI test starts when the page shows its own address (same host, "www." aside), and
+  ends without a look when it does not: give it the address the site ends up on, not one that redirects to another host.
+- **`freefall_observe` and `freefall_decide`** follow the same rule during a Drive task and after it: with another app in front there is
+  a message and no picture. The next task replaces the rule; `freefall_observe` with `fresh=true` lifts it once no task runs.
+- **Labels.** The planner writes `press #11 "4"`. When number and label disagree the one enabled control with exactly that label is
+  pressed; with none or several, nothing is, and the rest of the reply is dropped. The Mac app never gets the label.
 - **Click targets are no apps**: "click on News", "scroll to Home".
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
   confirmed is `type_unverified`: never typed again by itself.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
-  search or address field, or another person. After a Send that may have failed it also needs a new message (Compose, Reply, cmd+n).
+  search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: a row of the
+  conversation list, or a name from the task looked up in the search field. When it is not clear who was chosen, the Send is
+  refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
 - **Ordering and paying controls** (Submit order, Book now, Pesan sekarang, Bestellen, ...) are stopped by the name of the button or
   link, also when the click lands on the text inside it. "Order history" and plain text are not.
@@ -89,13 +98,13 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   address bar excepted); more than 3 such tries in a row or 8 in all stop the test. Outside a UI test a hard stop
   still ends the task.
 - **Not tried in a UI test.** `pages[].not_tried` lists every link and button the pages showed and nobody pressed, read from the element
-  tables. Paying, sign-in, sign-out and deleting ones are "not pressed: check by hand" and are in `check_by_hand` too; they are never
-  requested. Other links of the same site without a query get one HEAD request at the end (60 at most, 5 s in all); 404, 410 and
-  5xx are findings.
+  tables. Paying, sign-in, sign-out and deleting ones are "not pressed: check by hand" and are in `check_by_hand` too; the rest is
+  just listed. Freefall itself never requests a link; the planner is told to press every ordinary one of the same site.
+- **Return in a UI test** is refused in form fields while the page shows an ordering or paying control, refused before or not.
 - **Learned routines** that ask for an answer replay their steps, then the planner answers from the screen as it is now. No answer
-  is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed.
+  is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed. A run is learned only when
+  it was clean: no refused or failed line, no delete, clear, undo, back or cancel after its first step, no `inspect` between steps.
 - **Two instances of one app** (a second Chrome with its own `--user-data-dir`): `open "Google Chrome"` brings back the one the
   task works in, or fails. A web address still goes to whichever instance macOS picks.
-- **Known limits.** Drive works on one display: a window on another one is not in the picture. A page behind a sign-in is asked for
-  without cookies, so a dead link there can look like a sign-in. Controls without a name are listed as "(no name)".
+- **Known limits.** Drive works on one display: a window on another one is not in the picture. Controls without a name are listed as "(no name)".
 - **Run folders** Freefall made are removed after 7 days; nothing else is touched.

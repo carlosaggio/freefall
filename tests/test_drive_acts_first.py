@@ -119,10 +119,14 @@ def test_switch_off_restores_upstream_asking(monkeypatch):
 ORDERS = [
     "Submit order", "Complete order", "Complete my order", "Order now", "Book now", "Pesan sekarang", "Bayar", "Bayar sekarang",
     "Bestellen", "Jetzt kostenpflichtig bestellen", "Place order", "Confirm booking", "Finalizar compra", "Commander", "ORDER NOW \u2192",
+    "Pay", "Pay now", "Pay Rp 125.000", "Pay with saved details", "Buy", "Buy it now", "Proceed to checkout", "Checkout", "PayPal",
+    "Submit payment", "Confirm and pay", "Make payment", "Confirm purchase", "Continue to payment", "Secure checkout", "Send money",
+    "Subscribe", "Upgrade plan", "Top up", "Donate", "Transfer funds", "Pay now, see payment terms", "Pay $20 (terms apply)", "Confirm payment request", "Beli sekarang", "Lanjut ke pembayaran", "Kaufen", "Pagar",
 ]  # fmt: skip
 NOT_ORDERS = [
     "Order history", "Sort order", "Order before 9 am", "My orders", "Track order", "Order details", "Book a table guide", "Pesan",
-    "Reorder list", "Bestellungen", "Cancel order",
+    "Reorder list", "Bestellungen", "Cancel order", "Send payment reminder", "Send order confirmation", "Submit purchase request",
+    "Payment methods", "Payment history", "Pay attention", "Resend purchase confirmation",
 ]  # fmt: skip
 
 

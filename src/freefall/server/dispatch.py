@@ -1,6 +1,5 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
-import asyncio
 import base64
 import math
 import os
@@ -396,6 +395,11 @@ class WireSink(Executor):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
                 item["ax_only"] = True
+        if s.cmd_id == s.sent_cmd_id:
+            # Fork: this id already went out, for the `open` that brought the task's app back or for a first
+            # try. The client runs an id once and drops it after that without a word.
+            s.serial += 1
+            s.cmd_id = item["cmd_id"] = f"c_{s.serial:012d}"
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -654,7 +658,7 @@ class SessionBrain(Brain):
         """Fork, Drive with scoped pictures: a task that names an installed app starts there (a UI test on
         its web address), so the window that was in front before is never sent to the model."""
         from ..skydive import scope
-        from ..skydive.task_apps import BROWSERS, same, site
+        from ..skydive.task_apps import same, same_site
 
         s, apps = self.executor.s, self.apps
         url = scope.first_url(task) if self.ui_test is not None else None
@@ -680,7 +684,7 @@ class SessionBrain(Brain):
             return None  # the user's stop: _run ends before it looks at a picture
         if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
             return f"could not bring {what} to the front, so nothing on the screen was looked at"
-        opened, acked = self._opened, asyncio.get_running_loop().time()
+        opened = self._opened
 
         def shows(f):
             name = f.meta.get("app")
@@ -688,22 +692,26 @@ class SessionBrain(Brain):
                 return False
             if url is None:
                 return same(name, app) or same(name, opened)
+            # The page itself has to say so: the browser may still show the one it had, somebody's mail.
             table = s.elements.latest
-            if table is not None and table.app == name and table.frame_seq >= f.seq and table.page:
-                if site(table.page.get("url")) == site(url):
-                    return True
-            # The browser may still show the page it had. It counts when the site does not turn up.
-            waited = asyncio.get_running_loop().time() - acked
-            return name.casefold() in BROWSERS and waited > min(scope.PAGE_WAIT_S, scope.WAIT_S / 2)
+            if table is None or table.app != name or table.frame_seq < f.seq or not table.page:
+                return False
+            return same_site(table.page.get("url"), url)
 
         shown = await apps.raw.wait_for(shows, scope.WAIT_S, poll=0.05)
         if shown is None:
+            if url is not None:
+                return f"{what} did not show within {scope.WAIT_S:.0f} s, so nothing on the screen was looked at"
             return f"{what} did not come to the front, so nothing on the screen was looked at"
         apps.own(shown.meta["app"])
         apps.start(shown.seq)
         apps.raw.drop_before(shown.seq)
         s.fresh_after = max(s.fresh_after or 0.0, shown.t - 1e-6)
         return None
+
+    def _scope_to_task(self):
+        super()._scope_to_task()
+        self.executor.s.task_apps = self.apps  # freefall_observe sees no more than the task (session.call)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
@@ -739,7 +747,7 @@ class SessionBrain(Brain):
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
-            if preview and s.sent_cmd_id != cmd_id:
+            if preview and s.sent_cmd_id != s.cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
                 # takes the overlay back instead of leaving it on that target.

@@ -964,6 +964,13 @@ public final class ClientSession {
                 let fresh = c.cmds.filter { cmd in
                     if seenCmds.take(cmd.cmd_id) { return true }
                     events.log("cmd \(cmd.cmd_id): delivered again, not run")
+                    // Fork: nothing more will come for an id that is done. Say so at once: a brain that
+                    // sent a new line under an old id waited half a minute for it.
+                    if inFlight?.cmd_id != cmd.cmd_id, !queue.contains(where: { $0.cmd_id == cmd.cmd_id }) {
+                        send(EventType.commandResults, CommandResults(results: [
+                            commandResult(cmd, ExecOutcome(ok: false, error: Self.repeated, via: "none")),
+                        ]))
+                    }
                     return false
                 }
                 queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
@@ -1377,6 +1384,8 @@ public final class ClientSession {
         }
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
     }
+
+    static let repeated = "duplicate_command: delivered again, not run"
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile

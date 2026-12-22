@@ -19,10 +19,14 @@ ELS = [
     dict(role="AXTextField", title="Search mail"),
     dict(role="AXButton", title="Compose"),
     dict(role="AXSearchField", title=""),
-    dict(role="AXRow", title="Ana Pratiwi"),
-    dict(role="AXRow", title="Budi Santoso"),
+    dict(role="AXRow", title="Ana Pratiwi, 10:24"),
+    dict(role="AXRow", title="Budi Santoso, 2 unread messages"),
+    dict(role="AXRow", title="Ana Pratiwi, Hello we start at nine, 10:31"),
+    dict(role="AXRow", title="Ok, see you there"),
+    dict(role="AXButton", title="Emoji"),
 ]
-TO, BODY, SEND, SEARCH, COMPOSE, FIND, ANA, BUDI = range(1, 9)
+TO, BODY, SEND, SEARCH, COMPOSE, FIND, ANA, BUDI, ANA_NOW, BUBBLE, EMOJI = range(1, 12)
+LIST = {ANA, BUDI, ANA_NOW}  # the conversation list, left of the message field
 
 
 def run(monkeypatch, turns, task="Send an email to a@b.c", app="Google Chrome", errors=None):
@@ -33,7 +37,7 @@ def run(monkeypatch, turns, task="Send an email to a@b.c", app="Google Chrome", 
     errors = dict(errors or {})
 
     def rows(seq):
-        els = [dict(e, n=i, x=2, y=11 * i, w=60, h=9) for i, e in enumerate(ELS, 1)]
+        els = [dict(e, n=i, x=2 if i in LIST else 26, y=8 * i, w=22 if i in LIST else 36, h=7) for i, e in enumerate(ELS, 1)]
         return dict(table=f"t{seq}", frame_seq=seq, frame=[W, H], elements=els)
 
     async def go():
@@ -132,6 +136,73 @@ def test_the_same_text_goes_to_a_second_person(monkeypatch):
         monkeypatch, [f"press #{ANA}", *hello, f"press #{BUDI}", *hello], task="tell Ana and Budi", app="WhatsApp"
     )
     assert sent.count("press return") == 2
+
+
+def test_a_person_found_by_search_is_a_second_person(monkeypatch):
+    def tell(name):
+        return [f'type #{FIND} "{name}"', "press return", f'type #{BODY} "Hello, we start at nine"', "press return"]
+
+    sent, _ = run(monkeypatch, [*tell("Ana"), *tell("Budi")], task="tell Ana and Budi", app="WhatsApp")
+    assert sent.count("press return") == 4
+    sent, told = run(monkeypatch, [*tell("Ana"), *tell("ana ")], task="tell Ana", app="WhatsApp")
+    assert sent.count("press return") == 3 and SENT_ALREADY[:40] in told
+
+
+@pytest.mark.parametrize("other", [f"press #{EMOJI}", f"press #{BUBBLE}", f"press #{ANA_NOW}", f"click 40 {8 * BUBBLE + 3}"])
+def test_a_button_a_bubble_or_a_relabelled_row_is_no_other_person(monkeypatch, other):
+    hello = [f'type #{BODY} "Hello, we start at nine"', "press return"]
+    sent, told = run(monkeypatch, [f"press #{ANA}", *hello, other, *hello], task="tell Ana", app="WhatsApp")
+    assert sent.count("press return") == 1 and SENT_ALREADY[:40] in told
+
+
+def test_searching_for_the_message_is_no_other_person(monkeypatch):
+    hello = [f'type #{BODY} "Hello, we start at nine"', "press return"]
+    look = [f'type #{FIND} "we start"', "press return"]
+    sent, _ = run(monkeypatch, [f"press #{ANA}", *hello, *look, *hello], task="tell Ana we start at nine", app="WhatsApp")
+    assert sent.count("press return") == 2
+
+
+@pytest.mark.parametrize("second", ["Hello Ana, see you at ten", "Hello Ana, see you at nine. Please bring the papers"])
+@pytest.mark.parametrize("error", [None, "press_unverified"])
+def test_a_changed_text_is_a_new_message(monkeypatch, second, error):
+    """After a Send that may have failed the planner has looked first: each turn starts with a new picture."""
+    turns = [*FIRST, f'type #{BODY} "{second}"', f"press #{SEND}"]
+    errors = {f"press #{SEND}": error} if error else None
+    assert run(monkeypatch, turns, errors=errors)[0].count(f"press #{SEND}") == 2
+
+
+def test_after_an_unsure_send_nothing_unlocks_before_a_look():
+    from freefall.skydive.send_once import SendOnce
+
+    for person in (None, "Budi"):
+        once, field = SendOnce(), dict(ELS[1])
+        once.person = "Ana"
+        once.typed_text("See you Monday", field)
+        once.ran(ELS[2], "no acknowledgement")
+        once.person = person or "Ana"
+        once.typed_text("See you Friday", field, chat=True)
+        assert once.refuses(ELS[2])
+        once.looked()
+        assert once.refuses(ELS[2])
+        once.typed_text("See you Friday", field, chat=True)
+        assert once.refuses(ELS[2]) is None
+
+
+def test_going_back_to_the_first_person_is_no_new_person(monkeypatch):
+    hello = [f'type #{BODY} "Hello, we start at nine"', "press return"]
+    turns = [f"press #{ANA}", *hello, f"press #{BUDI}", *hello, f"press #{ANA}", *hello]
+    assert run(monkeypatch, turns, task="tell Ana and Budi", app="WhatsApp")[0].count("press return") == 2
+
+
+def test_the_same_text_typed_in_one_piece_after_two_is_the_same():
+    from freefall.skydive.send_once import SendOnce
+
+    once, field = SendOnce(), dict(ELS[1])
+    once.typed_text("Hello Ana. ", field)
+    once.typed_text("See you Monday", field)
+    once.ran(ELS[2], None)
+    once.typed_text("Hello Ana. See you Monday", field)
+    assert once.refuses(ELS[2])
 
 
 def test_the_same_text_never_goes_to_the_same_person_twice(monkeypatch):

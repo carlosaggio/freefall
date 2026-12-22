@@ -280,6 +280,7 @@ class Session:
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
         self.serial = 0
+        self.task_apps = None  # the last Drive task's TaskApps: what freefall_observe may show
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
@@ -1214,6 +1215,8 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None, asked=text)
+            if not b.cfg.scoped:
+                self.task_apps = None  # a new task whose pictures are not one app's
         except Exception:
             self.mode = previous
             raise
@@ -1846,6 +1849,21 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                if self.task_apps is not None:
+                    # Fork: during a Drive task, and after it until the next one or a caller that asks for
+                    # `fresh`, only a picture of the task's own apps (skydive/task_apps.py).
+                    if args.get("fresh") is True and self.tasks.active() is None:
+                        self.task_apps = None
+                    elif (f := await self.task_apps.newest()) is None or not self.task_apps.belongs(f):
+                        return dict(
+                            jpeg=None,
+                            message="another app is in front, so there is no picture; once the task has ended, "
+                            "fresh=true shows whatever is in front",
+                            seq=None,
+                            label=self.status,
+                            mode=self.mode,
+                            tasks=await self.call("tasks"),
+                        )
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1933,9 +1951,15 @@ class Session:
                     await self.label("Thinking")
                 try:
                     await self.fresh()
+                    images = self.ring.latest()
+                    if self.task_apps is not None:  # fork: as in `observe`, only the task's own apps
+                        await self.task_apps.newest()
+                        images = [f for f in images if self.task_apps.belongs(f)]
+                        if not images:
+                            raise ValueError("another app is in front, so there is no picture to ask about")
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
-                        images=self.ring.latest(),
+                        images=images,
                     )
                 finally:
                     if thinking and self.status == "Thinking":

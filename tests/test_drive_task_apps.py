@@ -29,6 +29,8 @@ COLOURS = {
     "Mail": "yellow",
     "Finder": "gray",
     "Safari": "purple",
+    "Spark Mail": "red",
+    "Preview": "red",
 }
 APPS = [CHAT, "Google Chrome", "TextEdit", "Mail", "Safari"]
 
@@ -40,7 +42,9 @@ def is_red(jpeg):
 
 class Run:
     """One Drive task against a fake client. `script[i]` is what the client shows after the i-th line that
-    acts: an app name, a list of them, or an error string starting with "!"."""
+    acts: an app name, a list of them, or an error string starting with "!". SILENT: it never answers. Like the
+    real client it runs a command id once and drops it silently after that, and says which app an `open`
+    brought up (`handler` for a web or mail address)."""
 
     def __init__(
         self,
@@ -56,6 +60,9 @@ class Run:
         wait=1.0,
         timeout=25,
         on_line=None,
+        handler="Google Chrome",
+        says=True,
+        at_end=None,
     ):
         as_brain_host(monkeypatch, "macos")
         monkeypatch.setattr(scope, "installed_apps", lambda: tuple(APPS))
@@ -63,7 +70,7 @@ class Run:
         monkeypatch.setattr(
             "freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0, "step_done": 0.6})
         )
-        self.images, self.contexts, self.lines, self.errors, self.logs = [], [], [], [], []
+        self.images, self.contexts, self.lines, self.errors, self.dropped = [], [], [], [], []
         me = self
 
         class Planner(FakeProvider):
@@ -102,21 +109,36 @@ class Run:
                 extra = dict(job=job) if job else {}
                 d = await s.call("run_task", text=task, mode="drive", screenshots=str(tmp_path), **extra)
                 self.folder = Path(d["screenshots"])
-                left = list(script)
+                left, ran, t0 = list(script), set(), asyncio.get_running_loop().time()
                 async with asyncio.timeout(timeout):
                     while True:
                         e = json.loads(await ws.recv())
                         if e["type"] == "computer.commands":
                             c = e["data"]["cmds"][0]
+                            if c["cmd_id"] in ran:
+                                self.dropped.append(c["line"])
+                                continue
+                            ran.add(c["cmd_id"])
                             self.lines.append(c["line"])
                             if c["line"].split(" ")[0] in ("done", "note", "say", "wait"):
                                 await ack(ws, c)
                                 continue
                             step = left.pop(0) if left else None
+                            if step == "SILENT":
+                                continue
+                            if isinstance(step, tuple):  # this app came forward first; "": the line still ran
+                                await show(ws, step[1])
+                                await asyncio.sleep(0.05)
+                                await (refuse(ws, c, step[0]) if step[0] else ack(ws, c))
+                                continue
                             if isinstance(step, str) and step.startswith("!"):
                                 await refuse(ws, c, step[1:])
                                 continue
-                            await ack(ws, c)
+                            what = json.loads(c["line"][5:]) if c["line"].startswith("open ") else ""
+                            app = handler if ":" in what else what
+                            seen = dict(open="url" if ":" in what else "app", **({"opened_app": app} if says else {}))
+                            done = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", **(dict(observed=seen) if what else {}))
+                            await send(ws, "computer.command.results", results=[done])
                             for app in [step] if isinstance(step, str) else step or []:
                                 if app != "NACK":
                                     await asyncio.sleep(0.05)
@@ -130,7 +152,10 @@ class Run:
                             self.errors.append(e["data"]["message"])
                         elif e["type"] == "task.updated" and e["data"].get("state") in ("done", "stopped"):
                             break
+                self.seconds = asyncio.get_running_loop().time() - t0
                 await asyncio.sleep(0.05)
+                if at_end:
+                    await at_end(self, ws, s)
 
         asyncio.run(go())
         self.run = json.loads((self.folder / "run.json").read_text())
@@ -173,8 +198,34 @@ def test_an_unknown_browser_counts_when_it_shows_the_page(monkeypatch, tmp_path)
                 ws, "ax.elements", table="p", frame_seq=run.seq, frame=[W, H], elements=[], app="Ladybird", page=page
             )
 
-    r = Run(monkeypatch, tmp_path, f"Test {PAGE}", [['done "1 page"']], [["Ladybird"]], job="ui-test", on_line=table)
+    r = Run(monkeypatch, tmp_path, f"Test {PAGE}", [['done "1 page"']], [["Ladybird"]], job="ui-test", on_line=table, handler="Ladybird")
     assert len(r.images) == 1 and not r.errors
+
+
+def test_another_page_of_the_browser_is_not_planned_on(monkeypatch, tmp_path):
+    """The browser came forward and still shows the page it had: somebody's mail."""
+    r = Run(
+        monkeypatch, tmp_path, f"Test {PAGE}", [['done "1 page"']], [["Google Chrome"]], job="ui-test",
+        page="https://mail.example/inbox", wait=1.5,
+    )  # fmt: skip
+    assert r.images == [] and any("nothing on the screen was looked at" in e for e in r.errors)
+
+
+def test_the_page_that_turns_up_after_another_one_is_planned_on(monkeypatch, tmp_path):
+    async def late(run, ws, line):
+        if line.startswith("open"):
+            await asyncio.sleep(3)
+            table = dict(table="p", frame_seq=run.seq + 1, frame=[W, H], elements=[], app="Google Chrome")
+            run.seq += 1
+            await ws.send(frame(run.seq, "blue"))
+            await send(ws, "media.frame.meta", seq=run.seq, display=7, windows=1, app="Google Chrome")
+            await send(ws, "ax.elements", **table, page=dict(url=PAGE, title="Home"))
+
+    r = Run(
+        monkeypatch, tmp_path, f"Test {PAGE}", [['done "1 page"']], [["Google Chrome"]], job="ui-test",
+        page="https://mail.example/inbox", wait=6, on_line=late,
+    )  # fmt: skip
+    assert len(r.images) == 1 and not r.errors and r.seconds > 2.5
 
 
 # ---------------------------------------------------------------------- B2
@@ -192,8 +243,26 @@ def test_an_app_that_comes_forward_is_never_planned_on_and_the_tasks_app_comes_b
     turns = [["press #1"], ["press #2"], ['done "ok"']]
     r = Run(monkeypatch, tmp_path, "In TextEdit press both", turns, ["TextEdit", CHAT, "TextEdit", "TextEdit"])
     assert r.lines[:4] == ['open "TextEdit"', "press #1", 'open "TextEdit"', "press #2"]
-    assert r.run["status"] == "done"
+    assert r.run["status"] == "done" and r.dropped == [] and r.seconds < 10
     r.nothing_red()
+
+
+@pytest.mark.parametrize("second", ["", "stale_target"])
+def test_an_interruption_in_the_middle_of_a_turn_is_recovered(monkeypatch, tmp_path, second):
+    """Live, 23 Dec: the `open` that brings the app back used the id of the line that waited, so the client
+    dropped one of the two and the brain waited 30 s for an answer that never came (0 of 3 recovered)."""
+    turns = [["press #1", "press #2"], ["press #2"], ['done "ok"']]
+    script = ["TextEdit", ("", CHAT)] if second == "" else ["TextEdit", "TextEdit", (second, CHAT)]
+    script += ["TextEdit", "TextEdit"]
+    r = Run(monkeypatch, tmp_path, "In TextEdit press both", turns, script)
+    assert r.dropped == [] and r.run["status"] == "done" and r.seconds < 10
+    assert r.lines.count('open "TextEdit"') == 2 and "press #2" in r.lines[r.lines.index("press #1") + 2 :]
+    r.nothing_red()
+
+
+def test_a_client_that_does_not_answer_the_bring_back_stops_the_task_soon(monkeypatch, tmp_path):
+    r = Run(monkeypatch, tmp_path, "In TextEdit press both", [["press #1"], ['done "ok"']], ["TextEdit", CHAT, "SILENT"])
+    assert r.run["status"] == "stopped" and "another app came to the front" in r.run["summary"] and r.seconds < 7
 
 
 def test_the_second_time_the_task_stops_with_a_plain_message(monkeypatch, tmp_path):
@@ -207,7 +276,7 @@ def test_the_second_time_the_task_stops_with_a_plain_message(monkeypatch, tmp_pa
 
 def test_when_the_app_does_not_come_back_the_task_stops(monkeypatch, tmp_path):
     r = Run(monkeypatch, tmp_path, "In TextEdit press both", [["press #1"], ['done "ok"']], ["TextEdit", CHAT, [CHAT]])
-    assert r.run["status"] == "stopped" and len(r.images) == 1
+    assert r.run["status"] == "stopped" and len(r.images) == 1 and r.seconds < 7
     r.nothing_red()
 
 
@@ -232,11 +301,69 @@ def test_an_app_the_task_opens_is_its_own(monkeypatch, tmp_path):
     assert "Shown now: Mail" in r.contexts[1] and r.run["status"] == "done"
 
 
-@pytest.mark.parametrize("app, own", [("Google Chrome", True), (CHAT, False)])
-def test_a_link_opens_a_browser_and_nothing_else(monkeypatch, tmp_path, app, own):
-    turns = [["press #1"], ['done "ok"']]
-    r = Run(monkeypatch, tmp_path, "In Mail open the link", turns, ["Mail", app, "Mail"])
-    assert (f"Shown now: {app}" in "".join(r.contexts)) is own
+@pytest.mark.parametrize("app", ["Google Chrome", "Safari", CHAT])
+def test_an_app_that_comes_forward_after_a_link_is_not_adopted(monkeypatch, tmp_path, app):
+    """It may be the browser the link opened, or one that came by itself: nobody knows, so nobody looks."""
+    turns = [["press #1"], ["press #2"], ['done "ok"']]
+    r = Run(monkeypatch, tmp_path, "In Mail open the link", turns, ["Mail", app, "Mail", "Mail"])
+    assert f"Shown now: {app}" not in "".join(r.contexts) and r.lines.count('open "Mail"') == 2
+    r.nothing_red()
+
+
+@pytest.mark.parametrize("line", ["double 20 25", "press cmd+o"])
+def test_an_app_that_comes_forward_after_a_finder_open_is_not_adopted(monkeypatch, tmp_path, line):
+    APPS.append("Finder")
+    try:
+        r = Run(monkeypatch, tmp_path, "In Finder open the file", [[line], ['done "ok"']], ["Finder", "Preview", "Finder"])
+    finally:
+        APPS.remove("Finder")
+    r.nothing_red()
+    assert "Shown now: Preview" not in "".join(r.contexts)
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_a_mail_link_is_the_tasks_only_when_the_client_says_who_opened_it(monkeypatch, tmp_path, says):
+    turns = [['open "mailto:a@b.co"'], ["press #1"], ['done "ok"']]
+    script = ["TextEdit", "Mail", "Mail" if says else "TextEdit", "Mail"]
+    r = Run(monkeypatch, tmp_path, "In TextEdit write to a@b.co", turns, script, handler="Mail", says=says)
+    assert ("Shown now: Mail" in "".join(r.contexts)) is says
+
+
+def test_an_app_with_a_similar_name_is_another_app(monkeypatch, tmp_path):
+    from freefall.brain.loop import in_front
+    from freefall.skydive.task_apps import same
+
+    assert not same("Spark Mail", "Mail") and not same("Mail", "Spark Mail") and same("\u200eWhatsApp", "whatsapp.app")
+    assert not in_front("Mail", "Spark Mail") and in_front("Mail", "Mail")
+    r = Run(monkeypatch, tmp_path, "In Mail press the link", [["press #1"], ['done "ok"']], ["Mail", "Spark Mail", "Mail"])
+    r.nothing_red()
+
+
+# ---------------------------------------------------------------------- S1
+def test_observe_never_shows_another_app_during_a_task_or_after_it(monkeypatch, tmp_path):
+    got = []
+
+    async def look(run, ws, line):
+        if line == "press #1":
+            await asyncio.sleep(0.1)
+            got.append(await run.session.call("observe"))
+
+    async def after(run, ws, s):
+        await run.show(ws, CHAT)
+        await asyncio.sleep(0.1)
+        got.append(await s.call("observe"))
+        with pytest.raises(ValueError, match="another app is in front"):
+            await s.call("decide", questions=[dict(id="q", text="is it red?")])
+        got.append(await s.call("observe", fresh=True))
+
+    r = Run(
+        monkeypatch, tmp_path, "In TextEdit press both", [["press #1"], ['done "ok"']], ["TextEdit", CHAT, "TextEdit"],
+        on_line=look, at_end=after,
+    )  # fmt: skip
+    during, ended, fresh = got
+    for d in (during, ended):
+        assert d["jpeg"] is None and "another app is in front" in d["message"] and CHAT not in json.dumps(d)
+    assert fresh["jpeg"] and "message" not in fresh
     r.nothing_red()
 
 

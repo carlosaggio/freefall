@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,6 +13,13 @@ from ..redact import redact
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
 MAX_STEPS = 40
+# What repairs a slip. A run that needed it is not one to repeat, and nobody can tell which steps were the slip.
+_REPAIR = re.compile(
+    r"^(?:(?:all )?clear|clear (?:all|entry)|ac|ce?|delete|backspace|undo|redo|back|go back|cancel|reset|hapus|batal"
+    r"|urungkan|kembali|borrar|deshacer|apagar|desfazer|löschen|rückgängig|effacer|annuler)\b",
+    re.I,
+)
+_REPAIR_KEYS = ({"delete"}, {"backspace"}, {"cmd", "z"}, {"cmd", "delete"}, {"escape"}, {"cmd", "["})
 
 
 class RoutineError(ValueError):
@@ -158,6 +166,15 @@ class Recording:
     target: str
     steps: list[Step] = field(default_factory=list)
     eligible: bool = True
+    looked: bool = False  # the planner read something before the last step: a replay would lose it
+
+    def unclean(self, look: bool = False) -> None:
+        """A line failed or was refused (never learned), or the planner took a closer look (learned only when
+        no step follows)."""
+        if look:
+            self.looked = bool(self.steps)
+        else:
+            self.eligible = False
 
     def acknowledge(self, cmd: Command, hit: dict | None = None) -> None:
         if not self.eligible or cmd.verb not in MUTATING:
@@ -166,6 +183,13 @@ class Recording:
             self.eligible = False  # do not save a partial task or typing into unknown focus
             return
         el = command_element(cmd)
+        named = el or hit
+        repairs = (named is not None and _REPAIR.match(element_name(named))) or (
+            cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} in _REPAIR_KEYS
+        )
+        if self.looked or (self.steps and repairs):
+            self.eligible = False
+            return
         action = cmd.verb.removeprefix("el_") if el else "plan"
         if hit is not None:
             el = hit

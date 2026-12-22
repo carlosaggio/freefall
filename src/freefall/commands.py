@@ -297,6 +297,32 @@ def _label(tail: str) -> str | None:
     return text
 
 
+def _plain_label(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum()) or text.strip().casefold()
+
+
+def _labelled(n: int, label: str, elements) -> int | str:
+    """Fork: the number of the element a press means, by the label the model wrote with it. It misreads the
+    numbers of a keypad now and then; the label then finds the one it means. A string says why none is."""
+    want, table = _plain_label(label), getattr(elements, "elements", None) or {}
+    el = elements.get(n)
+    if isinstance(el, dict):
+        names = [_plain_label(t) for t in element_names(el) if t]
+        if not names or any(want == t or (min(len(want), len(t)) >= 4 and (want in t or t in want)) for t in names):
+            return n
+    same = [
+        k
+        for k, e in table.items()
+        if e.get("enabled") is not False
+        and element_role(e) != "AXStaticText"
+        and want in [_plain_label(t) for t in element_names(e) if t]
+    ]
+    if len(same) == 1:
+        return same[0]
+    shown = f'#{n} is "{element_name(el)[:MAX_LABEL_CHARS]}"' if isinstance(el, dict) else f"there is no #{n}"
+    return f"{shown}, not {quote(label)}; use the number of the one you mean"
+
+
 def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str, index: int, elements) -> Parsed | None:
     """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N "label"`."""
 
@@ -317,11 +343,13 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        if verb_raw in {"rightclick", "right_click"} or tail:
+        label = _label(tail)
+        if verb_raw in {"rightclick", "right_click"} or label is None:
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":
-        if tail:
+        label = _label(tail)
+        if label is None:
             return bad("focus #N takes no options")
         kind = "el_focus"
     else:
@@ -337,6 +365,10 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         kind = "el_type"
     if elements is None:
         return bad("no element table this turn; use coordinates")
+    if kind in {"el_press", "el_focus"} and label:
+        n = _labelled(n, label, elements)
+        if isinstance(n, str):
+            return bad(n)
     el = elements.get(n)
     if not isinstance(el, dict):
         return bad(f"no element #{n} in the table")
@@ -348,6 +380,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         line = f"point #{n}" + (f" {quote(label)}" if label else "")
     elif text is None:
         line = f"{'focus' if kind == 'el_focus' else 'press'} #{n}"
+        if label:
+            return Command(kind, args, line, index, source=f"{line} {quote(label)}")
     else:
         args["text"] = text
         line = f"type #{n} {quote(text)}"
