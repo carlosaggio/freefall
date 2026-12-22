@@ -169,6 +169,11 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if s.mode == "drive" and getattr(s.cfg, "drive_acts_first", True) and self._acts_first(cmd, verdict):
+            # Fork (skydive/act_first.py): Drive acts first, like Skydive; only
+            # irreversible or protected steps still wait for an answer.
+            verdict.reason += " (Drive acts first)"
+            return True
         if getattr(s.cfg, "approval", "app") == "hermes":
             # Fork (skydive/remote.py): the MCP caller decides; nothing is asked on screen.
             from ..skydive.remote import RemoteApprovals
@@ -226,6 +231,26 @@ class WireGate(SafetyGate):
         )
         await s.label("Working")
         return approved is True
+
+    def _acts_first(self, cmd, verdict) -> bool:
+        from ..commands import element_describe
+        from ..skydive.act_first import acts_first
+        from ..skydive.remote import element_at
+
+        s = self.s
+        table = getattr(getattr(s, "elements", None), "latest", None)
+        try:
+            el = element_at(table.elements if table is not None else None, cmd)
+        except Exception:
+            el = None
+        task = s.tasks.active() if getattr(s, "tasks", None) is not None else None
+        return acts_first(
+            cmd.raw,
+            verdict.reason,
+            getattr(task, "title", "") or "",
+            element_describe(el) if el else "",
+            getattr(verdict, "backend", "") or "",
+        )
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
