@@ -99,7 +99,7 @@ def test_a_result_seen_between_the_lines_of_one_turn_counts(monkeypatch, tmp_pat
 def test_a_part_left_out_of_the_answer_gets_one_more_turn_and_is_not_learned(monkeypatch, tmp_path):
     half = 'done "1234 × 5678 = 7,006,652"'
     [r], told, book = calc(monkeypatch, tmp_path, [FIRST, [half], [half]], ["1.234", ONE])
-    assert len(told) == 3 and "nothing was done yet with 99 or 88" in told[2]
+    assert len(told) == 3 and "could not see 99 or 88" in told[2] and "do not repeat anything already done" in told[2]
     assert book.lookup(TASK) is None
 
 

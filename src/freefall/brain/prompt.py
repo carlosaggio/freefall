@@ -157,7 +157,8 @@ DRIVE_HINT = (
     "every part of the task has to be carried out: never answer a part you did not do. When your steps this turn "
     'finish all of it and you know what the app will show, end the same turn with done "<the result>": '
     "Freefall checks that the app showed it and gives you another turn if it did not. Otherwise write "
-    "done with the answer as soon as the result is visible; when only the screenshot shows it, add (read in the picture). "
+    "done with the answer as soon as the result is visible. After a number you counted or worked out yourself write "
+    "(counted) or (worked out from 100 and 250); after one that only the screenshot shows, (read in the picture). "
     'To go to a web page or a site search, write open "https://..." with the full URL (a search URL when the '
     "site has one) instead of typing into the address bar. Plain command lines only: never XML or tool-call markup."
 )

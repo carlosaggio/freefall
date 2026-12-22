@@ -43,6 +43,7 @@ USER_APPROVED = "(confirmed by user)"
 DRIVE_APPROVED = "(Drive acts first)"
 TAKEOVER = "you took control of the pointer"
 FRONT_TAKEOVER = "user took over: another app came to the front while I was planning"
+SECRET_WAIT_S = 2.0  # longer than server/dispatch.FOCUS_REPORT_LAG_S
 FOCUS_WAIT_S = 1.0  # how long Return or Space waits for the client to name the focused field
 PATH_TEXT = __import__("re").compile(r"[~/][^\n\r\t]{0,400}")
 RETRY_SPENT = "no visible change after one retry"
@@ -218,6 +219,24 @@ class RetryBudget:
 
     def allows(self, line: str) -> bool:
         return self.no_change.get(line, 0) < 2
+
+
+SECRET_BEFORE = (
+    "a password control was used just before, and it is not known that an ordinary field has the focus. Freefall "
+    "never types credentials. If this text is for another field, focus that field first, then type"
+)
+
+
+def enters_text(cmd) -> bool:
+    """A line that types or pastes: not a shortcut, Return, Tab or an arrow."""
+    if cmd.verb in _TYPING:
+        return True
+    if cmd.verb not in ("press", "hold"):
+        return False
+    keys = [str(k).lower() for k in cmd.args.get("keys") or [cmd.args.get("key")]]
+    if {"cmd", "ctrl", "control"} & set(keys[:-1]):
+        return keys[-1] == "v"
+    return len(keys[-1]) == 1 or keys[-1] == "space"
 
 
 MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run

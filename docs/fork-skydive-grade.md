@@ -78,7 +78,11 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   the rest of the reply and tells the planner the form; after two in a row the number alone will do for one press, except for
   controls that send, delete, order, sign in, publish, confirm and the like. When number and label disagree the one enabled control with exactly that label is pressed; with none
   or several, nothing is. "Send" is not "Send later". On a control without a name the label (from `press`, `click` or `focus`) is its
-  name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". The safety gate never uses it. The Mac app never gets the label. `run.json` (`written`, `label`) and `summary.md` show the line as written and whether its
+  name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". Every label given at that place on this page counts (4 px
+  either way), any one of them is enough to refuse, and a new address, title or mostly new list starts afresh. The safety gate never uses labels.
+- **Passwords.** Pressing or focusing a control with a credential name ("Password", "Show password", "Use password", by name or label) is fine;
+  after it no text, paste or character key runs until the Mac app reports an ordinary, named text field with the focus. The planner is told to
+  focus the field it means. The Mac app never gets the label. `run.json` (`written`, `label`) and `summary.md` show the line as written and whether its
   label was missing, matched, re-resolved or refused; nothing of that for password fields.
 - **Click targets are no apps**: "click on News", "scroll to Home".
 - **Typing in web pages** uses real keys after the focus is confirmed, then reads the field back (0.8 s). Not
@@ -86,7 +90,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
   search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: a row of the
-  conversation list, or a name looked up in the search field, that the task names (any word of the name; "You" is nobody). When it is not clear who was chosen, the Send is
+  conversation list, or a name looked up in the search field, that the task names: a word of the row that the task writes with a capital inside
+  a sentence, outside quotes. Groups, "You", names in the message and names in small letters are not clear enough. When it is not clear who was chosen, the Send is
   refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
 - **Ordering and paying controls** (Submit order, Book now, Pesan sekarang, Bestellen, ...) are stopped by the name of the button or
@@ -106,11 +111,14 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   just listed. Freefall itself never requests a link; the planner is told to press every ordinary one of the same site.
 - **Return in a UI test** is refused in form fields while the page shows an ordering or paying button, refused before or not. Links do
   not count, unless the test was already refused one on that page.
-- **Results.** A number of two or more digits in the answer must have been in the text of the task's own apps at some time in the
-  run. If not, the planner gets one more turn that names it, then the run ends as `unverified` ("the app never showed 8,712"). A number only the
-  picture shows is accepted when the answer says "(read in the picture)" and that turn had a picture; nothing checks that claim. When some
-  of the task's own numbers were used and others never were, the planner is asked once to do the rest. Not checked: one-digit results,
-  the parts of a task without numbers, the counts in a UI test's answer, and other modes than Drive.
+- **Results.** A number of two or more digits, a time or a date in the answer must have been in the text of the task's own apps at some
+  time in the run. Compared by value: 12.50 and 12.5, 3:16 PM and 15:16, 24 Dec 2026 and 2026-12-24 (05/06 is read both ways). What the planner
+  typed itself does not count while only a text field holds it; a list without an app name waits until its picture says whose it is.
+  If a number is missing, the planner gets one more turn that names it, then the run ends as `unverified` ("the app never showed 8,712").
+  Accepted as worded, and never learned: "12 files (counted)", "350 (worked out from 100 and 250)" when the app showed 100 and 250, and
+  "(read in the picture)" when that turn had a picture; whether it counted or read right is not checked. When some of the task's own numbers were
+  seen and others never were, the planner is asked once to look, without repeating anything. Not checked: one-digit results, the parts of a
+  task without numbers, the counts in a UI test's answer, and other modes than Drive.
 - **Learned routines** that ask for an answer replay their steps, then the planner answers from the screen as it is now. No answer
   is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed. A run is learned only when
   it was clean: no refused or failed line, no delete, clear, undo, back or cancel after its first step, no `inspect` between steps,

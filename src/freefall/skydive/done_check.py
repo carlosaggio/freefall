@@ -8,69 +8,187 @@ of the task's own apps, read at any time in this run: a result cleared later sti
 - All shown: confirmed; after a turn that acted no step_done model call is needed.
 - One missing: the planner gets one more turn that names it, then the run ends as "unverified".
 - A number only the picture shows: the answer says so ("read in the picture") and had a picture to read.
+- A number the planner counted or worked out itself: the answer says so, "(counted)" or "(worked out from 100
+  and 250)", and the app showed what it was worked out from.
+- What the planner typed is not shown by the app while only a text field holds it.
 - Nothing claimed: the usual completion check decides.
 
-One-digit numbers are not checked. Pure: no I/O.
+Numbers, times and dates are compared by value, not by how they are written. One-digit numbers are not checked.
+Pure: no I/O.
 """
 
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
-_PLAIN = r"\d+(?:[.,]\d+)*"
-_SPACED = r"\d{1,3}(?:[ \u00a0\u202f'\u2019]\d{3})+(?!\d)(?:[.,]\d+)?"  # 7 006 652
-_NUMBER = re.compile(_PLAIN)
-_GROUPED = re.compile(f"{_SPACED}|{_PLAIN}")
-_ADDRESS = re.compile(r"\b\w+://\S+")
+from .send_once import FIELD_ROLES
+
 MIN_DIGITS = 2  # one-digit numbers (0/1 switch values, list positions) are everywhere on screen
 IN_THE_PICTURE = re.compile(r"\bread (?:\w+ )?(?:in|from|on|off) the (?:picture|screenshot|image)\b", re.I)
+OWN_WORK = re.compile(r"\((?:(counted)|(?:worked out|calculated|computed) from)\b([^()]*)\)", re.I)
+_ADDRESS = re.compile(r"\b\w+://\S+")
+_MONTHS = {
+    m: i
+    for i, names in enumerate(
+        "jan january januari|feb february februari|mar march maret|apr april|may mei|jun june juni|jul july juli"
+        "|aug august agu agustus|sep sept september|oct october okt oktober|nov november|dec december des desember".split("|"),
+        1,
+    )
+    for m in names.split()
+}
+_M = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b\.?"
+_TOKEN = re.compile(
+    rf"(?P<dm>\b\d{{1,2}}(?:st|nd|rd|th)?\s(?:of\s)?{_M}(?:,?\s\d{{4}}\b)?)"
+    rf"|(?P<md>\b{_M}\s\d{{1,2}}(?:st|nd|rd|th)?(?!\d|[:.,]\d)(?:,?\s\d{{4}}\b)?)"
+    r"|(?P<date>(?<!\d)(?:\d{4}([-/.])\d{1,2}\4\d{1,2}|\d{1,2}([-/.])\d{1,2}\5(?:\d{4}|\d{2}))(?!\d|[.,]\d))"
+    r"|(?P<time>\d{1,2}(?:[:.]\d{2}){0,2}\s?[ap]\.?m\b|\d{1,2}(?::\d{2}){1,2}(?![\d:]))"
+    r"|(?P<spaced>\d{1,3}(?:[ \u00a0\u202f'\u2019]\d{3})+(?!\d)(?:[.,]\d+)?)"  # 7 006 652
+    r"|\d+(?:[.,]\d+)*",
+    re.I,
+)
 
 
-def _digits(token: str) -> str:
-    return re.sub(r"\D", "", token) if re.search(r"\D", token) else token.lstrip("0") or "0"
+def _number(token: str) -> list[str]:
+    """What a written number may be: "1,234.50" is 1234.5; "1.234" is 1234 or 1.234, by the reader's country."""
+    parts = re.split(r"[.,]", re.sub(r"[^\d.,]", "", token))
+    marks = re.findall(r"[.,]", token)
+    whole = "".join(parts).lstrip("0") or "0"
+    out = [whole] if all(len(p) == 3 for p in parts[1:]) and len(set(marks)) < 2 and (not marks or len(parts[0]) < 4) else []
+    if marks and marks.count(marks[-1]) == 1:
+        fraction = parts[-1].rstrip("0")
+        out.append(("".join(parts[:-1]).lstrip("0") or "0") + ("." + fraction if fraction else ""))
+    return out or [whole]
 
 
-def numbers(text: str) -> set[str]:
-    """Digit strings of the numbers in `text`, separators dropped: "1,234.5" -> "12345". "1 234" gives both
-    readings: 1234, and 1 and 234."""
-    return {_digits(t) for r in (_NUMBER, _GROUPED) for t in r.findall(text or "")}
+def _date(day: int, month: int, year: str | None) -> list[str]:
+    if not (1 <= day <= 31 and 1 <= month <= 12):
+        return []
+    return [f"d{'20' + year if year and len(year) == 2 else year or ''}-{month}-{day}"]
 
 
-def claims(summary: str, task: str) -> dict[str, str]:
-    """The numbers a done answer adds to its task (the result, not the operands), with how it wrote them."""
-    given = numbers(task)
-    found = {_digits(t): t for t in _GROUPED.findall(summary or "")}
-    return {n: t for n, t in found.items() if len(n) >= MIN_DIGITS and n not in given}
+def _time(token: str) -> list[str]:
+    h, *rest = (int(x) for x in re.findall(r"\d+", token))
+    m, sec = (rest + [0, 0])[:2]
+    if half := re.search(r"[ap]", token, re.I):
+        h = h % 12 + (12 if half[0] in "pP" else 0)
+    return [f"t{h}:{m:02}:{sec:02}"] if h < 24 and m < 60 and sec < 60 else []
+
+
+def _readings(m: re.Match) -> tuple[list[str], set[str]]:
+    """(the values this token may stand for, more that it shows)."""
+    text, found = m[0], re.findall(r"\d+", m[0])
+    plain = {d.lstrip("0") or "0" for d in found}
+    if m["dm"] or m["md"]:
+        month = _MONTHS[next(w for w in re.findall(r"[a-z]+", text.lower()) if w in _MONTHS)]
+        year = found[1] if len(found) > 1 else None
+        return _date(int(found[0]), month, year) or sorted(plain), plain | set(_date(int(found[0]), month, None))
+    if m["date"]:
+        a, b, c = found
+        y, orders = (a, [(c, b)]) if len(a) == 4 else (c, [(a, b), (b, a)])
+        days = [(int(d), int(mo)) for d, mo in orders]
+        return [r for d in days for r in _date(*d, y)], plain | {r for d in days for r in _date(*d, None)}
+    if m["time"]:
+        bare = re.sub(r"[^\d:.]", "", text).strip(".")
+        return _time(text), {r for r in _time(bare) + _time(":".join(re.split(r"[:.]", bare)[:2]))} if ":" in text else set()
+    out = _number(text)
+    if re.fullmatch(r"\d{1,2}\.\d{2}", text):
+        out += _time(text)  # 10.30
+    return out, plain if m["spaced"] else set()
+
+
+@lru_cache(maxsize=4096)
+def tokens(text: str) -> tuple[tuple[str, frozenset[str], frozenset[str], int], ...]:
+    """The numbers, times and dates in `text`: as written, what each may stand for, what it shows, its end."""
+    if not re.search(r"\d", text or ""):
+        return ()
+    out = []
+    for m in _TOKEN.finditer(text):
+        means, more = _readings(m)
+        out.append((m[0].strip(), frozenset(means or {d.lstrip("0") or "0" for d in re.findall(r"\d+", m[0])}), frozenset(means) | more, m.end()))
+    return tuple(out)
+
+
+def values(text: str) -> set[str]:
+    return {v for _, _, shows, _ in tokens(text) for v in shows}
+
+
+def _checked(means: frozenset[str]) -> bool:
+    return any(not v[0].isdigit() for v in means) or min(len(re.sub(r"\D", "", v)) for v in means) >= MIN_DIGITS
+
+
+def claims(summary: str, task: str) -> list[tuple[str, frozenset[str], int]]:
+    """The numbers a done answer adds to its task (the result, not the operands), as it wrote them."""
+    given, out = values(task), {}
+    text = OWN_WORK.sub(lambda m: " " * len(m[0]), summary or "")
+    for t, means, _, end in tokens(text):
+        if _checked(means) and not means & given:
+            out[t] = (t, means, end)
+    return list(out.values())
 
 
 class Seen:
     """The numbers the task's apps showed in this run, and those its own lines entered."""
 
     def __init__(self) -> None:
-        self.shown: set[str] = set()
+        self.outside: set[str] = set()  # anywhere but in a text field
+        self.in_fields: set[frozenset[str]] = set()
         self.entered: set[str] = set()
+        self._keys = ""  # typed or pressed in a row
 
     def table(self, table) -> None:
         """An element table (accessibility text, untrusted), or None."""
-        for el in table.elements.values() if table is not None else ():
+        els = list(table.elements.values()) if table is not None else []
+        boxes = [e for e in els if e.get("role") in FIELD_ROLES and "x" in e]
+
+        def inside(e, f) -> bool:  # a browser lists a field's text once more inside the field
+            return e is not f and "x" in e and f["x"] <= e["x"] and f["y"] <= e["y"] and (
+                e["x"] + e["w"] <= f["x"] + f["w"] and e["y"] + e["h"] <= f["y"] + f["h"]
+            )
+
+        for el in els:
             for k in ("title", "label", "value"):
-                if isinstance(v := el.get(k), str):
-                    self.shown |= numbers(v)
+                if not isinstance(v := el.get(k), str) or not (found := tokens(v)):
+                    continue
+                if (k == "value" and el.get("role") in FIELD_ROLES) or any(inside(el, f) for f in boxes):
+                    self.in_fields |= {shows for _, _, shows, _ in found}
+                else:
+                    self.outside |= values(v)
 
     def line(self, cmd) -> None:
         """A line that ran."""
+        keys = [str(k) for k in cmd.args.get("keys", [])]
         if cmd.verb in ("type", "el_type", "paste", "open"):
-            self.entered |= numbers(" ".join(v for v in cmd.args.values() if isinstance(v, str)))
+            text = " ".join(v for v in cmd.args.values() if isinstance(v, str))
+            self._keys = (self._keys if cmd.verb == "type" else "") + text
+            self.entered |= values(text) | values(self._keys)
+        elif cmd.verb == "press" and len(keys) == 1 and len(keys[0]) == 1:
+            self._keys += keys[0]
+            self.entered |= values(self._keys)
+        elif cmd.verb in ("press", "click", "el_press", "el_focus"):
+            self._keys = ""
+
+    def shown(self) -> set[str]:
+        """What the planner typed itself does not count while only a text field holds it."""
+        return self.outside.union(*(t for t in self.in_fields if not t & self.entered))
 
     def missing(self, summary: str, task: str) -> list[str]:
-        """The claimed numbers no table showed, as the answer writes them."""
-        return [t for n, t in claims(summary, task).items() if n not in self.shown]
+        """The claimed numbers the app did not show, as the answer writes them, but for those the answer says
+        it counted, or worked out from numbers the app did show."""
+        shown, found, own = self.shown(), claims(summary, task), set()
+        for m in OWN_WORK.finditer(summary or ""):
+            source = [means for _, means, _, _ in tokens(m[2])]
+            before = [means for _, means, end in found if end <= m.start()]
+            if before and (m[1] or (source and all(s & shown for s in source))):
+                own.add(before[-1])
+        return [t for t, means, _ in found if not means & shown and means not in own]
 
     def left_out(self, task: str) -> list[str]:
         """The task's own numbers that were neither shown nor entered while others were: a part of the task
-        that was skipped. None of them seen says nothing ("the top 10 articles", an app without text)."""
-        asked = {n: t for t in _GROUPED.findall(_ADDRESS.sub(" ", task or "")) if len(n := _digits(t)) >= MIN_DIGITS}
-        left = [t for n, t in asked.items() if n not in self.shown | self.entered]
+        that may have been skipped. None of them seen says nothing ("the top 10 articles", an app without text)."""
+        known = self.outside.union(self.entered, *self.in_fields)
+        asked = {t: means for t, means, _, _ in tokens(_ADDRESS.sub(" ", task or "")) if _checked(means)}
+        left = [t for t, means in asked.items() if not means & known]
         return left if len(left) < len(asked) else []
 
 
@@ -78,16 +196,18 @@ def not_shown(missing: list[str]) -> str:
     """What the planner is told."""
     return (
         f"You wrote done, but the app has not shown {' or '.join(missing)} in this task. A result counts only once the "
-        "app has shown it, and every part of the task has to be carried out. If a part is still to do, do it now. If "
-        "the result is on the screen, read it now and write done with it as the app shows it; when only the picture "
-        'shows it, add "(read in the picture)" to the answer.'
+        "app has shown it, and every part of the task has to be carried out. Look first and read it now; do not repeat "
+        "anything already done. If a part is still to do, do it, then write done with the result as the app shows it. "
+        'A number you counted or worked out yourself needs "(counted)" or "(worked out from 100 and 250)", with the '
+        'numbers the app showed, right after it; one that only the screenshot shows needs "(read in the picture)".'
     )
 
 
 def skipped(left: list[str]) -> str:
     return (
-        f"You wrote done, but nothing was done yet with {' or '.join(left)} from the task. Every part of the task has "
-        "to be carried out: do what is left now. If all of it is done, write done again, alone."
+        f"I could not see {' or '.join(left)} from the task on screen. Look first and read it now; do not repeat anything "
+        "already done. The app may show it in another form: then write done again, alone. Only if a part of the task was "
+        "really left out, do that part."
     )
 
 

@@ -247,6 +247,15 @@ class TaskElements:
     def __getattr__(self, name):
         return getattr(self._store, name)
 
+    def owner(self, table) -> bool | None:
+        """Is this table one of the task's apps'? None while nothing says whose it is."""
+        if not self._apps._ready.is_set():
+            return None
+        if table.app is not None:
+            return self._apps.owns(table.app)
+        f = next((f for f in self._apps.raw.latest(1 << 16) if f.seq == table.frame_seq), None)
+        return self._apps.belongs(f) if f is not None and self._apps.judged(f) else None
+
     def mine(self, table):
         if table is None:
             return None

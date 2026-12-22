@@ -108,8 +108,27 @@ def _same_person(a: str, b: str) -> bool:
 
 # Rows of a conversation list that are nobody.
 _NOBODY = frozenset("all archived pinned unread favourites favorites groups chats calls status channels communities you kamu anda".split())
-# Words of a row that say nothing about whom the task means.
-_SMALL = frozenset("a an and at de di do e for i in my of on or the to with dan ke untuk yang".split())
+# Words that say a row is a group or no person at all.
+_GROUP = frozenset(
+    "group grup kelompok team tim family keluarga club klub class kelas community komunitas squad crew friends teman "
+    "office kantor project proyek plan plans rencana meeting rapat everyone semua hello hi halo hey news today tomorrow "
+    "yesterday besok kemarin monday tuesday wednesday thursday friday saturday sunday senin selasa rabu kamis jumat "
+    "sabtu minggu and dan".split()
+)
+
+
+def _meant(name: str, task: str, text: str) -> str | None:
+    """The words of `name` that the task uses as somebody's name: written with a capital inside a sentence,
+    outside quotes, and not part of the message. None for a group, or when it is not clear."""
+    if _words(name) & (_NOBODY | _GROUP) or re.search(r"[&+/]", name):
+        return None
+    plain = re.sub(r"[\"\u201c].*?[\"\u201d]", " ", task or "", flags=re.S)
+    names = {
+        m[0].casefold()
+        for m in re.finditer(r"\w+", plain)
+        if m[0][0].isupper() and (before := plain[: m.start()].rstrip()) and before[-1] not in ".!?"
+    }
+    return " ".join(sorted((_words(name) & names) - _words(text))) or None
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -212,14 +231,14 @@ class SendOnce:
         written = " ".join(self.typed) + " " + _letters(text)
         for one in self._chosen:
             if isinstance(one, str):  # the task's own word for somebody, and not a word of the message
-                clear = _words(one) <= _words(task) and not _words(one) & _NOBODY and _letters(one) not in written
-                self.person = one if clear else None
+                who = _meant(one, task, text) or ""
+                self.person = who if _words(one) == _words(who) and _letters(one) not in written else None
             elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
                 self.person = None
             elif one["x"] + one["w"] <= field["x"]:
                 name = _person(element_name(one)) or ""
                 if not _words(name) & _NOBODY:
-                    self.person = name if (_words(name) - _SMALL) & _words(task) else None
+                    self.person = _meant(name, task, text)
         self._chosen = []
 
     def _somebody_new(self) -> bool:
