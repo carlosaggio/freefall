@@ -397,7 +397,7 @@ public final class Executor {
     }
 
     /// Set while a `type #N` does its own read-back.
-    private var pendingRead: ReadBack?
+    var pendingRead: ReadBack?
     /// Tests replace how the focused web field is found.
     lazy var webField: () -> AXNode? = {
         guard let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).focused, node.isText,
@@ -406,8 +406,9 @@ public final class Executor {
     }
 
     func readBack(_ cmd: Command) -> ReadBack? {
+        guard case .type(let text) = cmd else { return nil }
         if let r = pendingRead { return r }
-        guard mode == .drive, case .type(let text) = cmd, offScope != nil, let node = webField(), !node.isSecure else { return nil }
+        guard mode == .drive, offScope != nil, let node = webField(), !node.isSecure else { return nil }
         return Self.readBack(text, node)
     }
 

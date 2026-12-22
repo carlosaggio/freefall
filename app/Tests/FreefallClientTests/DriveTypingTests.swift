@@ -34,6 +34,13 @@ import Testing
         #expect(poster.log.isEmpty)
     }
 
+    @Test func onlyTheTypingIsReadBackNotTheClickThatFocusesTheField() {
+        let (e, _) = drive()
+        e.pendingRead = .init(text: "Hello", before: "", read: { "" })
+        #expect(e.readBack(.click(x: 1, y: 1, button: .left, count: 1)) == nil)
+        #expect(e.readBack(.type(text: "Hello")) != nil)
+    }
+
     @Test func aFieldThatSaysNothingIsNoFailure() {
         let (e, _) = drive()
         for r in [Executor.ReadBack(text: "Hello", before: "", read: { nil }), .init(text: "Hello", before: "", read: { "" }, mayHide: true),
@@ -132,6 +139,18 @@ import Testing
         plan.onScreen = [200]
         c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)
         #expect(sent().count == 2 && sent()[1].windows == 0 && luma(sent()[1].jpeg, 200, 150) < 0.05)
+    }
+
+    @Test func noFrameWhileASwitchMayAlreadyShowAnotherWindow() {
+        var plan = DrivePlan()
+        plan.shown = [ScopeWindow(number: 200, pid: 20, layer: 0, x: 0, y: 0, w: 400, h: 300)]
+        plan.onScreen = [100, 200]
+        let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let (c, sent) = capturer({ plan }, live: [100])
+        c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)  // starts the switch to 200
+        plan.shown = [ScopeWindow(number: 100, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300)]
+        c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)  // back to 100 before it ended
+        #expect(sent().isEmpty)
     }
 
     @Test func noFrameWhileTheFilterStillHoldsAHiddenWindow() {

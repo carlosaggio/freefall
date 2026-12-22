@@ -50,6 +50,7 @@ def _wait(fn, timeout: float = 5.0):
 
 class SCKBackend:
     name = "screencapturekit"
+    pin_display = False  # a filter with few windows is cropped to them and scaled up unless told not to
 
     def __init__(self, exclude_bundle_ids: list[str] | None = None, shows_cursor: bool = True):
         import ScreenCaptureKit  # noqa: F401  (import check)
@@ -102,6 +103,10 @@ class SCKBackend:
         cfg.setHeight_(h)
         cfg.setShowsCursor_(self.shows_cursor)
         cfg.setScalesToFit_(True)
+        if self.pin_display:
+            import Quartz as Q
+
+            cfg.setSourceRect_(Q.CGRectMake(0, 0, display.width_pt, display.height_pt))
         image, error = _wait(
             lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
         )
@@ -159,6 +164,8 @@ def front_windows(rows: list[dict], pid: int | None) -> list[tuple[int, float, f
 class FrontWindowBackend(SCKBackend):
     """Fork: `freefall run --live` acts for real, so, like Drive in the app, its pictures show only the front
     window and are black elsewhere, at the display's own size."""
+
+    pin_display = True
 
     def __init__(self, front_pid=None, **kwargs):
         super().__init__(**kwargs)

@@ -221,7 +221,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
         cfg.width = w
         cfg.height = h
-        if area != full {
+        // Scoped: pinned to the display. Without the menu bar in the filter (auto-hidden) ScreenCaptureKit
+        // would crop to the window and scale it up, and coordinates would no longer fit.
+        if options.scopesToFront || area != full {
             cfg.sourceRect = CGRect(x: area.x - full.x, y: area.y - full.y, width: area.widthPt, height: area.heightPt)
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
@@ -740,7 +742,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // so the brain can still open an app.
             let plan = scopePlan()
             followScope(plan)
-            guard !plan.overshows(live: scopeLive), let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            // While a switch is under way the pixels may already hold what was asked for then.
+            guard !plan.overshows(live: scopePending ? scopeLive.union(scopeTried) : scopeLive), let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
             let rects = CaptureSource.maskRects(windows: plan.rects(live: scopeLive), mapping: Mapping(shotW: width, shotH: height, display: area))
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let jpeg = Self.jpeg(Self.masked(image, rects: rects, height: height), quality: options.jpegQuality, context: ci), !stopped else { return }
