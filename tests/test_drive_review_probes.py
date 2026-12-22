@@ -133,6 +133,14 @@ def test_a_label_of_another_page_is_forgotten(monkeypatch, tmp_path, first, then
     assert bool(hits(sent)) is runs
 
 
+@pytest.mark.parametrize("name", ["", "Toolbar"])
+def test_a_key_on_an_unnamed_order_button_whatever_the_client_calls_it(monkeypatch, tmp_path, name):
+    focus = {"focus #1": dict(role="AXButton", title=name)}
+    turns = [['focus #1 "Place order"'], ["wait 2000", "press space"]]
+    _, sent, _ = play(monkeypatch, tmp_path, turns, [([BARE, *NAMES], A)], focus=focus)
+    assert "focus #1" in sent and "press space" not in sent
+
+
 # ----------------------------------------------------------------- B2
 SAY = 'type "hunter2"'
 

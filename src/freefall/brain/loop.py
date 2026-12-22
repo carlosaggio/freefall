@@ -103,8 +103,8 @@ RETARGET_POLL_S = 0.05
 # Turns in a row whose every line was refused before a run stops as stuck
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
-SAME_PLACE_PX = 4  # a control this far from where it was is the same one
 REFUSED_TURNS_LIMIT = 3
+SAME_PLACE_PX = 4  # a control this far from where it was is the same one
 OPEN_SETTLE_S = 1.5
 BRING_FORWARD = re.compile(r"\b(bring|brought|switch|move)\b.{0,40}\b(front|forward|foreground)\b|\bbehind\b", re.I)
 BACKGROUND_ACT = (
@@ -1870,14 +1870,14 @@ class Brain:
         self._page, self._page_names = page, names
 
     def _on_focus(self) -> list[dict]:
-        """Fork: the focused control, as `_as_named` gives it. The client's report has no place in it: one
-        without a name is the control the task last focused when that has no name either."""
+        """Fork: the focused control, as `_as_named` gives it. The client's report has no place in it, and
+        may name a control after what is around it: the control the task last focused counts too when it has no
+        name and is of the same kind."""
         focus, last = self.client_focus(), self.sends.field
         if focus is None:
             return self._as_named(last) if last else []
-        if last and not element_name(focus) and focus.get("role") == last.get("role"):
-            return [{**e, **focus} for e in self._as_named(last)]
-        return [focus]
+        same = last and not element_name(last) and focus.get("role") == last.get("role")
+        return [focus, *([e for e in self._as_named(last) if e.get("said")] if same else [])]
 
     def _names_secret(self, el: dict, label: str | None = None) -> bool:
         from ..skydive.act_first import names_credentials
