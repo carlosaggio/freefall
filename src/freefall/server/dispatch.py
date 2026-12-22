@@ -169,6 +169,11 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if s.mode == "drive" and getattr(s.cfg, "drive_acts_first", True) and self._acts_first(cmd, verdict):
+            # Fork (skydive/act_first.py): Drive acts first, like Skydive; only
+            # irreversible or protected steps still wait for an answer.
+            verdict.reason += " (Drive acts first)"
+            return True
         if getattr(s.cfg, "approval", "app") == "hermes":
             # Fork (skydive/remote.py): the MCP caller decides; nothing is asked on screen.
             from ..skydive.remote import RemoteApprovals
@@ -226,6 +231,26 @@ class WireGate(SafetyGate):
         )
         await s.label("Working")
         return approved is True
+
+    def _acts_first(self, cmd, verdict) -> bool:
+        from ..commands import element_describe
+        from ..skydive.act_first import acts_first
+        from ..skydive.remote import element_at
+
+        s = self.s
+        table = getattr(getattr(s, "elements", None), "latest", None)
+        try:
+            el = element_at(table.elements if table is not None else None, cmd)
+        except Exception:
+            el = None
+        task = s.tasks.active() if getattr(s, "tasks", None) is not None else None
+        return acts_first(
+            cmd.raw,
+            verdict.reason,
+            getattr(task, "title", "") or "",
+            element_describe(el) if el else "",
+            getattr(verdict, "backend", "") or "",
+        )
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -432,11 +457,25 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Fork: in Drive, the client refusals that posted nothing and say only that the
+# line could not run as written (no app taking input, no such app, a disabled
+# element) are feedback too, as in Background: the planner tries
+# another way instead of the task ending on its first misstep. Safety denials
+# (a gate "deny", a declined confirmation) carry no client error and still stop
+# the task; Background-only refusals stay fail-closed in Drive.
+# off_target_element stays out: the macOS client can return it after `type #N`
+# already clicked the element (Executor.typeIntoElement), so it may have posted.
+DRIVE_RECOVERABLE = frozenset({"no_target_app", "open_not_found", "element_disabled"})
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode in ("background", "dry-run") or (mode == "drive" and code in DRIVE_RECOVERABLE):
+        return RECOVERY_HINTS.get(code)
+    return None
 
 
 def client_to_session(at, frame):

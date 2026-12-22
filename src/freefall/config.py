@@ -96,6 +96,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
+        "drive_acts_first",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -252,6 +253,10 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # Fork: Drive answers its own routine "are you sure?" questions with yes,
+    # like Skydive; sends, payments, deletions, sign-ins, credentials and
+    # macOS prompts still wait (skydive/act_first.py). False: upstream asking.
+    drive_acts_first: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

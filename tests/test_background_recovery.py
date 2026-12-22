@@ -170,7 +170,7 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
 @pytest.mark.parametrize(
     "mode, error",
     [
-        ("drive", "no_target_app"),  # the real pointer and keyboard: fail closed
+        ("drive", "something new"),  # unknown errors still stop in Drive (no_target_app now recovers: fork)
         ("drive", "background_focus: focusing would steal the foreground"),  # never recovered in Drive
         ("background", "target_changed"),  # held input was released: not something to retry blindly
         ("background", "something new"),
@@ -202,8 +202,7 @@ def test_recoverable_table_and_prompts():
         == (RECOVERY_HINTS["background_focus"])
     )
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
-    for mode in ("drive", "guide"):
-        assert recoverable("no_target_app", mode) is None
+    assert recoverable("no_target_app", "guide") is None  # Drive: test_drive_recovery_and_prohibitions
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.
