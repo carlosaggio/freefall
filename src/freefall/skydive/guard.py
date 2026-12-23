@@ -291,9 +291,9 @@ NAME_IT = (
     "{what} has no name in the Elements list, so it was not pressed. Read it in the picture and write what it says, "
     "for an icon what it does: {how}. Its colour or place is not enough"
 )
-NO_NAME_STOP = (
-    "{what} has no name and it could not be told what it does. This job orders or pays, so it was not pressed. "
-    "Press it yourself if it is the right one"
+NAME_REVIEW = (
+    "{what} has no name in the Elements list and this page takes a payment or an order, so it was not pressed: here only a "
+    "control the task itself names is. Go on another way, or say what is left"
 )
 MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run
 _SENDS = __import__("re").compile(

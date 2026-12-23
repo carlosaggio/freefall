@@ -43,8 +43,7 @@ from ..commands import (
     parse_line,
     quote,
     says_nothing,
-    only_describes,
-    human_name,
+    tells,
     usable_name,
 )
 from ..decide import base as dq
@@ -117,6 +116,7 @@ BACKGROUND_ACT = (
     "keys and typing go to it. Do the task with the keyboard (type, press) or with element ids, then write done."
 )  # fork: the longest a line after a successful `open` waits for the screen to change
 REFUSED_STUCK = "every line was refused"
+SOME_PAGES = "done_some_pages"  # Fork: a UI test that ended with known pages unopened: no failure, no plain "done"
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -330,6 +330,12 @@ GLOBAL_COMBOS = {
 # macOS screenshot chords: cmd+shift+3/4/5 save or (with control) copy
 # the whole screen or a part of it, outside the shared app.
 SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+
+
+def sentences(*parts: str | None) -> str:
+    """The parts as sentences of one text."""
+    found = [t.strip() for t in parts if t and t.strip()]
+    return " ".join([p if p[-1] in ".!?" else p + "." for p in found[:-1]] + found[-1:])
 
 
 def chord_keys(keys: list[str]) -> set[str]:
@@ -1579,7 +1585,7 @@ class Brain:
                 checked = Verdict("deny", why)
                 self.feedback.append(f"{cmd.as_written} did not run: {why}. Leave it for Carlos and carry on, or write done.")
             elif checked.action != "deny":
-                pay, told, stop = await self._presses(cmd)
+                pay, told = await self._presses(cmd)
                 if pay is not None:
                     from ..skydive.act_first import PAY_REASON
 
@@ -1589,8 +1595,6 @@ class Brain:
                     self._hold_points.pop(id(cmd), None)
                     await self.gate.finalize(cmd, Verdict("deny", "a control without a name"))
                     self._look_again(cmd, timing, told, "a control without a name")
-                    if stop:
-                        self.killswitch.trigger(stop)
                     return
             verdict = await self._finalize(cmd, checked)
         self._hold_points.pop(id(cmd), None)
@@ -1727,7 +1731,7 @@ class Brain:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 asked = prompts.text_of(res.error)
             if asked is not None:
-                await self._at_a_prompt(cmd, timing, frame, asked)
+                await self._at_a_prompt(cmd, timing, frame, asked, res.error.partition(":")[0])
                 return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         timing.extra["changes0"] = changes0
@@ -1893,12 +1897,12 @@ class Brain:
             els += self._elements_under(cmd)
         elif self._keys_press(cmd):
             els += self._on_focus()
-        words = [e["label"] for e in els if e.get("said")]
+        words = [(e["label"], e.get("role") or "") for e in els if e.get("said")]
         # Not a row of a list ("Pay the bill" in Reminders), nor a box to tick.
-        words += [t for e in pressed if e["role"] in CONTROL_ROLES or e["role"] not in ACTIONABLE for t in [*element_names(e), *self._written_in(e)]]
+        words += [(t, e["role"]) for e in pressed if e["role"] in CONTROL_ROLES or e["role"] not in ACTIONABLE for t in [*element_names(e), *self._written_in(e)]]
         if cmd.label and not pressed and not any(e.get("role") in FIELD_ROLES for e in els[:1]):
-            words.append(cmd.label)  # the list has nothing there
-        word = next((w for w in words if order_control(w)), None)
+            words.append((cmd.label, ""))  # the list has nothing there
+        word = next((w for w in words if order_control(*w)), (None,))[0]
         return payment_control(els) or (word and {"role": "AXButton", **(pressed[0] if pressed else {}), "title": word, "label": word})
 
     @staticmethod
@@ -1952,55 +1956,63 @@ class Brain:
         ]
         return [t for e in inside if (t := usable_name(e) or str(e.get("value") or "").strip()) and not says_nothing(t)]
 
-    async def _presses(self, cmd: Command) -> tuple[dict | None, str | None, str | None]:
+    async def _presses(self, cmd: Command) -> tuple[dict | None, str | None]:
         """Fork (Drive): asked right before a line goes out, on everything known about the control it would press:
-        (what orders or pays, else None; what the planner is told when the line must not run; why the run stops).
+        (what orders or pays, else None; what the planner is told when the line must not run).
 
-        A control without a name needs what the planner reads on it. In a job that orders or pays an id is no name
-        ("btn-13"), and only a name that stands in the task will do. Elsewhere "the blue button" is asked about once
-        more, and every time while the page speaks of paying."""
+        A control without a name needs what the planner reads on it; "the blue button" is asked about once more, in a job
+        that orders every time. On a page that takes a payment the task has to name it. Rows, cells, pictures and plain
+        text need no name."""
         from ..skydive.act_first import pays, wants_payment
-        from ..skydive.guard import NAME_IT, NO_NAME_STOP, SECRET_WAIT_S
+        from ..skydive.guard import NAME_IT, NAME_REVIEW, SECRET_WAIT_S
 
         self.gate.lands_on = None
         if not self._drive():
-            return None, None, None
+            return None, None
         wants, keys = wants_payment(self.task or ""), self._keys_press(cmd)
         end = asyncio.get_running_loop().time() + SECRET_WAIT_S
         last = next((c.args for c in reversed(self._ran) if c.verb in MUTATING), {})
         tabbed = "tab" in last.get("keys", ()) or "\t" in str(last.get("text") or "")
-        unknown = lambda: keys and (wants or tabbed) and self.client_focus() is None and self.sends.field is None  # noqa: E731
+        unknown = lambda: keys and (tabbed or (wants and self.sends.field is None)) and self.client_focus() is None  # noqa: E731
         while unknown() and asyncio.get_running_loop().time() < end and not self._stopping():
             await asyncio.sleep(0.05)
         if (pay := self._pays(cmd)) is not None or self._releasing:
-            return pay, None, None
-        els = self._pressed(cmd, wants)
-        if wants and unknown():
-            els = [{"role": "AXControl"}]
+            return pay, None
+        els = [e for e in self._pressed(cmd) if e["role"] not in ("AXRow", "AXCell")] or ([{"role": "AXControl"}] if unknown() else [])
         if not els:
-            return None, None, None
+            return None, None
         el, label = els[0], cmd.label or ""
         if not label and keys and self._called is not None and _same_place(self._called[0], el):
             label = self._called[1]
-        names = [str(el[k]).strip() for k in ("title", "label", "placeholder", "help", "value") if el.get(k) and (k != "value" or wants)]
-        name = next((n for n in [*names, *self._written_in(el)] if (human_name(n) if wants else not says_nothing(n))), None)
         rows = self.table.elements if self.table is not None else {}
-        if name is None and label.strip().casefold() not in {str(el.get(k) or "").strip().casefold() for k in ("id", "title", "label")}:
-            said = " ".join(re.findall(r"\w+", label.casefold()))
-            asked = " ".join(re.findall(r"\w+", (self.task or "").casefold()))
-            if human_name(label) and f" {said} " in f" {asked} " if wants else not only_describes(label):
-                name = label
-            elif cmd.label and self._nameless and not wants and not any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values()):
+        n = next((k for k, e in rows.items() if _same_place(e, el)), None)
+        own = [str(el[k]).strip() for k in ("title", "label", "placeholder", "help") if el.get(k)]
+        own += [v for v in [str(el.get("value") or "").strip()] if re.search(r"[^\W\d_]", v)]  # not the 0 or 1 of a box
+        name = next((t for t in [*own, *self._written_in(el)] if not says_nothing(t)), None)
+        review = self._review()
+        if name is None and label.strip() not in (str(n), el.get("id")):
+            said, asked = (" " + " ".join(re.findall(r"\w+", t.casefold())) + " " for t in (label, self.task or ""))
+            sells = any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values())
+            if tells(label) and (said in asked or not review) or (cmd.label and self._nameless and not (wants or review or sells)):
                 name = label
         if name is not None:
             if cmd.verb != "el_type" and (keys or not usable_name(el)):
                 self.gate.lands_on = element_describe({"role": el.get("role"), "title": name})
-            return None, None, None
+            return None, None
         self._nameless += 1
-        n = next((k for k, e in rows.items() if _same_place(e, el)), None)
         what = f"{element_role(el)} #{n}" if n else f"the {element_role(el)} that has the focus"
-        told = NAME_IT.format(what=what, how=f'{"focus" if keys or cmd.verb == "el_focus" else "press"} #{n or "N"} "what it says"')
-        return None, told, NO_NAME_STOP.format(what=what) if self._nameless > 1 and wants and self.ui_test is None else None
+        how = f'{"focus" if keys or cmd.verb == "el_focus" else "press"} #{n or "N"} "what it says"'
+        return None, (NAME_REVIEW if review and tells(label) else NAME_IT).format(what=what, how=how)
+
+    def _review(self) -> bool:
+        """The page says it takes a payment or shows an order for review: its title, address or a text on it."""
+        from ..skydive.act_first import REVIEW
+
+        page = getattr(self.table, "page", None) or {}
+        rows = self.table.elements.values() if self.table is not None else ()
+        texts = [str(page.get("title") or ""), re.sub(r"[\W_]+", " ", str(page.get("url") or ""))]
+        texts += [f"{element_name(e)} {e.get('value') or ''}" for e in rows if e.get("role") in ("AXStaticText", "AXHeading")]
+        return any(map(REVIEW.search, texts))
 
     def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
         """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
@@ -2027,7 +2039,7 @@ class Brain:
         names = [e[2] for e in said if el.get("role") not in FIELD_ROLES or names_credentials(e[2])]
         if usable_name(el):
             own = {n.casefold() for n in element_names(el)}
-            named, names = [el], [t for t in names if order_control(t) and t.casefold() not in own]
+            named, names = [el], [t for t in names if order_control(t, el.get("role") or "") and t.casefold() not in own]
         else:
             named, names = [], names + (self._written_in(el) if el.get("role") not in {*FIELD_ROLES, "AXRow", "AXCell"} else [])
         return [*named, *({**el, "title": t, "label": t, "said": True} for t in dict.fromkeys(names))] or [el]
@@ -2286,12 +2298,12 @@ class Brain:
             self._note_focus_moved()
             await a.raw.wait_for(lambda f: f.seq > last and a.judged(f) and not covered(f), 2.0)
 
-    async def _at_a_prompt(self, cmd: Command, timing: ActionTiming, frame: Frame, text: str) -> None:
+    async def _at_a_prompt(self, cmd: Command, timing: ActionTiming, frame: Frame, text: str, code: str) -> None:
         """Fork: the line would have answered a macOS prompt that is not this task's (or one opened while it ran).
         It did not; the planner works around it, and a second try in a row stops the run."""
         from ..skydive import prompts
 
-        mine = prompts.ours(text, self.task, self._own_apps())
+        mine, covers = prompts.ours(text, self.task, self._own_apps()), code == prompts.COVERS
         self._prompt_tries += 1
         if not mine:
             self.prompts_left[prompts.who(text)] = None
@@ -2300,9 +2312,10 @@ class Brain:
         elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
             # The job's own: the next turn has to see it.
             await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
-        self._look_again(cmd, timing, prompts.LOOK if mine else prompts.TOLD.format(who=prompts.who(text)), "macOS prompt")
+        told = prompts.COVERED if covers else prompts.LOOK if mine else prompts.TOLD
+        self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
         if self._prompt_tries >= prompts.MAX_TRIES:
-            self.killswitch.trigger(prompts.WAITING.format(who=prompts.who(text)))
+            self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
 
     def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:
         """A line that never ran and does not end the task: the rest of the turn is dropped, the planner
@@ -3030,6 +3043,11 @@ class Brain:
             # every turn and end as max_turns with nothing sent (public #1226).
             if self._refused_turn and not self.cfg.guide:
                 self._refused_streak += 1
+                if self._refused_streak >= REFUSED_TURNS_LIMIT and self._prompt_tries and self.prompts_left:
+                    from ..skydive.prompts import COVERS_IT
+
+                    result.status, result.summary = "stopped", COVERS_IT.format(who=" and ".join(self.prompts_left))
+                    return True
                 if self._refused_streak >= REFUSED_TURNS_LIMIT:
                     result.status = "stuck"
                     result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
@@ -3388,10 +3406,12 @@ class Brain:
                     from ..skydive.prompts import LEFT
 
                     where = "error" if result.error and not result.summary else "summary"
-                    setattr(result, where, " ".join([getattr(result, where) or "", *(LEFT.format(who=n) for n in left)]).strip())
+                    setattr(result, where, sentences(getattr(result, where), *(LEFT.format(who=n) for n in left)))
                 note = result.summary or result.error or ""
                 if result.status == "unverified" and result.summary and result.error:
                     note = f"{result.summary} (not verified: {result.error})"
+                if self.ui_test is not None and self.ui_test.retest_of is None and (seen := self.ui_test.coverage()) not in note:
+                    note = sentences(note, seen)
                 missed = self.ui_test is not None and (result.error or "").startswith("incomplete")
                 await self._finish_shots("incomplete" if missed else result.status, note)
                 return result
@@ -3821,8 +3841,12 @@ class Brain:
             result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
         if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
             result.status, result.error = "unverified", left
-        if result.status == "done" and self.ui_test is not None and (left := self.ui_test.incomplete()):
-            result.status, result.error = "unverified", left
+        if result.status == "done" and self.ui_test is not None:
+            if left := self.ui_test.incomplete():
+                result.status, result.error = "unverified", left
+            else:
+                result.status = SOME_PAGES if self.ui_test.missed() else "done"
+                result.summary = self.ui_test.closing(result.summary)
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

@@ -235,6 +235,8 @@ public final class Executor {
     var textTarget: (() -> SecureFieldMask.TextTarget)?
     /// Fork: the macOS prompt a line would answer now (SystemPrompt.swift). nil: nothing here reaches the Mac.
     var promptAt: ((_ planned: [OSEvent], _ held: [String], _ node: pid_t?) -> SystemPrompt?)?
+    /// Fork: the macOS prompts on the screen, to click a control beside them. Replaceable in tests.
+    var promptWindows: () -> [ScopeWindow] = { [] }
     /// Fork: the app in front is another copy of the app this task works in (FrontScope.strange). Set by the session.
     var strangeFront: () -> Bool = { false }
     /// The text of the one prompt the running line may answer.
@@ -261,6 +263,7 @@ public final class Executor {
         if self.poster is CGEventPoster {
             textTarget = { [unowned self] in self.liveTextTarget() }
             promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
+            promptWindows = { DriveScope.prompts(FrontScope.shared.rows()) }
         }
     }
 
@@ -1375,10 +1378,13 @@ public final class Executor {
             focusMovedAt = uptime()
             return true
         }
-        // The pixel path at the element's centre, for elements without the AX action.
+        // The pixel path at the element's centre, for elements without the AX action. Fork: beside a macOS prompt that
+        // lies over the centre.
         func atCenter(_ c: Command) -> ExecOutcome {
             if axOnly { return Self.axFocusFailed }
-            guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
+            let (point, covered) = clickPoint(now.frame, centre: center)
+            if let covered { return fail(SystemPrompt.covers + covered) }
+            guard let p = point, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
             switch c {

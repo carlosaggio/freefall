@@ -269,37 +269,15 @@ def load_feedback(spec) -> tuple[Path, list[Finding]]:
     return path, out
 
 
-# The whole site is to be tested, unless the task says only, just, nothing else or this page, or is one clause on one
-# page or form ("Test the contact form at x.io.") with nothing after it.
-_TESTS = r"\b(?:re)?(?:test|check|review|inspect|examine|verify|visit|look at|open|uji|tes|periksa|cek)\b"
-_ONLY = re.compile(r"(?<!not )\b(?:only|just|nothing else|hanya|this page|halaman ini)\b", re.I)
-_PAGES = re.compile(r"\b(?:pages?|forms?|halaman|formulir)\b", re.I)
-_ALL = re.compile(r"\b(?:all|every|each|whole|entire|semua|seluruh|setiap|everything)\b", re.I)
-_ONE_CLAUSE = re.compile(
-    rf"\W*(?:please\s+)?{_TESTS}(?: out)?\s+(?:(?!and\b|dan\b)[\w'\u2019-]+\s+){{0,5}}?(?:(?:page|form)\b|(?:halaman|formulir)(?: \w+)?)"
-    r"(?:\s+(?:of|on|at|in|from|di)(?:\s+(?:the|this|my|our))?(?:\s+(?:web ?)?site)?(?:\s+ADDRESS)?)*\W*",
-    re.I,
-)
 _ADDRESS = re.compile(r"\bhttps?://\S+|\b(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?|\blocalhost(?::\d+)?(?:/\S*)?", re.I)
 
 
-def _no_address(task: str) -> str:
-    return _ADDRESS.sub(lambda m: " ADDRESS" + re.search(r"[.,;:!?)]*$", m[0])[0], task)
+# "5 pages, 9 findings", "1 fixed, 4 still present": the planner's own count.
+_COUNTED = re.compile(r"\b\d+\s+(?:of \d+ )?(?:pages?|findings?|fixed|(?:still )?present|new)\b(?:\s*(?:[,;]|and\b))?", re.I)
 
 
-def _names_page(name: str, text: str) -> bool:
-    """ "the Home and Menu pages", "halaman Menu"; not "the opening hours form on this page"."""
-    n = rf"\b{re.escape(name)}\b"
-    return bool(re.search(rf"{n}(?:[^\w.;!?]+(?!form\b)\w+){{0,6}}?[^\w.;!?]+pages?\b|\bhalaman\W+(?:\w+\W+){{0,3}}?{n}", text, re.I))
-
-
-def some_pages(task: str) -> bool:
-    """The task tests a page or a form it names, not the whole site."""
-    text = _no_address(task)
-    return not _ALL.search(text) and (
-        _ONE_CLAUSE.fullmatch(text) is not None
-        or any(re.search(_TESTS, s, re.I) and _ONLY.search(s) and _PAGES.search(s) for s in re.split(r"[.!?;](?=\s|$)|\n", text))
-    )
+def _names(pages: list[str]) -> str:
+    return ", ".join(pages[:20]) + (f" and {len(pages) - 20} more" if len(pages) > 20 else "")
 
 
 SIGN_IN = re.compile(r"\b(?:sign|log)[ -]?(?:in|up|on)\b|\blogin\b|\bmasuk\b|\bdaftar\b", re.I)
@@ -620,7 +598,10 @@ class UITest:
             return None
         self._asked_unfinished = True
         if pages:
-            return f"You wrote done, but these pages were not opened: {', '.join(pages)}. Open them, then write done."
+            return (
+                f"You wrote done, but these pages were not opened: {_names(pages)}. Open them, or, when the task limits the test "
+                "to other pages, write done again and say so."
+            )
         return f"You wrote done, but {', '.join(left)} have no retest line yet. Check them, then write done."
 
     def _sites(self) -> list[str]:
@@ -630,11 +611,10 @@ class UITest:
 
     def missed(self) -> list[str]:
         """Pages of a site's navigation (links two of its pages show, or the only one seen) that were neither
-        opened nor pressed. When the task asks for a page or form it names: only pages it names."""
+        opened nor pressed, whatever the task says about pages."""
         if self.retest_of is not None:
             return []
-        out, text = [], _no_address(self.task)
-        some = some_pages(self.task)
+        out = []
         for site in self._sites():
             shown: dict[str, list[Control]] = {}
             pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in self.checklist.pages]
@@ -642,12 +622,27 @@ class UITest:
                 for link, c in {c.link: c for c in self._left(p) if c.link and c.enabled}.items():
                     if link.split("/")[0] == site and not by_hand(c.name, c.url):
                         shown.setdefault(link, []).append(c)
-            out += [
-                c[0].name or link
-                for link, c in shown.items()
-                if len(c) >= min(2, len(pages)) and (not some or _names_page(c[0].name, text))
-            ]
-        return out[:20]
+            out += [c[0].name or link for link, c in shown.items() if len(c) >= min(2, len(pages))]
+        return out
+
+    def coverage(self) -> str:
+        """How much of the site this test saw: a fact for its report, never a guess at what the task meant."""
+        opened, missed = sum(p.split("/")[0] in self._sites() for p in self.checklist.pages), self.missed()
+        return f"opened {opened} of {opened + len(missed)} pages" + (f"; not opened: {_names(missed)}" if missed else "")
+
+    def _counts(self) -> str:
+        n = {k: sum(f.status == k for f in self.findings) for k in (FIXED, PRESENT, UNCHECKED, OPEN)}
+        if self.retest_of is None:
+            return f"{n[OPEN]} finding{'s' * (n[OPEN] != 1)}"
+        out = f"{n[FIXED]} fixed, {n[PRESENT]} still present"
+        return out + (f", {n[UNCHECKED]} not checked" if n[UNCHECKED] else "") + (f", {n[OPEN]} new" if n[OPEN] else "")
+
+    def closing(self, said: str | None) -> str:
+        """The last word on the test, counted from its own notes and pages. The planner's sentence follows without its counts."""
+        from ..brain.loop import sentences
+
+        rest = _COUNTED.sub("", said or "").strip(" ,;.:-")
+        return sentences(self._counts() if self.retest_of else f"{self.coverage()}. {self._counts()}", rest if re.search(r"\w{3}", rest) else None)
 
     def incomplete(self) -> str | None:
         """Why a test that wrote done did not do all of it."""
@@ -655,9 +650,7 @@ class UITest:
             return "incomplete: no page was seen"
         sites = self._sites()
         away = list(dict.fromkeys(h for p in self.checklist.pages if (h := p.split("/")[0]) not in sites))
-        parts = [f"pages not opened: {', '.join(pages)}"] if (pages := self.missed()) else []
-        parts += [f"it left the site for {', '.join(away[:5])}"] if away else []
-        return "incomplete: " + "; ".join(parts) if parts else None
+        return f"incomplete: it left the site for {', '.join(away[:5])}; {self.coverage()}" if away else None
 
     def note(self, text: str, jpeg: bytes | None = None) -> None:
         """A note line that ran; `jpeg`: the picture the planner wrote it from."""
@@ -757,6 +750,7 @@ class UITest:
             retest_of=str(self.retest_of) if retest else None,
             counts={k: v for k, v in counts.items() if retest or k == OPEN},
             pages=pages,
+            coverage=None if retest else self.coverage(),
             pages_missed=self.missed(),
             findings=[f.public(f.id in self._earlier) for f in self.findings],
             check_by_hand=self._for_a_person(pages),
@@ -777,10 +771,8 @@ class UITest:
             f"- Task: {_clip(data['task'])}",
             f"- Status: {data['status']}",
             "- " + ", ".join(f"{v} {k}" for k, v in data["counts"].items()),
-            f"- Pages seen: {len(data['pages'])}",
+            f"- Pages: {data['coverage'] or len(data['pages'])}",
         ]
-        if data["pages_missed"]:
-            head.append(f"- Pages not opened: {', '.join(data['pages_missed'])}")
         if data["retest_of"]:
             head.append(f"- Retest of: {data['retest_of']}")
         head += [

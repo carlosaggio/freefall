@@ -1346,7 +1346,7 @@ async def _ui_test(args, bridge=None, poll_s: float = 1.0) -> int:
         await bridge.close()
     print(f"outcome: {state.get('outcome')}")
     print(f"feedback: {state.get('feedback')}")
-    return 0 if state.get("outcome") == "completed" else 1
+    return 0 if state.get("outcome") in ("completed", "done_some_pages") else 1
 
 
 def cmd_replay(args) -> int:

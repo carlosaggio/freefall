@@ -23,7 +23,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import REFUSED_STUCK
+from ..brain.loop import REFUSED_STUCK, SOME_PAGES
 from ..brain.prompt import BACKGROUND_HINT, DRIVE_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -359,6 +359,7 @@ class Session:
         self.last_error = None
         self.capabilities = set()
         self.shots_dirs: dict = {}  # task id -> its screenshot folder (fork, skydive/shots.py)
+        self.some_pages: set[int] = set()  # fork: UI tests that ended without every known page
         self.feedback_files: dict[int, str] = {}  # fork: task id -> its ui-test feedback.json
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
@@ -945,7 +946,7 @@ class Session:
         task.updated schema stays as it is): how a finished task ended.
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
-        not read the task as done. "completed", "stopped", and None while it
+        not read the task as done. "completed", "done_some_pages" (a UI test that left known pages unopened), "stopped", and None while it
         is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
         if t.id in getattr(self, "shots_dirs", {}):
@@ -962,7 +963,7 @@ class Session:
         elif d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
-            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
+            d["outcome"] = "needs_input" if t.id in self.asked else SOME_PAGES if t.id in self.some_pages else "completed"
         else:
             d["outcome"] = None
         return d
@@ -1196,8 +1197,8 @@ class Session:
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if routine is None and key is None and provider is None and job is None:
+        # always planned by the model. Fork: so is one whose screenshots are asked for: only a planned run writes them.
+        if routine is None and key is None and provider is None and job is None and not screenshots:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1243,6 +1244,7 @@ class Session:
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
+        self.some_pages.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
@@ -1363,7 +1365,7 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
-                if result.status != "done":
+                if result.status not in ("done", SOME_PAGES):
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
                         if outcome != result.status
@@ -1372,8 +1374,10 @@ class Session:
                 self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
-            if result.status in ("done", "asked"):
+            if result.status in ("done", "asked", SOME_PAGES):
                 self.tasks.note(result.summary or result.status, t.id)
+                if result.status == SOME_PAGES:
+                    self.some_pages.add(t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
                 if getattr(b, "recording", None) is not None:

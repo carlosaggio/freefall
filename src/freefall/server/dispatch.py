@@ -638,12 +638,14 @@ class SessionBrain(Brain):
         stale however recently it arrived (a slow read reports old focus).
         A report without `after_cmd` counts only before any line moved focus.
         Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-        that line ran."""
+        that line ran, unless the client says it had `settled` when it was read
+        (fork: a client reports only changes, so nothing may arrive later)."""
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-            return None
         f = s.state.get("ax_focus")
         if not isinstance(f, dict):
+            return None
+        lag = 0.0 if f.get("settled") is True else FOCUS_REPORT_LAG_S
+        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + lag:
             return None
         after = _cmd_serial(f.get("after_cmd"))
         if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:

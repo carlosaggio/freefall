@@ -26,7 +26,7 @@ import re
 
 from ..decide.local import drop_prohibitions, normalize
 from ..safety.gate import DEFENDER_REASON, ESCAPED_REASON, SYSTEM_REASON
-from .guard import HARD_STOP_SECRET, SECRET_FIELD, SECRET_LINE
+from .guard import HARD_STOP_SECRET, SECRET_FIELD
 
 PAY_REASON = "pays:"
 # Payment words, English and Bahasa Indonesia (Carlos's languages), plus the common European ones.
@@ -68,9 +68,15 @@ ORDER_CONTROL = re.compile(
 _CONTROL = re.compile(r'^(?:button|link|menubutton|menuitem|popupbutton)\b[^"]*"(.*)"\s*$', re.I | re.S)
 
 
-def order_control(name: str) -> bool:
+# A link of these names leads to an article or an offer; a button of them pays.
+_OFFER = re.compile(r"\b(?:buy now pay later|subscribe (?:and )?save)\b", re.I)
+
+
+def order_control(name: str, role: str = "") -> bool:
     """A button or link of this name orders or pays."""
     plain = _plain(name)
+    if role.casefold().removeprefix("ax") == "link":
+        plain = _OFFER.sub(" ", plain)
     return bool(ORDER_CONTROL.search(plain)) or pays(_ABOUT_PAYING.sub(" ", plain))
 
 
@@ -82,7 +88,7 @@ def payment_control(els: list[dict]) -> dict | None:
     from ..commands import element_names
 
     for el in els:
-        if el.get("role") in CONTROL_ROLES and any(order_control(n) for n in element_names(el)):
+        if el.get("role") in CONTROL_ROLES and any(order_control(n, el["role"]) for n in element_names(el)):
             return el
     return None
 
@@ -94,7 +100,7 @@ def _plain(name: str) -> str:
 def pays_target(target: str) -> bool:
     """`target`: an element as commands.element_describe writes it (`button "Order now"`)."""
     m = _CONTROL.match(target or "")
-    return order_control(m[1]) if m else pays(target)
+    return order_control(m[1], target.split(" ")[0]) if m else pays(target)
 
 
 def pays(text: str) -> bool:
@@ -102,7 +108,19 @@ def pays(text: str) -> bool:
     return bool(text) and bool(PAYMENT.search(normalize(text).replace("_", " ")))
 
 
-_ORDERING = re.compile(r"(?<!in )\border(?:ing|s)?\b(?! (?:by|history|list|status|details|number)\b)|\bpesanan\b|\bcheckout\b", re.I)
+# "Order two loaves", "place an order"; not "the orders sheet", "my orders" or "open order 12".
+_ORDERING = re.compile(
+    r"(?:[.,;:!\n](?: (?:in|on|with|using) \S+)?|\b(?:then|and|please|to|you|i|\w+ly|lalu|dan|tolong)\b)\s*(?:re)?order\b"
+    r"(?! (?:by|history|list|status|details|number|form)\b)"
+    r"|(?<!in )\b(?:re)?order (?:me|us|a|an|the|some|one|two|three|more|another|that|it|them)\b"
+    r"|\b(?:place|complete|finish|submit|confirm|make|put in|buat|kirim|konfirmasi|selesaikan) (?:\w+ ){0,2}(?:order|pesanan)\b|\bordering\b",
+    re.I,
+)
+# A page that says it takes a payment or shows an order for review.
+REVIEW = re.compile(
+    r"\b(?:payment(?! history)|checkout|(?:order|booking) (?:review|summary)|review (?:and pay|(?:your |the )?(?:order|booking))|(?:total|amount) (?:to pay|due)|pembayaran)\b",
+    re.I,
+)
 
 
 def wants_payment(task: str) -> bool:
@@ -111,18 +129,20 @@ def wants_payment(task: str) -> bool:
     return pays(text) or bool(ORDERS.search(text) or _ORDERING.search(text))
 
 
-# The text a task gives as a credential: "type X into the PIN field", "password: X", "password is X", "sign in with ana / X".
-_X = r"(?:[\"'\u201c](?P<q>[^\"'\u201c\u201d]{1,200})[\"'\u201d]|(?P<t>[^\s,;][^,;\n]{0,100}?))"
-_END = r"(?=[,;\n]|\.(?:\s|$)|\s(?:then|and|but|or|lalu|dan)\b|$)"
-_GIVES = [
-    re.compile(p, re.I)
-    for p in (
-        rf"\b(?:type|enter|put|write|paste|fill in|fill|input|key in|and|dan|ketik|isi|masukkan)\s+(?:the (?:text|word|code|number)\s+)?{_X}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+"
-        r"(?:(?:the|my|a|your)\s+)?(?P<field>(?:[\w-]+ ){0,3}?[\w-]+?)(?: (?:field|box))?" + _END,
-        rf"(?P<field>\b[\w-]+(?: [\w-]+)?)(?: (?:field|box|for \w+))?\s*(?::|=|\bis\b|\bwith\b|\badalah\b)\s*{_X}{_END}",
-        rf"(?P<field>\b(?:sign|log)[ -]?in)\b[^;\n]*?(?:\s/\s*|\b(?:password|passcode|pin)\s+(?=[\"'\u201c]|\S*\d)){_X}(?=[\s,;]|$)",
-    )
-]
+# The text a task gives as a credential: a credential's name and a value next to it, after it ("password X", "PIN is X")
+# or before it ("type X into the PIN field", "use X as the password"). A value has a digit or stands in quotes.
+_CREDENTIAL = (
+    r"\b(?:pass ?(?:word|code)|passwd|pin(?: code)?|otp|cv[vc]2?|(?:verification|security) code|kode (?:verifikasi|keamanan|otp)|(?:kata )?sandi"
+    r"|(?:sign|log)[ -]?in (?:with|as) \S+ (?=/))"
+)
+_VALUE = r"(?:[\"\u201c]([^\"\u201c\u201d]{1,200})[\"\u201d]|(?<!\w)'([^'\n]{1,200})'(?!\w)|((?=[^\s\"]*\d)[^\s\",;]{3,}))"
+_GIVES = re.compile(
+    rf"(?<!called )(?<!named )(?<!titled ){_CREDENTIAL}(?:(?: (?:field|box))?\s*(?:is\b|adalah\b|[:=/])?| for (?:the |my )?\w+(?: is\b| ?[:=]))\s*{_VALUE}"
+    rf"|{_VALUE}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+(?:(?:the|my|a|your)\s+)?{_CREDENTIAL}"
+    r"(?= (?:field|box|on|in|for|at|to|then|and|but|or|lalu|dan)\b|\s*(?:$|[,;.!?:)\n]))",
+    re.I,
+)
+_CARD = re.compile(r"\b(?:card|kartu|visa|mastercard)\b", re.I)
 
 
 def _digits_joined(text: str) -> str:
@@ -132,12 +152,10 @@ def _digits_joined(text: str) -> str:
 
 def secret_texts(task: str) -> list[str]:
     """What this task gives as a password, code or card number."""
-    task, out = _digits_joined(task), []
-    for into, pattern in enumerate(_GIVES):
-        for m in pattern.finditer(task):
-            named = names_credentials(m["field"]) if into == 0 else into == 2 or re.search(rf"(?:{SECRET_LINE.pattern})$", m["field"], re.I)
-            if named and (x := (m["q"] or m["t"]).strip()):
-                out.append(x)
+    task = _digits_joined(task)
+    out = [next(filter(None, m.groups())).strip(" .!?)'") for m in _GIVES.finditer(task)]
+    if _CARD.search(task):
+        out += re.findall(r"(?<!\d)\d{12,19}(?!\d)", task)
     # The same number may be the postcode or the quantity too: then only the field says which it is.
     return [x for x in dict.fromkeys(out) if not (x.isdigit() and len(x) < 12 and len(re.findall(rf"\b{x}\b", task)) > out.count(x))]
 
@@ -183,7 +201,9 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
     if reason.startswith("risk ") and not (backend or "local").startswith("local"):
         return False
     told = reason.removeprefix("target is ")
-    if pays(line) or (target and pays_target(target)) or pays_target(told):
+    # A press names its target: that decides, not the words of the line.
+    presses = line.lstrip().startswith(("press #", "click", "double", "focus")) and _CONTROL.match(target or "")
+    if (pays(line) and not presses) or (target and pays_target(target)) or pays_target(told):
         return False
     if line.lstrip().startswith(("type", "paste")) and secret_texts(line.replace('"', " ")):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only

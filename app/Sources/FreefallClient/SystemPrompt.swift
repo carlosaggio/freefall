@@ -7,7 +7,7 @@ struct SystemPrompt: Equatable {
     var pid: pid_t
     var text: String  // "": it could not be read
 
-    static let code = "system_prompt: ", opened = "prompt_opened: "
+    static let code = "system_prompt: ", opened = "prompt_opened: ", covers = "prompt_covers: "
 
     /// The texts of the prompts on the screen now.
     static func shown() -> [String] {
@@ -52,6 +52,14 @@ struct SystemPrompt: Equatable {
 }
 
 extension Executor {
+    /// Where to click a control: its centre, or beside the macOS prompt over it. `covered`: the text of the one that
+    /// leaves nothing of it free. Drive only.
+    func clickPoint(_ f: [Double], centre: CGPoint?) -> (CGPoint?, covered: String?) {
+        guard mode == .drive, let centre, f.count == 4, case let prompts = promptWindows(), !prompts.isEmpty else { return (centre, nil) }
+        if let p = DriveScope.freePoint((f[0], f[1], f[2], f[3]), prompts: prompts) { return (CGPoint(x: p.x, y: p.y), nil) }
+        return (nil, prompts.first { $0.contains(centre.x, centre.y) }.map { SystemPrompt.read($0).text } ?? "")
+    }
+
     /// Why these events must not go out now, or nil. Drive only.
     func refusesPrompt(_ planned: [OSEvent], node: pid_t? = nil) -> SystemPrompt? {
         guard mode == .drive, let found = promptAt?(planned, held.keys, node) else { return nil }

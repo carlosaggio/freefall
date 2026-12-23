@@ -51,7 +51,7 @@ async def main():
                     print(f"  {time.monotonic() - t0:5.1f}s  {line}", flush=True); last = line
                 if st.get("outcome"):
                     print(f"{st['outcome']} in {time.monotonic() - t0:.1f}s: {st.get('summary') or st.get('notes') or ''}")
-                    return 0 if st["outcome"] == "completed" else 1
+                    return 0 if st["outcome"] in ("completed", "done_some_pages") else 1
                 await asyncio.sleep(1.0)
 
 sys.exit(asyncio.run(main()))

@@ -240,6 +240,43 @@ import Testing
 
     // MARK: macOS prompts
 
+    @Test func aControlUnderAPromptIsClickedBesideItOrNotAtAll() {
+        let (e, _, _) = drive()
+        let centre = CGPoint(x: 150, y: 215), frame = [100.0, 200, 100, 30]
+        #expect(e.clickPoint(frame, centre: centre) == (centre, nil))
+        e.promptWindows = { [ScopeWindow(number: 7, pid: -1, layer: 8, x: 140, y: 0, w: 300, h: 600, owner: "UserNotificationCenter")] }
+        #expect(e.clickPoint(frame, centre: centre) == (CGPoint(x: 120, y: 215), nil))
+        e.promptWindows = { [ScopeWindow(number: 7, pid: -1, layer: 8, x: 0, y: 0, w: 900, h: 900, owner: "UserNotificationCenter")] }
+        #expect(e.clickPoint(frame, centre: centre) == (nil, ""))
+        let (b, _, _) = drive(.background)
+        b.promptWindows = e.promptWindows
+        #expect(b.clickPoint(frame, centre: centre) == (centre, nil))
+    }
+
+    /// Live run 20261223-131725: the brain never heard what Tab had moved the focus to, because the one report came
+    /// before it counts (1.2 s) and nothing changed after it.
+    @MainActor @Test func theFocusIsReportedOnceItHasSettled() async throws {
+        var c = SessionConfig()
+        (c.mode, c.captureEnabled, c.inputTap) = (.dryRun, false, false)
+        let s = ClientSession(config: c)
+        var sent: [[String: JSONValue]] = []
+        s.connection.sentTap = { e in
+            if e.type == EventType.clientState, case .object(let o) = e.data, case .object(let f)? = o["ax_focus"] { sent.append(f) }
+        }
+        s.readFocus = { ("AXButton", "", "") }
+        s.opened()
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo"]))
+        s.stateTimer?.invalidate()
+        s.publishState()
+        s.handle(Envelope(type: EventType.commands, ts: 0, data: ["cmds": [["cmd_id": "c_000000000001", "line": "press tab", "mode": "dry-run"]]]))
+        for _ in 0..<6 { s.publishState(); try await Task.sleep(nanoseconds: 20_000_000) }
+        // Read before the key can have moved the focus: reported, but not as settled.
+        #expect(sent.last?["after_cmd"] == .string("c_000000000001") && sent.last?["settled"] == nil)
+        for _ in 0..<100 where sent.last?["settled"] == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(sent.last?["after_cmd"] == .string("c_000000000001") && sent.last?["settled"] == .bool(true))
+        #expect(ClientSession.focusSettles(opens: true) > ClientSession.focusSettles(opens: false))
+    }
+
     @Test func aSystemPromptIsAnsweredOnlyWhenTheBrainNamesIt() {
         let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
         let click = Command.click(x: 5, y: 5, button: .left, count: 1)

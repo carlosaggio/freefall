@@ -216,7 +216,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
     async def freefall_task_status(id: int) -> dict:
         """Look up one task by the numeric task_id freefall_run_task returned, as `id`: its state,
         notes and outcome ("needs_input" when it ended on a question for the user,
-        "completed", "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart
+        "completed", "done_some_pages" (a ui-test that left known pages unopened: its notes and feedback file
+        name them), "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart
         or an upgrade an earlier id may be unknown; then its outcome is unavailable, so check
         what actually happened before submitting the task again. An unknown id never answers
         for another task."""
@@ -226,7 +227,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
     async def freefall_tasks() -> list[dict]:
         """List this session's active, queued, done and stopped tasks. Each has `outcome`:
         "needs_input" (done on a question for the user: bring it back to them), "completed",
-        "stopped", or null while active or queued."""
+        "done_some_pages" (a ui-test that left known pages unopened), "stopped", or null while active or queued."""
         return await bridge.call("tasks")
 
     @m.tool()

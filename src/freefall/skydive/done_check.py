@@ -62,8 +62,8 @@ def nothing_done(task: str, ran: list) -> str | None:
     planner declined ("Did not type into the CVV field"). `ran`: the commands that ran. None: no such job."""
     text = _QUOTED_TEXT.sub(" ", task or "")
     did = {c.verb for c in ran}
-    if did & {"answer", "el_answer"}:  # "write a summary", "which button to press": the answer is what was asked for
-        text = re.sub(r"\bwrite\b|\bto \w+", " ", text)
+    if did & {"answer", "el_answer"}:  # "send me the total", "which button to press", "enter the settings page and read": answered
+        text = re.sub(r"\bwrite\b|\bto \w+|\b(?:send|kirim) (?:me|us|saya|kami)\b|\benter (?:the )?(?:\w+ ){0,3}(?:page|site|app|section|menu|tab|screen)\b", " ", text, flags=re.I)
     types, presses = _TYPES.search(text), _PRESSES.search(text)
     acts = did & {"click", "double", "drag", "press", "hold", "open", "copy", "el_press"}
     if (types or presses) and not (did & {"type", "el_type", "paste"} or (acts and presses) or any(c.args.get("keys") == ["cmd", "v"] for c in ran)):

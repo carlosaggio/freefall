@@ -462,6 +462,8 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var context: String?
         /// cmd_id of the last command the client had run when it read this focus.
         public var after_cmd: String?
+        /// Fork: true when that command had time to move the focus before this was read (ClientSession.focusSettles).
+        public var settled: Bool? = nil
     }
     public var held: [String]
     public var frontmost_app: String?
@@ -474,12 +476,12 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+                focusContext: String? = nil, focusAfterCmd: String? = nil, focusSettled: Bool = false) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
         let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
+        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd, settled: focusSettled ? true : nil) }
     }
 }
 

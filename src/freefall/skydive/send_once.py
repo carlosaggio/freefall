@@ -161,17 +161,23 @@ def _neighbours(a: set[str], b: set[str], task: str) -> bool:
     return False
 
 
+def _at_number(words: set[str], task: str) -> bool:
+    """One of the words is the number of another: "ana on 0811 111 222", "ana (0811111222)"."""
+    linked = re.finditer(rf"(\w+)\s*(?:\(|:|\b(?:on|at|via|di|no|nomor|number)\b[.:]?)\s*({_PHONE.pattern})", _plain(task))
+    return any({m[1].casefold(), re.sub(r"\D", "", m[2])[-6:]} <= words for m in linked)
+
+
 def _differs(new: Chat, old: Chat | None, task: str) -> bool:
     """`new` is somebody else than `old`, as the task calls them. Not decided: False."""
     if old is None or not (new.read and old.read) or _same_person(new.name, old.name):
         return False
-    if not (new.row and old.row):
-        return True  # found by a search: the names over the two conversations differ
     a, b = _said(new.name, task), _said(old.name, task)
     if not b:
         return True  # the task calls that one otherwise ("my sister")
-    if a <= b or b <= a:
+    if a <= b or b <= a or _at_number(a | b, task):
         return False
+    if not (new.row and old.row):
+        return True  # found by a search: the names over the two conversations differ
     if not _neighbours(a - b, b - a, task):
         return True
     # "ana budi": two rows with full names that share no word are two people.

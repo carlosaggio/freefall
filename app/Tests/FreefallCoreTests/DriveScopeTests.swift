@@ -36,6 +36,19 @@ import Testing
         #expect(plan([a, b], focus: focus(b, "Something else")).main == nil)  // cannot tell: nothing
     }
 
+    /// Live run 20261223-131753: a prompt lay over the right part of a button, its centre included.
+    @Test func aControlPartlyUnderAPromptIsClickedBesideIt() {
+        func at(_ prompts: ScopeWindow...) -> [Double]? {
+            DriveScope.freePoint((100, 200, 100, 30), prompts: prompts).map { [$0.x, $0.y] }
+        }
+        func ask(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> ScopeWindow { win(700, Self.prompt, "", layer: 8, x, y, w, h, owner: "UserNotificationCenter") }
+        #expect(at() == [150, 215] && at(ask(180, 0, 300, 600)) == [150, 215])  // the centre is free
+        #expect(at(ask(140, 0, 300, 600)) == [120, 215])
+        #expect(at(ask(0, 0, 160, 600)) == [180, 215] && at(ask(0, 212, 600, 200)) == [150, 206])
+        #expect(at(ask(140, 0, 300, 600), ask(0, 0, 110, 600)) == [125, 215])
+        #expect(at(ask(0, 0, 600, 600)) == nil && at(ask(103, 0, 600, 600)) == nil)  // three points are no place to click
+    }
+
     @Test func aLineThatWouldAnswerASystemPromptIsSeen() {
         let page = win(100, Self.chrome, "Report"), ask = win(700, Self.prompt, "", layer: 8, 300, 200, 200, 100, owner: "UserNotificationCenter")
         func hit(_ ev: [OSEvent], held: [String] = [], node: Int32? = nil, keys: Set<Int32> = [Self.chrome], sure: Bool = false, _ ws: [ScopeWindow]? = nil) -> Int? {

@@ -142,29 +142,31 @@ _KIND = frozenset("button btn icon image picture control link element item unnam
 
 
 def says_nothing(name: str) -> bool:
-    """No name for a control: "", "button", "button 1", "#13"."""
+    """No name for a control: "", "button", "Button 3", "#13", or a code id of one word with "btn", "button" or "icon" in
+    it ("btn-13", "SubmitBtn", "css-1x2y"). Any other name the app gives is one: "+", "2x", "e-mail"."""
     words = set(re.findall(r"[^\W\d_]+", name.casefold()))
-    return not name.strip() or bool(re.fullmatch(r"\W*#\d+\W*", name)) or (bool(words) and words <= _KIND)
+    parts = {p.casefold() for p in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)}
+    code = " " not in name.strip() and len(parts) > 1 and bool(parts & {"btn", "button", "icon", "tombol", "ikon"})
+    return not name.strip() or code or bool(re.fullmatch(r"\W*#\d+\W*|[a-z]+-\w*\d[a-z]+\d\w*", name)) or (bool(words) and words <= _KIND)
 
 
-def only_describes(label: str) -> bool:
-    """The planner wrote what the control is ("the blue button", "small picture"), not what it says ("Delete item")."""
-    words = set(re.findall(r"\w+", label.casefold()))
-    return says_nothing(label) or bool(words & {"button", "btn", "icon", "tombol", "ikon"}) or (label[:1].islower() and bool(words & _KIND))
+# Words of a planner's label that say how a control looks or where it is.
+_LOOKS = _KIND | frozenset(
+    "a an the this that one with small little tiny big large round square blue red green yellow orange purple pink black white grey gray dark light "
+    "top bottom left right middle center centre upper lower main front first second third last biru merah hijau kuning hitam putih".split()
+)
+_THING = re.compile(rf"\b(?:{'|'.join(sorted(_KIND))}|one)\b(?:.*?\b(?:on|in|at|below|above|under|over|near|next to|beside|behind|between|of)\b.*)?")
+_PLACE = re.compile(r"\b(?:page|window|screen|dialog|area|section|corner|side)$")
+_GOES = re.compile(r"\b(?:next|previous|prev|back|new|close|open|full|add|reload|refresh|print|share|exit|go|save|home|first|last)\b")
 
 
-def human_name(name: str) -> bool:
-    """Words a person reads, not an id the page's code gave ("btn-13", "btnPrimary", "css-1x2y", "1", "Button 3")."""
-    for word in re.findall(r"[^\s\"()]+", name):
-        word = word.strip(".,:;!?\u2026")
-        parts = re.split(r"[-'\u2019/&]|(?<=[a-z])(?=[A-Z])", word)
-        if (
-            all(p.isalpha() and p.casefold() not in _KIND for p in parts)
-            and (len(word) > 1 or not word.isascii())
-            and (len(parts) == 1 or word[0].isupper())
-        ):
-            return True
-    return False
+def tells(label: str) -> bool:
+    """The planner wrote what the control does or says ("Next", "Menu icon"), not only how it looks or where it is
+    ("the blue button", "button on the next page", "shop page")."""
+    text = label.strip().casefold()
+    if says_nothing(label) or (_PLACE.search(text) and not _GOES.search(text)):
+        return False
+    return not _THING.search(text) or bool(set(re.findall(r"[^\W\d_]+", _THING.sub(" ", text))) - _LOOKS)
 
 
 def usable_name(el: dict) -> str:

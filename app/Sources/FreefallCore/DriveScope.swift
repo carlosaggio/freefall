@@ -102,6 +102,23 @@ public enum DriveScope {
         windows.filter { systemPrompts.contains($0.owner) && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.layer >= 0 }
     }
 
+    /// Where to click a control at `f`: its centre, or, when a prompt lies over that, the middle of the largest part
+    /// no prompt covers. nil: they cover all of it.
+    public static func freePoint(_ f: (x: Double, y: Double, w: Double, h: Double), prompts: [ScopeWindow]) -> (x: Double, y: Double)? {
+        let centre = (x: f.x + f.w / 2, y: f.y + f.h / 2)
+        guard prompts.contains(where: { $0.contains(centre.x, centre.y) }) else { return centre }
+        var free = [f]
+        for p in prompts {
+            free = free.flatMap { r -> [(x: Double, y: Double, w: Double, h: Double)] in
+                let right = r.x + r.w, bottom = r.y + r.h
+                guard p.x < right, p.x + p.w > r.x, p.y < bottom, p.y + p.h > r.y else { return [r] }
+                return [(r.x, r.y, p.x - r.x, r.h), (p.x + p.w, r.y, right - p.x - p.w, r.h), (r.x, r.y, r.w, p.y - r.y), (r.x, p.y + p.h, r.w, bottom - p.y - p.h)]
+                    .filter { $0.w >= 6 && $0.h >= 6 }
+            }
+        }
+        return free.max { $0.w * $0.h < $1.w * $1.h }.map { ($0.x + $0.w / 2, $0.y + $0.h / 2) }
+    }
+
     /// The system prompt these events would answer: the mouse pressed over it, any key or text while it has the
     /// keyboard (`keysTo`: the processes that may), and Return, Escape, Space or cmd+. unless it is `sure` that the
     /// app in front has the keyboard.

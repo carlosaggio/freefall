@@ -187,6 +187,12 @@ public final class ClientSession {
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
+    var lastRanAt = -1e6, lastRanOpens = false  // when, and whether it opened something
+    var lastFocusSettled = false
+    /// Fork: an app has moved the focus this long after a key or click; one that was opened needs longer.
+    static func focusSettles(opens: Bool) -> Double { opens ? 1.2 : 0.3 }
+    /// Replaceable in tests.
+    var readFocus: (() -> (role: String, title: String, context: String)?)?
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
@@ -882,6 +888,23 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// Reads the focus off the main thread; `then` runs when it is in `lastFocus`.
+    func refreshFocus(then: (() -> Void)? = nil) {
+        guard readFocus != nil || AXPermission.trusted, !readingFocus else { return }
+        readingFocus = true
+        let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+        let read = readFocus ?? { AXSearch.focus(of: app) }
+        let after = lastRanCmd, settled = clock.now() - lastRanAt >= Self.focusSettles(opens: lastRanOpens)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let f = read()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                (self.lastFocus, self.lastFocusAfter, self.lastFocusSettled, self.readingFocus) = (f, after, settled, false)
+                then?()
+            }
+        }
+    }
+
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
         let front = Apps.frontmost
@@ -897,23 +920,11 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
-            readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
-                DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
-                }
-            }
-        }
+        refreshFocus()
         let focus = lastFocus
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            focusAfterCmd: lastFocusAfter, focusSettled: lastFocusSettled)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
@@ -1415,6 +1426,13 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        (lastRanAt, lastRanOpens) = (clock.now(), cmd.line.lowercased().hasPrefix("open"))
+        // Fork: the brain asks what has the focus before a Space or Return. The report used to go out before it could
+        // be trusted, and never again while nothing changed: read once more as soon as the focus has settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.focusSettles(opens: lastRanOpens) + 0.01) { [weak self] in
+            guard let self, self.lastRanCmd == cmd.cmd_id, !self.lastFocusSettled || self.lastFocusAfter != cmd.cmd_id else { return }
+            self.refreshFocus { self.publishState(force: true) }
+        }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
