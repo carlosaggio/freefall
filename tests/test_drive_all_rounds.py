@@ -1932,6 +1932,20 @@ def test_a_password_box_is_reported_cancelled_or_left(monkeypatch, tmp_path):
     for said in ("ok", 'Cancelled the box from "Google Chrome"'):  # still up, whatever the planner says
         assert "was left for you" in ran(ASKED, [f"done {json.dumps(said)}"], kind="stop", sent=0)["summary"]
     assert "was left for you" in ran("cancel the password box from Installer", ['done "ok"'], prompt=WANTS, kind="stop", sent=0)["summary"]
+    # The words macOS 27 uses, and others a pattern could miss: never answered, also when the task names the program.
+    for text in (
+        "Allow administrator access for a script started by \u201cX\u201d? This will allow the script to access and modify your data.",
+        "latest is trying to run a test. Enter the password for the user \u201cA\u201d to continue with latest.",
+        '"Zoom" wants to make changes. Type your password to allow this.', '"Zoom" wants to make changes. Use Touch ID to allow this.',
+        '"Zoom" wants to make changes. Enter an administrator name and password to allow this.',
+    ):  # fmt: skip
+        assert prompts.password_box(text)
+        ran("install Zoom", ["press return"], prompt=text, kind="stop", sent=0)
+        ran("install Zoom", ['press #1 "OK"'], prompt=text, kind="stop", sent=0)
+    assert not prompts.password_box('"1Password" would like to send you notifications.')
+    for code in ("prompt_gone", "prompt_stays"):
+        _, run = play(monkeypatch, tmp_path / code, Row("", "stop", [["press escape"]], BOXED, "answered", 0, ASKED, prompt=LOCK, errors={"press escape": f"{code}: {LOCK}"}))
+        assert "was cancelled" not in (run["summary"] or run["error"] or ""), run
     run = ran(ASKED, *[["press return"]] * 3, kind="stop", sent=0)
     assert run["status"] == "stopped" and "Google Chrome" in run["summary"]
 

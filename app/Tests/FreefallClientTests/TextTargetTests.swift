@@ -318,6 +318,39 @@ import Testing
         #expect(b.refusesPrompt([]) == nil)
     }
 
+    @Test func aPasswordBoxTakesEscapeAloneWhateverTheBrainSays() {
+        let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        let (e, poster, _) = drive()
+        let text = "Enter the password for the user \u{201c}A\u{201d} to continue with X."
+        e.promptAt = { _, _, _ in SystemPrompt(pid: 9, text: text, secret: true) }
+        e.allowedPrompt = text
+        for cmd in [Command.click(x: 5, y: 5, button: .left, count: 1), .press(keys: ["return"]), .press(keys: ["space"]), .press(keys: ["cmd", "."]), .type(text: "a")] {
+            #expect(e.execute(cmd, mapping: map).error == "system_prompt: " + text && poster.log.isEmpty)
+        }
+        #expect(e.refusesPrompt([], node: 9) != nil)
+        // Its own Cancel button is pressed: no key goes out, whatever happened.
+        var asked: [String] = [], now = SystemPrompt.Refused.closed
+        e.refusePrompt = { asked.append($0); return now }
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).ok)
+        now = .gone
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_gone: " + text)
+        now = .stays
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_stays: " + text)
+        #expect(asked == [text, text, text] && poster.log.isEmpty)
+        now = .noButton  // then the key, but never into the app behind the box
+        let box = e.promptAt
+        e.promptAt = { _, _, _ in nil }
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_stays: " + text && poster.log.isEmpty)
+        e.promptAt = box
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).ok && !poster.log.isEmpty)
+        e.allowedPrompt = nil
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "system_prompt: " + text && asked.count == 5)
+        #expect(SystemPrompt.refuses(title: "", label: "Don\u{2019}t Allow") && SystemPrompt.refuses(title: "Cancel", label: ""))
+        #expect(!SystemPrompt.refuses(title: "OK", label: "Allow Access") && !SystemPrompt.same("", ""))
+        let long = String(repeating: "word ", count: 60)
+        #expect(SystemPrompt.same(long, String(long.prefix(200))) && !SystemPrompt.same(long, String(long.prefix(50))))
+    }
+
     @Test func aPromptThatOpensWhileTypingStopsTheRest() {
         let (e, poster, _) = drive()
         var asked = 0

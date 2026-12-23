@@ -1685,6 +1685,11 @@ class Brain:
             self.apps.acting(cmd, target_el, self.clock.now())
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        # Escape with a password box up is for the box the planner has seen: named at once, or it would go to the app behind when
+        # that has the keyboard.
+        aimed = next((t for t in getattr(self.elements, "prompts", None) or [] if prompts.password_box(t) and " ".join(t.split())[:100] in self._prompts_seen), None)
+        if aimed is not None and not self.cfg.dry_run and prompts.cancel_only(cmd, None):
+            cmd = replace(cmd, args={**cmd.args, "prompt": aimed})
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
@@ -1726,6 +1731,8 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        if res.error is None and cmd.args.get("prompt"):
+            self._box_cancelled(cmd.args["prompt"])
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
             box = prompts.password_box(asked)
@@ -1733,8 +1740,7 @@ class Brain:
             if may and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 if box and res.error is None and not self.cfg.dry_run:
-                    self.boxes_cancelled[prompts.who(asked)] = None
-                    self.prompts_left.pop(prompts.who(asked), None)
+                    self._box_cancelled(asked)
                 asked = prompts.text_of(res.error)
             if asked is not None:
                 await self._at_a_prompt(cmd, timing, frame, asked, res.error.partition(":")[0])
@@ -2279,6 +2285,12 @@ class Brain:
         """The apps this job works in."""
         return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
 
+    def _box_cancelled(self, text: str) -> None:
+        from ..skydive.prompts import who
+
+        self.boxes_cancelled[who(text)] = None
+        self.prompts_left.pop(who(text), None)
+
     def _strange_prompts(self) -> list[str]:
         """Fork: who asks in the macOS prompts on the screen now that this task may not answer (skydive/prompts.py). A password
         box is always one: it may be cancelled, never answered."""
@@ -2324,7 +2336,10 @@ class Brain:
         elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
             # The job's own: the next turn has to see it.
             await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
-        told = prompts.COVERED if covers else prompts.CANCEL_ONLY if box and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
+        if code in (prompts.GONE, prompts.STAYS):
+            told = prompts.IS_GONE if code == prompts.GONE else prompts.IT_STAYS
+        else:
+            told = prompts.COVERED if covers else prompts.CANCEL_ONLY if box and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
         self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
         if self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
@@ -3421,12 +3436,13 @@ class Brain:
                 from ..skydive.prompts import CANCELLED, LEFT, password_box, who
 
                 where = "error" if result.error and not result.summary else "summary"
-                if self.boxes_cancelled:
-                    setattr(result, where, sentences(getattr(result, where), *(CANCELLED.format(who=n) for n in self.boxes_cancelled)))
-                # A password box that is still up is reported whatever the planner says about it.
+                # What is still up is reported whatever the planner says about it, and never as cancelled.
                 up = {who(t) for t in getattr(self.elements, "prompts", None) or [] if password_box(t)}
-                if left := [n for n in self.prompts_left if n in up or n not in (result.summary or "")]:
-                    setattr(result, where, sentences(getattr(result, where), *(LEFT.format(who=n) for n in left)))
+                said = result.summary or ""
+                done = [CANCELLED.format(who=n) for n in self.boxes_cancelled if n not in up]
+                left = [LEFT.format(who=n) for n in self.prompts_left if n in up or n not in said]
+                if done or left:
+                    setattr(result, where, sentences(getattr(result, where), *done, *left))
                 note = result.summary or result.error or ""
                 if result.status == "unverified" and result.summary and result.error:
                     note = f"{result.summary} (not verified: {result.error})"

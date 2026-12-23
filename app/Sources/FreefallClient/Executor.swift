@@ -235,6 +235,8 @@ public final class Executor {
     var textTarget: (() -> SecureFieldMask.TextTarget)?
     /// Fork: the macOS prompt a line would answer now (SystemPrompt.swift). nil: nothing here reaches the Mac.
     var promptAt: ((_ planned: [OSEvent], _ held: [String], _ node: pid_t?) -> SystemPrompt?)?
+    /// Fork: refuse the prompt with this text by its own button (SystemPrompt.refuse). nil: nothing here reaches the Mac.
+    var refusePrompt: ((_ text: String) -> SystemPrompt.Refused)?
     /// Fork: the macOS prompts on the screen, to click a control beside them. Replaceable in tests.
     var promptWindows: () -> [ScopeWindow] = { [] }
     /// Fork: the app in front is another copy of the app this task works in (FrontScope.strange). Set by the session.
@@ -263,6 +265,7 @@ public final class Executor {
         if self.poster is CGEventPoster {
             textTarget = { [unowned self] in self.liveTextTarget() }
             promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
+            refusePrompt = { [unowned self] in SystemPrompt.refuse($0, goesOn: self.goesOn) }
             promptWindows = { DriveScope.prompts(FrontScope.shared.rows()) }
         }
     }
@@ -358,6 +361,17 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if let named = allowedPrompt, let refusePrompt, case .press(let keys) = cmd, keys.map({ Keys.normalize($0) ?? $0 }) == ["escape"] {
+                switch refusePrompt(named) {
+                case .closed: return ExecOutcome(ok: true, via: "ax", postedAt: clock.now(), planned: planned, cursor: cursor)
+                case .gone: return ExecOutcome(ok: false, error: SystemPrompt.gone + named, via: "none", planned: planned, cursor: cursor)
+                case .stays: return ExecOutcome(ok: false, error: SystemPrompt.stays + named, via: "ax", planned: planned, cursor: cursor)
+                case .noButton:  // the key itself, but only when this prompt has the keyboard: never into the app behind it
+                    guard let p = promptAt?(planned, held.keys, nil), SystemPrompt.same(p.text, named) else {
+                        return ExecOutcome(ok: false, error: SystemPrompt.stays + named, via: "none", planned: planned, cursor: cursor)
+                    }
+                }
+            }
             if let prompt = refusesPrompt(planned) {
                 return ExecOutcome(ok: false, error: SystemPrompt.code + prompt.text, via: "none", planned: planned, cursor: cursor)
             }
