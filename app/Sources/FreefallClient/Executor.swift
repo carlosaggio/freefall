@@ -1233,6 +1233,8 @@ public final class Executor {
             if let why = openInTab(url, pid: here) { return fail(why) }
         } else if let err = performOpen(target, mode == .drive) {
             return fail(err)
+        } else if mode == .drive, let name = lostApp(target) {
+            return fail("open_failed: macOS lost track of \(name) while it is running, so its windows cannot be seen or used until it is quit and opened again")
         }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
@@ -1272,6 +1274,18 @@ public final class Executor {
             observed["opened_app"] = appName(app)
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    /// Fork: the name of an app that was just opened and that macOS lists without a process (seen for a week with Safari on
+    /// the MacBook, 23 Dec 2026): in front, yet every picture of it is black. Replaceable in tests.
+    var lostApp: (OpenTarget) -> String? = { target in
+        guard let id = Executor.opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return nil }
+        for _ in 0..<10 {  // one that macOS had put to sleep has a process again in a moment
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            if apps.isEmpty || apps.contains(where: { $0.processIdentifier > 0 }) { return nil }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
     }
 
     /// Replaceable in tests.

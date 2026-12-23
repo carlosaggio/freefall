@@ -52,4 +52,17 @@ import Testing
             #expect(out.ok && looks == expected && (out.observed["window_from"] == "dock") == (expected == 1))
         }
     }
+
+    @Test func anAppMacOSLostTrackOfIsSaidAtOnce() {
+        for (mode, lost) in [(InputMode.drive, true), (.drive, false), (.background, true)] {
+            let e = Executor(mode: mode)
+            e.resolveOpen = { _ in .app(path: "/System/Library/CoreServices/Finder.app") }
+            e.performOpen = { _, _ in nil }
+            e.showWindow = { _, _ in nil }
+            e.lostApp = { _ in lost ? "Finder" : nil }
+            let out = e.execute(.open(target: "Finder"), mapping: nil)
+            #expect(out.ok == !(mode == .drive && lost) && (out.error?.hasPrefix("open_failed: macOS lost track of Finder") ?? false) == !out.ok)
+        }
+        #expect(Executor(mode: .drive).lostApp(.app(path: "/System/Library/CoreServices/Finder.app")) == nil)
+    }
 }
