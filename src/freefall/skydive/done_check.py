@@ -63,7 +63,7 @@ _POLITE = (
 _LOOKS_UP = (
     r"(?:what(?:'s|\u2019s)?(?! (?:about|if|i|we|you)\b)|which|who(?:'s|\u2019s)?|whose|how (?:much|many|long|far|often|old|big|large|high|tall|is|are|does|did|was|were)"
     r"|(?:when|where|why) (?:is|are|was|were|does|do|did|will)|(?:is|are|was|were) (?:there|this|that|it|they|these|those|the|any|all)|does|did|do (?:they|you|we|i|these|those)"
-    r"|has|find(?: out)?|look (?:up|for)|search for|compare|count|summari[sz]e|read|list|check (?:if|whether|how|what|which)"
+    r"|has|find(?: out)?|look (?:up|for)|search for|compare|count|summari[sz]e|read|list (?:all|the|every|each|my|any|me)|check (?:if|whether|how|what|which)"
     r"|(?:tell|show|give) (?:me|us)|let (?:me|us) know"
     r"|berapa|apa(?:kah)?|siapa|kapan|di ?mana(?:kah)?|(?:yang )?mana(?:kah)?|bagaimana|ada(?:kah)?|cari(?:kan)?|temukan|bandingkan|sebutkan|hitung|baca(?:kan)?|lihat"
     r"|(?:beri ?tahu|kasih tahu|tunjukkan)(?: (?:saya|aku|kami|ke saya|kepada saya))?"

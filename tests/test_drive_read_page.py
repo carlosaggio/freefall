@@ -632,7 +632,7 @@ def test_only_asks():
         "What about adding a mug?",
         "When the price is 5 buy it",
         "Cari mug termurah masukkan ke keranjang",
-        "Encontre o mais barato e compre",
+        "Encontre o mais barato e compre", "List milk",
         "Do the dishes",
     ):
         assert not only_asks(t), t
