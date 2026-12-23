@@ -9,8 +9,8 @@ field_chars; app/Sources/FreefallClient/EditedField.swift). Never of a password 
 - The last thing the answer says about the text decides: typed, replaced, cleared, deleted. An answer that says nothing about
   it ("All done") is held against the last thing the task asks for.
 - Only while the edit is the last thing that happened: after Return, a click or a press the app may have taken the text.
-- Apps write a text their own way (a phone number, a date, autocorrect): typed text is missing only when the field is empty or
-  as before, or, after a deletion, when the answer still names all of it.
+- Apps write a text their own way (a phone number, a date, autocorrect): typed text is missing only when the field is empty,
+  as before or got only the start of it, or, after a deletion, when the answer still names all of it.
 - A field that says otherwise sends the done back, once. Then the completion check judges, with the text of the field.
 - Nothing known (an older app, a field without a value): the completion check judges a picture taken after the keys landed.
 
@@ -20,6 +20,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import re
+from os.path import commonprefix
 
 from ..commands import MUTATING, quote
 
@@ -115,9 +116,17 @@ class FieldNow:
             return False
         t, now = _letters(typed), _letters(v)
         if t not in now:
-            return not now or (_named(typed, said) if self._deleted else v == self.before)
+            return not now or (_named(typed, said) if self._deleted else v == self.before or self._got_the_start(t))
         old = _letters(self.before or "")
         return kind == "replaced" and not self._deleted and bool(old) and now in (old + t, t + old)
+
+    def _got_the_start(self, typed: str) -> bool:
+        """What came into the field is a strict beginning of what was typed: "hel" for "hello"."""
+        v, was = self.value or "", self.before or ""
+        i = len(commonprefix([v, was]))
+        tail = len(commonprefix([v[i:][::-1], was[i:][::-1]]))
+        new = "".join(c for c in v[i : len(v) - tail].casefold() if c.isalnum())
+        return bool(new) and new != typed and typed.startswith(new)
 
     def wrong(self, summary: str, task: str) -> str | None:
         """What to tell the planner when the field says otherwise than the answer."""

@@ -596,6 +596,7 @@ class Brain:
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
+        self._selected_nothing = False  # this turn's cmd+a found an empty line or cell
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
@@ -1801,6 +1802,7 @@ class Brain:
             self.seen.line(cmd)
             self.whole.line(cmd)
             self.field_now.line(cmd, res.field_before, res.field, res.field_chars)
+            self._selected_nothing = self._selected_nothing or res.selected_nothing
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
         if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
@@ -3831,7 +3833,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
-            self._inspected = self._showed = self._refused_turn = False
+            self._inspected = self._showed = self._refused_turn = self._selected_nothing = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()

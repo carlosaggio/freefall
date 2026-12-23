@@ -614,7 +614,7 @@ import Testing
     /// A field that applies what was posted only after `lag` reads. `obeys`: cmd+a selects; `takes`: a selection can be set.
     final class Box {
         var text: String, caret: NSRange, lag = 0, obeys = true, takes = true, web = false, sets = 0
-        var block: NSRange?, focused = true
+        var block: NSRange?, focused = true, pieces = false
         var due: [() -> Void] = []
         init(_ text: String) { (self.text, caret) = (text, NSRange(location: text.utf16.count, length: 0)) }
         func tick() {
@@ -653,7 +653,7 @@ import Testing
         e.webField = { nil }
         e.editedField = {
             Executor.EditedField(text: { b.tick(); return b.text }, range: { b.tick(); return b.caret },
-                                 select: { b.sets += 1; if b.takes { b.caret = $0 }; return b.takes }, inPage: { b.web }, focused: { b.focused })
+                                 select: { b.sets += 1; if b.takes { b.caret = $0 }; return b.takes }, inPage: { b.web }, focused: { b.focused }, own: { b.pieces ? nil : b.text })
         }
         return (e, p)
     }
@@ -698,10 +698,23 @@ import Testing
         b.block = NSRange(location: 6, length: 9)
         #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok && b.sets == 0 && b.caret == b.block)
         #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "Title\n\nkeep this\nand this")
-        // The block is empty: nothing is selected, and that is no reason to take the others.
-        b.text = "Title\n\nkeep this"
-        (b.block, b.caret) = (NSRange(location: 6, length: 0), NSRange(location: 6, length: 0))
-        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).error?.hasPrefix(Executor.selectedNothing) == true && b.sets == 0)
+    }
+
+    /// Nothing is selected: an empty block, an empty cell, a caret in the middle of a note. That is no reason to take the rest,
+    /// nor to say how much there is to delete.
+    @Test func onlyAFieldOfOneLineIsSelectedForTheApp() {
+        for (text, caret, pieces, empty) in [
+            ("Title\n\nkeep this", 6, false, true), ("a\t\tb\nkeep", 2, false, true), ("Title keep this", 6, true, false),
+            ("Title\nkeep this", 8, false, false), ("one\n", 4, false, true), ("a\tb", 1, false, false), ("a\r\n\r\nb", 3, false, true),
+        ] {
+            let b = Box(text), (e, p) = edits(b)
+            (b.pieces, b.block, b.caret) = (pieces, NSRange(location: caret, length: 0), NSRange(location: caret, length: 0))
+            let out = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+            #expect(b.sets == 0 && b.text == text && p.keys == ["cmd", "a"], "\(text)")
+            #expect(out.ok == empty && out.error == (empty ? nil : Executor.selectAllNothing) && out.observed["selected"] == (empty ? "nothing" : nil), "\(text)")
+            let counts = (out.error ?? "").contains { $0.isNumber }
+            #expect(!counts)
+        }
     }
 
     @Test func nothingIsSelectedInAFieldThatLostTheFocusNorAfterStop() {

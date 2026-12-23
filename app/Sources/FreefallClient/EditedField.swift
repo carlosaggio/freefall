@@ -37,10 +37,13 @@ extension Executor {
         /// Part of a web page, which may keep its selection to itself.
         var inPage: () -> Bool
         var focused: () -> Bool
+        /// The field's own value; nil when `text` is put together from the texts inside it, which loses line breaks and cells.
+        var own: () -> String?
 
         init(text: @escaping () -> String?, range: @escaping () -> NSRange?, select: @escaping (NSRange) -> Bool,
-             inPage: @escaping () -> Bool = { false }, focused: @escaping () -> Bool = { true }) {
-            (self.text, self.range, self.select, self.inPage, self.focused) = (text, range, select, inPage, focused)
+             inPage: @escaping () -> Bool = { false }, focused: @escaping () -> Bool = { true },
+             own: (() -> String?)? = nil) {
+            (self.text, self.range, self.select, self.inPage, self.focused, self.own) = (text, range, select, inPage, focused, own ?? text)
         }
 
         init(_ node: AXNode, pid: pid_t) {
@@ -57,7 +60,7 @@ extension Executor {
             inPage: { Executor.inWebPage(node, pid: pid) }, focused: {
                 guard Apps.frontmost?.processIdentifier == pid, let now = AXNode.application(pid: pid).timed({ $0.focused }) else { return false }
                 return CFEqual(now.element, node.element)
-            })
+            }, own: { node.timed { $0.value } })
         }
 
         /// An empty field may have no value at all (Catalyst) or give its placeholder. `inside`: the texts in a rich editor.
@@ -77,6 +80,7 @@ extension Executor {
     }
 
     static let selectedNothing = "select_all_unverified: nothing was selected"
+    static let selectAllNothing = "select_all_nothing: nothing was selected"
     static let fieldLimit = 2000
 
     /// After the keys of `edit` went out. `confirmed`: the text was read back already.
@@ -92,20 +96,30 @@ extension Executor {
         case .selectAll:
             // Where cmd+a does nothing (the menu item is greyed out in WhatsApp) a backspace after it takes one letter and
             // new text is added to the old. So what is selected counts, not that the keys went out.
+            // One rule: the text is selected for the app only when nothing is, the field itself says the text, and it is one
+            // line without a tab: a message box, a search or form field. Blocks and cells may be what the app keeps apart.
             guard let before, !TypedText.clean(before).isEmpty, f.range() != nil else { return }
             let least = TypedText.clean(before).utf16.count
             func all() -> Bool { f.range().map { $0.length >= least } ?? false }
             // Something is selected: the block or the cell the app means (Notion, a table in Notes). Never more than that.
             if wait(0.2, { (f.range()?.length ?? 0) > 0 }) || stopRequested() { return }
-            let text = f.text() ?? before, count = text.utf16.count
             // The keys may have moved the focus. Then nothing is known of what is selected there.
             guard f.focused(), !stopRequested(), let caret = f.range(), caret.length == 0 else { return }
-            if !Self.inEmptyLine(text, caret.location), f.select(NSRange(location: 0, length: count)), wait(0.2, all) {
-                out.observed["selected"] = "ax"
+            let own = f.own().flatMap { TypedText.clean($0).isEmpty ? nil : $0 }
+            if let own, !own.contains(where: Self.parts) {
+                if f.select(NSRange(location: 0, length: own.utf16.count)), wait(0.2, all) {
+                    out.observed["selected"] = "ax"
+                    return
+                }
+                guard !stopRequested(), f.range()?.length == 0, !f.inPage() else { return }
+                (out.ok, out.error) = (false, Self.selectedNothing + ", the field holds \(own.utf16.count) characters")
+            } else if f.inPage() {
                 return
+            } else if let own, Self.inEmptyPart(own, caret.location) {
+                out.observed["selected"] = "nothing"  // typing there replaces nothing; the brain lets nothing else follow
+            } else {
+                (out.ok, out.error) = (false, Self.selectAllNothing)
             }
-            guard !stopRequested(), f.range()?.length == 0, !f.inPage() else { return }
-            (out.ok, out.error) = (false, Self.selectedNothing + ", the field holds \(count) characters")
             return
         case .typed(let text):
             if !confirmed, let before { _ = wait(driveSettleTimeout) { f.text().map { TypedText.check(text, before: before, after: $0) == .landed } ?? true } }
@@ -115,12 +129,13 @@ extension Executor {
         report(f, before: before, &out)
     }
 
-    /// The caret stands in an empty line of a longer text: that may be an empty block, which is all that cmd+a took.
-    static func inEmptyLine(_ text: String, _ caret: Int) -> Bool {
-        let t = text as NSString
-        guard caret <= t.length else { return false }
-        let line = t.substring(with: t.lineRange(for: NSRange(location: caret, length: 0)))
-        return TypedText.clean(line).isEmpty
+    static func parts(_ c: Character) -> Bool { c.isNewline || c == "\t" }
+
+    /// The caret stands in an empty line, or an empty cell between tabs.
+    static func inEmptyPart(_ text: String, _ caret: Int) -> Bool {
+        guard caret >= 0, caret <= text.utf16.count else { return false }
+        let at = String.Index(utf16Offset: caret, in: text)
+        return (text[..<at].last.map(parts) ?? true) && (text[at...].first.map(parts) ?? true)
     }
 
     /// Counted in Unicode scalars: one visible character can carry hundreds.

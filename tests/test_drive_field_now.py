@@ -25,7 +25,7 @@ CLEARING = ['type #4 "test"', "press cmd+a", "press backspace", SAID]
 
 
 def run(monkeypatch, tmp_path, turns, fields, *, task=TASK, says=1.0):
-    """`fields[i]`: (before, after) of the field at the i-th line that acts, None: the client does not say, a str: its error."""
+    """`fields[i]`: (before, after) of the field at the i-th line that acts, None: the client does not say, a str: its error, a dict: `observed`."""
     as_brain_host(monkeypatch, "macos")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     seen, judged, acted = [], [], []
@@ -57,6 +57,8 @@ def run(monkeypatch, tmp_path, turns, fields, *, task=TASK, says=1.0):
                         out = dict(cmd_id=c["cmd_id"], at=0.1, ok=not isinstance(f, str), error=f if isinstance(f, str) else "")
                         if isinstance(f, tuple):
                             out["observed"] = dict(via="hid-events", field_before=f[0], field=f[1], field_chars=str(len(f[1])))
+                        elif isinstance(f, dict):
+                            out["observed"] = f
                         await send(ws, "computer.command.results", results=[out])
                         if acts:
                             acted.append(time.monotonic())
@@ -113,6 +115,30 @@ def test_nothing_selected_stops_the_turn_before_the_backspace(monkeypatch, tmp_p
     assert r.lines.count("press backspace") == 4 and "once for every character" in r.told[1] and "Return" in r.told[1]
 
 
+NOTHING = "cmd+a selected nothing here; nothing was deleted"
+
+
+def test_an_empty_cell_is_typed_into_in_the_same_turn(monkeypatch, tmp_path):
+    turn = ["press cmd+a", 'type "5"', 'done "Set the empty cell to 5"']
+    r = run(monkeypatch, tmp_path, [turn], [dict(selected="nothing"), ("a\t\tb", "a\t5\tb")], task="Set the empty cell to 5")
+    assert r.run["status"] == "done" and len(r.told) == 1 and r.lines[:2] == ["press cmd+a", 'type "5"']
+
+
+@pytest.mark.parametrize("answer", [dict(selected="nothing"), "select_all_nothing: nothing was selected"])
+def test_nothing_is_deleted_where_nothing_was_selected(monkeypatch, tmp_path, answer):
+    turns = [["press cmd+a", "press backspace", 'done "Cleared the cell"'], ['done "The cell was empty already"']]
+    r = run(monkeypatch, tmp_path, turns, [answer], task="Clear the cell")
+    assert "press backspace" not in r.lines and len(r.told) == 2
+    said = r.told[1][r.told[1].index(NOTHING) :].split("\n")[0]
+    assert "backspace once" not in r.told[1] and "cmd+down" not in r.told[1] and not any(c.isdigit() for c in said)
+
+
+def test_a_type_after_a_select_all_that_found_text_does_not_run(monkeypatch, tmp_path):
+    turns = [["press cmd+a", 'type "5"', 'done "Set to 5"'], ['done "Nothing was changed"']]
+    r = run(monkeypatch, tmp_path, turns, ["select_all_nothing: nothing was selected"], task="Set the cell to 5")
+    assert 'type "5"' not in r.lines and NOTHING in r.told[1]
+
+
 # ------------------------------------------------------------------ what a claim says
 def now(*steps):
     f = FieldNow()
@@ -144,7 +170,8 @@ TYPED, CUT = ('type "test"', "", "test"), ("press backspace", "test", "tes")
     ([('type "bar"', "the foo", "the bar")], "Replaced foo with bar", "", False),
     ([('type "5551234567"', "", "(555) 123-4567")], "Typed the number", "", False),
     # An app may write it its own way (a phone number, a date, autocorrect): only nothing or no change is surely wrong.
-    ([('type "hello"', "", "hel")], "Typed hello", "", False),
+    ([('type "hello"', "", "hel")], "Typed hello", "", True),  # or only the start of it
+    ([('type "hello"', "old ", "old hel")], "Typed hello", "", True),
     ([('type "2026-12-24"', "", "24 Dec")], "Typed the date", "", False),
     ([('type "4111111111111111"', "", "\u2022\u2022\u2022\u2022 1111")], "Typed the number", "", False),
     ([('type "teh"', "old ", "old the")], "Typed teh", "", False),
