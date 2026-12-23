@@ -466,6 +466,7 @@ inspect X Y W H     say "short spoken reply"                done "summary"
 task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
+read page           (Drive on the Mac: the whole text of the page in front, with the next turn)
 open "Safari"       open "Downloads"                        (open an app or a folder)
 open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)

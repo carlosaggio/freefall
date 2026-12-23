@@ -280,6 +280,53 @@ pub struct AxResult {
     pub frame: Option<[u32; 2]>,
 }
 
+/// Fork: one text of a page, with the role of a control. Untrusted app text.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PagePart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// Fork: a heading, a table row ("row"), a list item ("item") or a run of text.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PageLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub parts: Vec<PagePart>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PageInfo {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Fork: the text of the page in the front window, or `error`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PageText {
+    pub query_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageInfo>,
+    pub lines: Vec<PageLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MemorySet {
@@ -385,6 +432,7 @@ pub enum ClientEvent {
     RoutinesSet(RoutinesSet),
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
+    PageText(PageText),
 }
 
 /// One received text frame: the envelope's fields and the decoded event.
@@ -423,6 +471,7 @@ impl ClientEvent {
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
+            ev::PAGE_TEXT => ClientEvent::PageText(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
         })
@@ -450,6 +499,7 @@ impl ClientEvent {
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
+            ClientEvent::PageText(_) => ev::PAGE_TEXT,
         }
     }
 }

@@ -35,6 +35,8 @@ public struct SessionConfig {
     /// tables and AX answers show only the front window of the app in front (DriveScope).
     public var scopesToFront: Bool { mode == .drive && captureMode == .screen }
     public var readsFrontElements: Bool { targetApp == nil && mode == .drive && captureMode == .screen }
+    /// Fork (carlos/read-page): `read page` works in Drive, where the brain sees one app's front window.
+    public var readsPages: Bool { mode == .drive && (scopesToFront || isPrivate) }
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
@@ -290,6 +292,7 @@ public final class ClientSession {
         }
         if config.readsFrontElements { c.append("ax.elements.front") }
         if config.scopesToFront { c.append("capture.scoped") }
+        if config.readsPages { c.append("page.read") }
         // No text goes to a password field (TextTarget.swift), no line answers a macOS prompt unasked (SystemPrompt.swift).
         if config.mode == .drive { c += ["type.checked", "prompts.checked"] }
         return c
@@ -698,6 +701,35 @@ public final class ClientSession {
         }
     }
 
+    /// Fork: the text of the page in front, once for one `read page` (PageReader).
+    func answerPage(_ q: PageQuery) {
+        guard config.readsPages, !stopped else { return }
+        let target = config.targetApp, bound = config.isPrivate ? capturer?.bound : nil
+        let scoped = config.scopesToFront
+        let ticket = generation
+        // Private mode without a bound process shares nothing yet.
+        let shared = scoped || bound != nil
+        let read = readPage
+        PageReader.queue.async { [weak self] in
+            let text = !shared ? PageText(queryID: q.query_id, error: "no_app") : read(q, {
+                scoped ? AXSearch.scopedApp() : AXSearch.app(target: target, bound: bound)
+            }, { pid in
+                guard scoped else { return .app(pid) }
+                let plan = FrontScope.shared.plan().plan
+                return .window(front: Apps.frontmost?.processIdentifier, plan: plan, live: plan.numbers)
+            })
+            DispatchQueue.main.async {
+                // Stopped meanwhile: nothing leaves.
+                guard let self, self.generation == ticket, !self.stopped else { return }
+                self.send(EventType.pageText, text)
+            }
+        }
+    }
+    /// Replaceable in tests, which never read the real screen.
+    var readPage: (PageQuery, @escaping () -> NSRunningApplication?, @escaping (pid_t) -> SecureFieldMask.Scope) -> PageText = {
+        PageReader.read($0.query_id, unlessShown: $0.unless_shown ?? false, app: $1, scope: $2)
+    }
+
     var blankTimer: Timer?
 
     /// Gray frames shaped like the main display (no pixels from the screen).
@@ -1021,6 +1053,8 @@ public final class ClientSession {
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.pageRead:
+            if let q = try? env.payload(PageQuery.self) { answerPage(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil

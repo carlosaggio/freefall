@@ -5,23 +5,29 @@ import FreefallCore
 /// Fork (carlos/drive-privacy-typing-uitest): the page in the front window of a web browser or web view,
 /// from accessibility, for the brain's page checklist. Never the query, a user name or a password (AXPage).
 enum WebPage {
-    static func current(pid: pid_t) -> AXPage? {
+    static func current(pid: pid_t, within: Double? = nil) -> AXPage? {
         let app = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(app.element, 0.3)
         guard let window = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) else { return nil }
         // The web view around the focused element, else the first one in the window.
-        guard let area = webArea(above: app.focused) ?? window.first(maxNodes: 400, where: { $0.role == "AXWebArea" }),
+        guard let area = webArea(above: app.focused, within: within) ?? window.first(maxNodes: 400, within: within, where: { $0.role == "AXWebArea" }),
               let raw = url(area), let address = AXPage.address(raw, digest: digest) else { return nil }
         let title = area.title.isEmpty ? window.title : area.title
         return AXPage(url: address, title: title.isEmpty ? nil : String(title.prefix(120)))
     }
 
     /// The outermost web area around `node` (a frame inside a page is not the page).
-    static func webArea(above node: AXNode?) -> AXNode? {
+    /// Fork: `within` as in `AXNode.first`.
+    static func webArea(above node: AXNode?, within: Double? = nil) -> AXNode? {
+        let end = within.map { ProcessInfo.processInfo.systemUptime + $0 }
         var found: AXNode?
         var p = node
         for _ in 0..<40 {
             guard let n = p else { break }
+            if let end {
+                guard ProcessInfo.processInfo.systemUptime < end else { return nil }
+                AXUIElementSetMessagingTimeout(n.element, AXNode.quick)
+            }
             let role = n.role
             if role == "AXWebArea" { found = n }
             if role == "AXWindow" || role == "AXApplication" { break }

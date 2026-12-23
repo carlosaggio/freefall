@@ -46,7 +46,7 @@ OWN_FILES = re.compile(
     r"\d{3,}-[a-z0-9-]+\.png|final\.png|run\.json|summary\.md|feedback\.(?:json|md)|finding-F\d+(?:-retest)?\.png|by-hand-H\d+\.png"
     + r"|" + re.escape(MARKER)
 )
-NO_PICTURE = frozenset({"wait", "note", "say", "task", "point", "label"})
+NO_PICTURE = frozenset({"wait", "note", "say", "task", "point", "label", "read"})
 
 
 class ShotsError(ValueError):

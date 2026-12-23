@@ -156,11 +156,19 @@ DRIVE_HINT = (
     "use inspect only when neither shows it. A result counts only once the app has shown it, and "
     "every part of the task has to be carried out: never answer a part you did not do, and never write done for a task you could not do: write say with what is missing. When your steps this turn "
     'finish all of it and you know what the app will show, end the same turn with done "<the result>": '
+    'Where an app writes decimals with a comma (38,5), its dots mark thousands: 47.509 is then 47509, a right result and no reason to do the sum again. '
     "Freefall checks that the app showed it and gives you another turn if it did not. Otherwise write "
     "done with the answer as soon as the result is visible. After a number you counted because the task asks how "
     "many write (counted), after one you worked out yourself (worked out from 100 and 250); after one that only the screenshot shows, (read in the picture). "
     'To go to a web page or a site search, write open "https://..." with the full URL (a search URL when the '
     "site has one) instead of typing into the address bar. Plain command lines only: never XML or tool-call markup."
+)
+
+# Fork (carlos/read-page): only for a client that can (capability `page.read`).
+READ_PAGE_HINT = (
+    "Is the question about a page or document longer than the screen, or a comparison across it (the cheapest, all, how many, "
+    "is there)? Then write read page, alone in the turn, instead of scrolling: the next turn has the whole text of the front "
+    "window, also what is off screen. Then answer with done, or act. It gives no #N: to press something found there, scroll to it first."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"

@@ -11,6 +11,9 @@ One command per line; a line is executed as soon as its newline arrives.
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
                                        folder; the client resolves the name)
+    read page           (fork, Drive: the whole text of the page in front, with
+                         the next turn; only `LineParser(reads=True)` takes it,
+                         and it never reaches the client as a line)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -746,6 +749,10 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+# "Read the page and compare" is prose.
+_READ_PAGE = re.compile(r"read[ _](?:the )?(?:whole )?(?:page|document|window)(?: text)?[.;]?", re.I)
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -762,6 +769,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    reads: bool = False  # fork: `read page` is a command here (Drive's planner), else prose as for every other caller
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -792,6 +800,9 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.reads and _READ_PAGE.fullmatch(said := _clean(line).strip()):
+            self.count += 1
+            return [Command("read", {}, said, self.count - 1)]
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)

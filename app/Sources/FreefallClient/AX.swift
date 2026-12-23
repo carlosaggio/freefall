@@ -155,16 +155,24 @@ public struct AXNode: CustomStringConvertible {
     }
 
     /// Depth-first search, bounded so a huge tree cannot stall the executor.
-    public func first(maxNodes: Int = 4000, where match: (AXNode) -> Bool) -> AXNode? {
+    /// Fork: `within`: ends after so many seconds, and no element is waited for longer than `quick`.
+    public func first(maxNodes: Int = 4000, within: Double? = nil, where match: (AXNode) -> Bool) -> AXNode? {
         var stack = [self]
         var seen = 0
+        let end = within.map { ProcessInfo.processInfo.systemUptime + $0 }
         while let n = stack.popLast(), seen < maxNodes {
+            if let end {
+                guard ProcessInfo.processInfo.systemUptime < end else { return nil }
+                AXUIElementSetMessagingTimeout(n.element, Self.quick)
+            }
             seen += 1
             if match(n) { return n }
             stack.append(contentsOf: n.children.reversed())
         }
         return nil
     }
+
+    static let quick: Float = 0.1
 
     public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     public static let pressRoles: Set<String> = [

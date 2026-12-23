@@ -18,6 +18,8 @@ public enum EventType {
     public static let liveStop = "live.stop"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
+    /// Fork: the answer to `page.read`.
+    public static let pageText = "page.text"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
@@ -30,6 +32,8 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    /// Fork: the planner wrote `read page` (only to a client with that capability).
+    public static let pageRead = "page.read"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -361,11 +365,70 @@ public struct AXPage: Codable, Equatable, Sendable {
         guard let c = URLComponents(string: raw), let scheme = c.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else { return nil }
         var out = scheme + "://" + (c.host ?? "")
         if let port = c.port { out += ":\(port)" }
-        out += c.percentEncodedPath
+        // "/a;jsessionid=...": a session, no part of the page's name.
+        out += c.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map { p in
+            p.contains("=") ? String(p.prefix { $0 != ";" }) : String(p)
+        }.joined(separator: "/")
         if let q = c.percentEncodedQuery, !q.isEmpty { out += "?~" + digest(q) }
         // `#/orders` is a page of a single-page app; anything after a `?` in it may hold a token.
         if let f = c.percentEncodedFragment, f.hasPrefix("/") || f.hasPrefix("!/") { out += "#" + (f.split(separator: "?").first.map(String.init) ?? "") }
         return out.count <= 300 ? out : String(out.prefix(300))
+    }
+}
+
+/// Fork: the brain asks once for the whole text of the page in front.
+public struct PageQuery: Codable, Equatable, Sendable {
+    public var query_id: String
+    /// Not asked for by the planner: a window known to show all it has need not be read.
+    public var unless_shown: Bool?
+    public init(query_id: String, unless_shown: Bool? = nil) {
+        self.query_id = query_id
+        self.unless_shown = unless_shown
+    }
+}
+
+/// Fork: one text of a page: a plain one, or a control by its role ("link", "button", "field", ...).
+public struct PagePart: Codable, Equatable, Sendable {
+    public var role: String?
+    public var text: String?
+    public var value: String?
+    public init(role: String? = nil, text: String? = nil, value: String? = nil) {
+        self.role = role
+        self.text = text
+        self.value = value
+    }
+}
+
+/// Fork: one line of a page: "heading", "row" (of a table), "item" (of a list), or nil.
+public struct PageLine: Codable, Equatable, Sendable {
+    public var kind: String?
+    public var parts: [PagePart]
+    public init(kind: String? = nil, parts: [PagePart]) {
+        self.kind = kind
+        self.parts = parts
+    }
+}
+
+/// Fork: the text of the page or document in the front window (PageReader). `cut`: the limit that ended it early.
+/// `error`: why there are no lines.
+public struct PageText: Codable, Equatable, Sendable {
+    public var query_id: String
+    public var app: String?
+    public var page: AXPage?
+    public var lines: [PageLine]
+    public var cut: String?
+    public var error: String?
+    /// The window shows everything it has, so it was not read (`PageQuery.unless_shown`).
+    public var shown: Bool?
+    public init(queryID: String, app: String? = nil, page: AXPage? = nil, lines: [PageLine] = [], cut: String? = nil, error: String? = nil,
+                shown: Bool? = nil) {
+        query_id = queryID
+        self.app = app
+        self.page = page
+        self.lines = lines
+        self.cut = cut
+        self.error = error
+        self.shown = shown
     }
 }
 

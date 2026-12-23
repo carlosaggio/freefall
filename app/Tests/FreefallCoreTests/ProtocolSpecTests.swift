@@ -52,6 +52,10 @@ import Testing
         "LiveState": { _ = try JSONDecoder().decode(LiveState.self, from: $0) },
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
+        "PageQuery": { _ = try JSONDecoder().decode(PageQuery.self, from: $0) },
+        "PageText": { _ = try JSONDecoder().decode(PageText.self, from: $0) },
+        "PageLine": { _ = try JSONDecoder().decode(PageLine.self, from: $0) },
+        "PagePart": { _ = try JSONDecoder().decode(PagePart.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
     ]
 

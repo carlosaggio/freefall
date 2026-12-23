@@ -55,6 +55,9 @@ on one side and not here fails the tests.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
+- `page.read` (fork, capability of the same name, Drive only) is answered once by `page.text`, by the same rules: the
+  front window the frames show, no password field, nothing the frames mask, addresses as in `ax.elements`.
+  With `unless_shown` a window known to show everything it has answers `shown` and no lines.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
