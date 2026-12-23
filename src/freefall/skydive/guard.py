@@ -60,25 +60,34 @@ DRIVE_FORWARD = (
 ACT_YOURSELF = (
     'Nobody is at the Mac to do that step, and you can do it yourself. Write open "<app>" for an app or window that does not show (it also '
     "brings back a minimised window or one on another desktop); open what is closed, scroll to what is out of view, and go on with the task. "
-    "Only if it cannot be done that way, or it needs a password, a code, a payment or a signature, write the same line again."
+    "Only if it cannot be done that way, or it is the user's to decide, write the same line again."
 )
 MAX_ACT_YOURSELF = 3
-_NOT_SEEN = r"(?:(?:is|are|was|were)(?:n['\u2019]t| not)|(?:do|does|did|can|could)(?:n['\u2019]t| not)|can(?:not|['\u2019]t)|no|tidak|belum|n\u00e3o)"
+_SHOWN = (  # what a person would put on the screen
+    r"\b(?:windows?|apps?|applications?|tabs?|pages?|forms?|sites?|launcher|browser|front|foreground|into view|url|link|jendela\w*|aplikasi\w*|halaman\w*|formulir\w*|tab"
+    r"|janelas?|aplicativos?|p\u00e1ginas?|formul\u00e1rios?|abas?)\b"
+)
 _STEP = re.compile(
-    r"\b(?:please|could you|can you|would you|tolong|mohon|silakan|por favor|pode),?\s+(?:\w+\s+)?(?:open|reopen|bring|show|switch|click|press|scroll|restore|unhide|unminimi[sz]e|"
-    r"maximi[sz]e|move|buka|tampilkan|klik|tekan|abr[ae]|abrir|mostr[ae]|cli(?:que|car))\b"
-    rf"|\b{_NOT_SEEN}\b[^.!?]{{0,60}}\b(?:visible|showing|shown|see|in front|on screen|window|terlihat|tampil|vis\u00edvel|aparece)\b", re.I)
-# What the user decides, or does alone. A line with one of these is never sent back.
+    r"\b(?:please|could you|can you|would you|you need to|tolong|mohon|silakan|por favor|pode),?\s+(?:\w+\s+)?(?:open|reopen|bring|show|switch|scroll|restore|unhide|"
+    r"unminimi[sz]e|buka(?:kan)?|tampilkan|abr[ae]|abrir|mostr[ae]r?)\b[^.!?]{0,60}?(?:" + _SHOWN + r"|\bso (?:that )?i can (?:read|see)\b)", re.I)
+_SEEN = r"(?:visible|showing|shown|see|open|in front|on screen|terlihat|tampil|vis\u00edvel|aparece|vejo)"
+_NOT = r"(?:\w+n['\u2019]t|not|cannot|no|tidak|belum|n\u00e3o)"
+_NOT_SHOWN = re.compile(rf"{_SHOWN}[^.!?]{{0,40}}\b{_NOT}\b[^.!?]{{0,20}}\b{_SEEN}\b|\b{_NOT}\b[^.!?]{{0,20}}\b{_SEEN}\b[^.!?]{{0,30}}{_SHOWN}|\bno\b[^.!?]{{0,20}}{_SHOWN}", re.I)
+# What the user decides, or does alone, a condition or a choice, and work that is finished. A line with one is never sent back.
 _USERS_OWN = re.compile(
-    r"\b(?:delet\w*|remov\w*|eras\w*|send|sent|sending|repl(?:y|ied)|post|publish|sign(?:ature)?|pay\w*|buy\w*|order\w*|purchas\w*|password|passcode|code|pin|card|log ?in|sign ?in|"
-    r"which|who|should i|do you want|hapus|kirim\w*|bayar|beli|sandi|masuk|yang mana|apag\w*|envi\w*|pag(?:ar|ue|amento)|senha|qual|quem)\b", re.I)
+    r"\b(?:delet\w*|remov\w*|eras\w*|send|sent|sending|repl(?:y|ied)|post|publish|submit|accept|allow|install|sign(?:ature)?|pay\w*|buy\w*|order\w*|purchas\w*|transfer\w*|"
+    r"password|passcode|(?:a|the|security|verification) code|pin|card|log ?in|sign ?in|if|sure|agree|confirm\w*|is it|which|who|should i|do you want|"
+    r"done|finished|closed|hidden|no longer|any ?more|"
+    r"hapus|kirim\w*|bayar|beli|sandi|masuk|yang mana|kalau|jika|yakin|setuju|selesai|lagi|sudah|"
+    r"apag\w*|envi\w*|pag(?:ar|ue|amento)|senha|qual|quem|se|confirm\w*|pronto|mais|feito)\b", re.I)
 _ASKS_FIRST = re.compile(
-    r"\b(?:ask|check with|confirm with|tell|wait for) me\b|\bbefore you\b|\b(?:ask|confirm) (?:first|before)\b|\bwait (?:for my|until i)\b|\btanya(?:kan)?\b|\bpergunt[ae]\b", re.I)
+    r"\b(?:ask|check with|confirm with|wait for) me\b|\btell me (?:first|before)\b|\bbefore you\b|\b(?:ask|confirm) (?:first|before)\b|\bwait (?:for my|until i)\b"
+    r"|\bmy (?:ok|okay|approval|permission|go[- ]?ahead|confirmation)\b|\btanya(?:kan)?\b|\bpergunt[ae]\b", re.I)
 
 
 def hands_back_a_step(said: str, task: str) -> bool:
     """`said` hands the user a step on the screen that Drive can do itself, and nothing in it is the user's to decide."""
-    return bool(_STEP.search(said or "")) and not _USERS_OWN.search(said) and not _ASKS_FIRST.search(task or "")
+    return bool(_STEP.search(said or "") or _NOT_SHOWN.search(said or "")) and not _USERS_OWN.search(said) and not _ASKS_FIRST.search(task or "")
 
 
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a

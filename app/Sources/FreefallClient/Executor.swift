@@ -1263,8 +1263,8 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path) ?? instances(path).first,
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL.map({ AppIcon.sameApp($0, URL(fileURLWithPath: path)) }) == true {
+        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path) ?? instances(path).first(where: { copy(of: path, $0) }),
+           let app = NSRunningApplication(processIdentifier: pid), copy(of: path, pid) {
             observed["opened_app"] = app.localizedName
             // Fork: one whose windows are all on another desktop or minimised comes back from its Dock icon. Of several copies
             // of an app, whose icon it is would not be known.
@@ -1286,6 +1286,11 @@ public final class Executor {
             Thread.sleep(forTimeInterval: 0.1)
         }
         return NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
+    }
+
+    /// The process runs the app at `path`, not another app with the same bundle id (Xcode and its beta).
+    func copy(of path: String, _ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.bundleURL.map { AppIcon.sameApp($0, URL(fileURLWithPath: path)) } ?? false
     }
 
     /// Replaceable in tests.

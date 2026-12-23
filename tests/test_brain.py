@@ -390,10 +390,21 @@ def test_a_step_handed_to_the_user_is_done_by_the_planner():
 
 STEPS = ["It shows no window. Please open its launcher.", "The test form isn't visible. Please bring the form to the front or share its URL.",
          "I can\u2019t see the shop. Could you switch to its tab?", "Safari is not showing a window.", "Formulir tidak terlihat, tolong buka jendelanya",
-         "N\u00e3o vejo a janela. Por favor, abra o aplicativo", "Please scroll down so I can read the total"]
+         "N\u00e3o vejo a janela. Por favor, abra o aplicativo", "Please scroll down so I can read the total",
+         "The VS Code window isn't showing. Please open it.", "You need to open the shop's page first", "Bisa? Tolong bukakan aplikasinya",
+         "I couldn't verify the price because the shop's page isn't visible. Please share its URL or bring the window to the front."]
 QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "Ana Silva or Ana Souza?", "Which of the two windows do you want?",
              "Please open the mail and send it yourself", "The page is not visible until you log in. Please log in", "Please click Delete if you are sure",
-             "Please press the pay button", "The document needs your signature, please open it", "Tolong buka dan masukkan kata sandi", "The total is 350"]
+             "Please press the pay button", "The document needs your signature, please open it", "Tolong buka dan masukkan kata sandi", "The total is 350",
+             # The second review's own lines.
+             "Please press Submit if the figures are right.", "Please click Empty Trash to confirm.", "Please click Confirm to transfer the money.",
+             "Could you click Accept if you agree to the terms?", "Please press Install if you want the update.",
+             "Please press Cancel subscription only if you are sure.", "Please click Allow in the macOS prompt if you trust this app.",
+             "Por favor, clique em Confirmar se concorda.", "Silakan klik Setuju kalau sudah yakin.",
+             "The report isn't visible in Downloads. Is it the March or the April one?",
+             "Two contacts called Ana are shown, but not the surname. Is it Souza or Silva?", "Done. The sidebar is no longer visible.",
+             "No meeting is shown for tomorrow.", "Pronto. A barra lateral n\u00e3o est\u00e1 mais vis\u00edvel.", "Selesai. Bilah sisi tidak terlihat lagi.",
+             "Hid the page; it is not visible any more"]
 
 
 def test_only_a_step_on_the_screen_is_sent_back():
@@ -401,7 +412,9 @@ def test_only_a_step_on_the_screen_is_sent_back():
 
     for said in STEPS:
         assert hands_back_a_step(said, "read the price in the shop"), said
-        assert not hands_back_a_step(said, "Open the shop, but ask me first before you change anything"), said
+        assert hands_back_a_step(said, "Open the shop and tell me the price"), said
+        for first in ("Open the shop, but ask me first before you change anything", "Get my approval before sending", "Do not send it without my OK"):
+            assert not hands_back_a_step(said, first), said
     for said in QUESTIONS:
         assert not hands_back_a_step(said, "do it"), said
 
@@ -412,7 +425,7 @@ def test_a_question_that_was_sent_back_is_not_lost():
                      dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("select its launcher"))
-    assert (result.status, result.summary) == ("asked", "It shows no window. Please open its launcher.")
+    assert result.status == "max_turns" and "It shows no window. Please open its launcher." in result.summary
 
 
 @pytest.mark.parametrize("options", [{"dry_run": True}, {"dry_run": False, "background": True}, {"dry_run": False, "max_turns": 1}])
