@@ -1727,7 +1727,9 @@ class Brain:
                     return
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
-            if prompts.ours(asked, self.task, self._own_apps()) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
+            cancels = prompts.cancels(asked, self.task)
+            may = prompts.cancel_only(cmd, cmd.args.get("label") or (element_name(target_el) if target_el else None)) if cancels else prompts.ours(asked, self.task, self._own_apps())
+            if may and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 asked = prompts.text_of(res.error)
             if asked is not None:
@@ -2279,7 +2281,8 @@ class Brain:
 
         shown = getattr(self.elements, "prompts", None) or []
         self._askers.update(filter(None, map(prompts.asker, shown)))
-        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "", self._own_apps())]
+        task = self.task or ""
+        out = [prompts.who(t) for t in shown if not prompts.cancels(t, task) and not prompts.ours(t, task, self._own_apps())]
         self.prompts_left.update(dict.fromkeys(out))
         return out
 
@@ -2307,7 +2310,8 @@ class Brain:
         It did not; the planner works around it, and a second try in a row stops the run."""
         from ..skydive import prompts
 
-        mine, covers = prompts.ours(text, self.task, self._own_apps()), code == prompts.COVERS
+        cancels, covers = prompts.cancels(text, self.task), code == prompts.COVERS
+        mine = cancels or prompts.ours(text, self.task, self._own_apps())
         self._prompt_tries += 1
         if not mine:
             self.prompts_left[prompts.who(text)] = None
@@ -2316,7 +2320,7 @@ class Brain:
         elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
             # The job's own: the next turn has to see it.
             await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
-        told = prompts.COVERED if covers else prompts.LOOK if mine else prompts.TOLD
+        told = prompts.COVERED if covers else prompts.CANCEL_ONLY if cancels and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
         self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
         if self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
@@ -2750,6 +2754,11 @@ class Brain:
             from ..skydive.prompts import TOLD
 
             context += "\n" + TOLD.format(who=" and ".join(dict.fromkeys(strange))) + "."
+        for t in getattr(self.elements, "prompts", None) or []:
+            from ..skydive.prompts import CANCEL_IT, cancels, who
+
+            if cancels(t, self.task or ""):
+                context += "\n" + CANCEL_IT.format(who=who(t)) + "."
         if self.ui_test is not None:
             page = getattr(table, "page", None) or {}
             self.ui_test.checklist.see(page.get("url"), page.get("title"))

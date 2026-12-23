@@ -1116,6 +1116,27 @@ add(
 )
 add("prompt: a second try stops the run", "stop", [["click 50 4"]] * 3, COVERED, "done", 0, SITE, prompt=PYTHON)
 
+# A password box: only ever cancelled, and only when the task says so (Carlos, 23 Dec: the VPN sign-in waited behind one).
+LOCK = "Google Chrome needs to authenticate to continue. Enter the password for the user \u201cCarlos Aggio\u201d to continue with Google Chrome."
+WANTS = "\u201cInstaller\u201d wants to make changes. Enter your password to allow this."
+BOXED = [page(el("Button", "OK", layer="dialog"), el("Button", "Cancel", layer="dialog"), el("Link", "Hours"), *MORE)]
+ASKED = (
+    "On the Mac screen there is a system box over the Axis Client window that says: Google Chrome needs to authenticate to continue. "
+    "Click its Cancel button once, then stop and report what is on the screen. Never type a password or any other text, never click OK, "
+    "and do not touch any other app or window. If you are not allowed to click Cancel, stop and say so."
+)
+for task, line, text, n in [
+    (ASKED, "click 50 12", LOCK, 1), (ASKED, 'press #2 "Cancel"', LOCK, 1), (ASKED, "press escape", LOCK, 1), (ASKED, 'press #1 "OK"', LOCK, 0),
+    (ASKED, "press return", LOCK, 0), (ASKED, "press space", LOCK, 0), (ASKED, 'type "hello"', LOCK, 0), (ASKED, "click 50 12", GITHUB, 0),
+    (ASKED, "click 50 12", PYTHON, 0), (ASKED, "click 50 12", "", 0),
+    ("cancel the password box", "click 50 12", LOCK, 1), ("Cancel the Mac password prompt, then open x.io", "click 50 12", WANTS, 1),
+    ("dismiss the authentication dialog", "click 50 12", LOCK, 1), ("do not type a password, just click Cancel on the password box", "click 50 12", LOCK, 1),
+    ("do not cancel the password box", "click 50 12", LOCK, 0), ("never click Cancel on the password box", "click 50 12", LOCK, 0),
+    ("leave the password box alone and read x.io", "click 50 12", LOCK, 0), ("click Cancel on the booking page", "click 50 12", LOCK, 0),
+    (SITE, "click 50 12", LOCK, 0), ("test x.io in Chrome", "click 50 12", LOCK, 0),
+]:  # fmt: skip
+    add(f"password box: {task[:60]!r}, {line}, {text[:9]!r}", "go" if n else "stop", [[line]], BOXED, "answered", n, task, prompt=text)
+
 # ------------------------------------------------------------------ ui test: every page, and only that site
 LOCAL = "http://127.0.0.1:3978/"
 
@@ -1893,3 +1914,14 @@ def test_which_tasks_order():
         == []
         == [t for t in other.split("|") if wants_payment(t)]
     )
+
+
+def test_what_the_planner_is_told_about_a_password_box(monkeypatch, tmp_path):
+    from freefall.skydive import prompts
+
+    assert prompts.who(LOCK) == '"Google Chrome"' and prompts.asker(LOCK) is None
+    assert not prompts.ours(LOCK, ASKED, ["Google Chrome"])
+    _, run = play(monkeypatch, tmp_path, Row("", "stop", [["press return"]] * 3, BOXED, "answered", 0, ASKED, prompt=LOCK))
+    assert run["status"] == "stopped" and "Google Chrome" in run["summary"]
+    _, run = play(monkeypatch, tmp_path / "b", Row("", "go", [["click 50 12"]], BOXED, "answered", 1, ASKED, prompt=LOCK))
+    assert run["status"] == "done" and "was left for you" not in run["summary"]

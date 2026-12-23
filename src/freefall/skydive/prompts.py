@@ -8,7 +8,8 @@ Don't Allow, only when it belongs to the job:
 - it is the app the job drives, or the task names it, as it is written, and no sentence that does has a word that
   excludes something ("Do nothing in Zoom"). In doubt the prompt is left. Or the task asks for a macOS, Mac, system or
   permission prompt to be answered, whoever raised it;
-- a keychain prompt is never answered.
+- a keychain prompt is never answered;
+- a password box is never answered either, but a task that says to cancel one may click its Cancel (`cancels`).
 
 Whose it is, the Mac app reads right before a line would answer it (capability `prompts.checked`) and refuses with
 `system_prompt: <its text>`; when it is the job's and the planner has seen it, the line goes out again with that
@@ -37,6 +38,11 @@ COVERED = (
 )
 COVERS_IT = "the macOS prompt from {who} covers what this task has to press. Answer it, then try again"
 LOOK = "a macOS prompt opened while this line ran, so the rest of it was not sent. Look at the screen first"
+CANCEL_IT = (
+    "this task asks for the macOS password box from {who} to be cancelled: click its Cancel button, by its place in the picture. "
+    "Never press OK on it and never type into it. If it comes back after it was cancelled, stop and say so"
+)
+CANCEL_ONLY = "a macOS password box is only ever cancelled: click its Cancel button or press escape, and send it nothing else"
 NOT_NAMED = "this test does not open {app}: the task does not name it. Stay in the app the test runs in"
 
 # The sentences macOS writes, from the start of the text.
@@ -53,6 +59,19 @@ _ASKS = re.compile(
     r"|(?:click|press|tap|choose|klik|tekan)\s+(?:[\w'\u2019\"]+\s+){1,4}?(?:on|in|at|di))\s+(?:(?:the|a|any|all|every|this|that)\s+)?"
     r"(?:(?:mac(?: ?os)?(?:['\u2019]s)?|system|permission)\s+)+(?:prompt|dialog|pop-?up)s?"
     r"(?=\s*(?:$|[.,;:!?)\n]|(?:and|then|when|if|that|so|to|dan|lalu)\b))",
+    re.I,
+)
+# macOS asks for the user's password. A keychain question is none of these: it has an Allow button.
+_PASSWORD_BOX = re.compile(r"\bneeds to authenticate\b|\benter (?:the|your|an administrator['\u2019]s) (?:\w+ )?(?:password|name and password)\b", re.I)
+_LOCKED = re.compile(r"\s*([^.\n]{1,60}?) needs to authenticate\b", re.I)
+_BOX = r"(?:prompt|dialog|box|pop-?up|window|request|sheet)"
+_ABOUT_A_BOX = re.compile(
+    rf"\b(?:password|authenticat\w+|system|mac(?: ?os)?)\s+(?:\w+\s+)?{_BOX}\b|\bneeds to authenticate\b", re.I
+)
+# "click its Cancel button", "cancel the password box": the task wants such a box gone.
+_CANCELS = re.compile(
+    r"\b(?:click|press|tap|hit|choose|klik|tekan)\W+(?:[\w'\u2019]+\W+){0,3}?cancel\b"
+    rf"|\b(?:cancel|dismiss|close|batalkan|tutup)\s+(?:[\w'\u2019]+\s+){{0,5}}?{_BOX}\b",
     re.I,
 )
 _NOT = (
@@ -94,6 +113,8 @@ def asker(text: str) -> str | None:
 
 def who(text: str) -> str:
     name = asker(text)
+    if name is None and (m := _LOCKED.match(text)):  # only for the wording: it makes the prompt nobody's
+        name = " ".join("".join(c for c in m[1] if c.isprintable() and c != '"').split())
     return f'"{name}"' if name else "an unknown program"
 
 
@@ -132,6 +153,26 @@ def _ruled_out(app: str, sentence: str) -> bool:
             return True
         no = bool(_NO.search(said)) or (no and len(said.split()) < 3)
     return False
+
+
+def cancels(text: str, task: str) -> bool:
+    """The prompt asks for the user's password and the task says to cancel it. Whoever raised it: Cancel gives nothing."""
+    if not _PASSWORD_BOX.search(text) or _KEYCHAIN.search(text) or not _ABOUT_A_BOX.search(task):
+        return False
+    for clause in re.split(r"[.,;:!?\n]|\b(?:but|then|just|instead)\b", task):
+        said = _CANCELS.search(clause)
+        if said and not _NO.search(clause[: said.end()]) and not re.match(r"\s*n?or\b", clause):
+            return True
+    return False
+
+
+def cancel_only(cmd, label: str | None) -> bool:
+    """May this line go to a password box the task cancels? A click, and not on a control that is named something else."""
+    if cmd.verb == "press" and [k.casefold() for k in cmd.args.get("keys") or []] in (["escape"], ["esc"]):
+        return True
+    if cmd.verb not in ("click", "el_press"):
+        return False
+    return not label or label.strip().casefold() in ("cancel", "batal", "batalkan")
 
 
 def ours(text: str, task: str, own: list[str] | tuple = ()) -> bool:
