@@ -11,13 +11,14 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, secure_element
 from ..clock import ActionTiming
-from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, command_element, describe_command, element_name, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..skydive.guard import FOCUS_FIRST, HARD_STOP_SECRET, PASSWORD_REFUSED, SECRET_NAMED, password_refused
 from ..tasks.routines import Recording
 
 
@@ -81,7 +82,7 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def stale(cmd, frame, latest, now):
+def stale(cmd, frame, latest, now, scoped=False):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -95,6 +96,10 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
+    if scoped and cmd.verb == "scroll":
+        # Fork: a scroll needs no unchanged picture under the pointer (a page that loads or animates).
+        # This client checks that it still lands in the window the frame showed, right before it posts.
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
@@ -146,6 +151,7 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self.lands_on = None  # fork: the named control the line being finalized presses, set by the brain
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -251,7 +257,7 @@ class WireGate(SafetyGate):
             cmd.raw,
             verdict.reason,
             getattr(task, "title", "") or "",
-            element_describe(el) if el else "",
+            self.lands_on or (element_describe(el) if el else ""),
             getattr(verdict, "backend", "") or "",
         )
 
@@ -354,7 +360,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        scoped = s.mode == "drive" and "capture.scoped" in getattr(s, "capabilities", ())
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), scoped=scoped):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -374,6 +381,8 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if cmd.args.get("prompt"):
+            item["prompt"] = cmd.args["prompt"]  # fork: this macOS prompt, and no other, may be answered
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -390,6 +399,11 @@ class WireSink(Executor):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
                 item["ax_only"] = True
+        if s.cmd_id == s.sent_cmd_id:
+            # Fork: this id already went out, for the `open` that brought the task's app back or for a first
+            # try. The client runs an id once and drops it after that without a word.
+            s.serial += 1
+            s.cmd_id = item["cmd_id"] = f"c_{s.serial:012d}"
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -515,6 +529,35 @@ def element_recoverable(error, mode, verb):
     return ELEMENT_HINTS.get(error.split(":")[0].strip())
 
 
+# Fork (carlos/drive-privacy-typing-uitest), Drive only. hidden_window: the line would have landed in a
+# window the picture does not show, so nothing was posted. The two *_unverified codes mean the client did
+# act and could not see the result: the planner looks first and never simply writes the line again.
+DRIVE_LOOK_HINTS = {
+    "hidden_window": "another window is over that point, and Drive only acts in the window the screenshot shows. "
+    'Bring the app you need forward with open "App name", then use the new screenshot.',
+    "type_unverified": "the text was typed, but the field does not show it. It may be there partly or in another "
+    "form: look at the field first. If it is wrong, take back only what was typed (press cmd+z, then look), then "
+    "type the whole text once. Never type it again on top, and send nothing before the text is right.",
+    "type_joined": "the text was typed, but directly against text that was already there (such as the -- line of a "
+    "signature). Look at the field. Take back only what was typed (press cmd+z, then look), put the caret in the empty "
+    "line at the top (press cmd+up), then type the whole text once. Keep the text that was there, and send nothing "
+    "before the text is right.",
+    "caret_unplaced": "the message holds only a signature and the caret could not be put above it, so nothing was "
+    "typed. Click the empty line at the top of the message, then type the text once.",
+    "press_unverified": "the press may already have worked. Look at the screen first, and press again only if "
+    "nothing happened. Never press Send again.",
+}
+MAX_UNVERIFIED_TYPES = 3  # times one text may come back unverified before the task stops
+
+
+def drive_look(error, mode):
+    if mode != "drive" or not isinstance(error, str):
+        return None
+    if password_refused(error) == "unchecked":
+        return FOCUS_FIRST
+    return DRIVE_LOOK_HINTS.get(error.split(":")[0].strip())
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
@@ -529,6 +572,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
     _element_recoveries = 0  # Drive element lines refused in a row (element_recoverable)
+    _unverified = None  # text -> times the client typed it and could not read it back
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -594,19 +638,21 @@ class SessionBrain(Brain):
         stale however recently it arrived (a slow read reports old focus).
         A report without `after_cmd` counts only before any line moved focus.
         Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-        that line ran."""
+        that line ran, unless the client says it had `settled` when it was read
+        (fork: a client reports only changes, so nothing may arrive later)."""
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-            return None
         f = s.state.get("ax_focus")
         if not isinstance(f, dict):
+            return None
+        lag = 0.0 if f.get("settled") is True else FOCUS_REPORT_LAG_S
+        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + lag:
             return None
         after = _cmd_serial(f.get("after_cmd"))
         if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
             return None
-        role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
+        role, title, context, around = (_clean_text(f.get(k)) for k in ("role", "title", "context", "around"))
         if not role:
             return None
         el = {"role": role[:64]}
@@ -614,7 +660,76 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
+        if around and not title:
+            el["ancestor"] = around  # fork: where the nameless control is, as in the element table; no name of its own
         return el
+
+    async def _start_in_app(self, task):
+        """Fork, Drive with scoped pictures: a task that names an installed app starts there (a UI test on
+        its web address), so the window that was in front before is never sent to the model."""
+        from ..skydive import scope
+        from ..skydive.task_apps import PROMPTS, same, same_site
+
+        s, apps = self.executor.s, self.apps
+        url = scope.first_url(task) if self.ui_test is not None else None
+        app = None if url else scope.named_app(task)
+        what = url or app
+        if await apps.raw.wait_first(timeout=5.0) is None:
+            return None  # no frames: _run says so
+        frame = await apps.newest()
+        shown = frame.meta.get("app")
+        if what is None or (app and same(shown, app)):
+            # No name: the app in front is the task's. A macOS prompt lies over that app and is not it.
+            first = shown or (self.frontmost_app() if frame.meta.get("windows") == 0 else None)
+            apps.own(first if (first or "").casefold() not in PROMPTS else None)
+            apps.start()
+            return None
+        self.task = task
+        cmd = parse_line(f"open {quote(what)}")
+        before, now = frame.seq, self.clock.now()
+        timing = ActionTiming(0, 0, cmd.raw, frame.t, now, now, now, now)
+        self.timings.append(timing)
+        await self._dispatch(cmd, timing, apps.view(frame))
+        # A refused line also interrupts, so the failure is read before any stop.
+        if self.killswitch.stopped and not timing.extra.get("error"):
+            return None  # the user's stop: _run ends before it looks at a picture
+        if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
+            code, _, detail = (timing.extra.get("error") or "").partition(": ")
+            detail = f" ({_clean_text(detail)})" if code == "open_failed" and detail else ""
+            return f"could not bring {what} to the front{detail}, so nothing on the screen was looked at"
+        opened, elsewhere = self._opened, False
+
+        def shows(f):
+            nonlocal elsewhere
+            name = f.meta.get("app")
+            if f.seq <= before or not name:
+                return False
+            if url is None:
+                return same(name, app) or same(name, opened)
+            # The page itself has to say so: the browser may still show the one it had, somebody's mail.
+            table = s.elements.latest
+            if table is None or table.app != name or table.frame_seq < f.seq or not table.page:
+                return False
+            right = same_site(table.page.get("url"), url)
+            elsewhere = elsewhere or not right
+            return right
+
+        wait = scope.WAIT_S if url is None else scope.PAGE_WAIT_S
+        shown = await apps.raw.wait_for(shows, wait, poll=0.05)
+        if shown is None:
+            if url is not None:
+                other = "; a different address showed up (another site or port, perhaps a redirect)" if elsewhere else ""
+                return f"{what} did not show within {wait:.0f} s{other}, so nothing on the screen was looked at"
+            return f"{what} did not come to the front, so nothing on the screen was looked at"
+        apps.own(shown.meta["app"])
+        apps.start(shown.seq)
+        apps.raw.drop_before(shown.seq)
+        s.fresh_after = max(s.fresh_after or 0.0, shown.t - 1e-6)
+        return None
+
+    def _scope_to_task(self):
+        super()._scope_to_task()
+        self.executor.s.task_apps = self.apps  # freefall_observe sees no more than the task (session.call)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
@@ -650,7 +765,7 @@ class SessionBrain(Brain):
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
-            if preview and s.sent_cmd_id != cmd_id:
+            if preview and s.sent_cmd_id != s.cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
                 # takes the overlay back instead of leaving it on that target.
@@ -658,7 +773,7 @@ class SessionBrain(Brain):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
-        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
+        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped") or timing.extra.get("replan"):
             # The repeat guard skipped it, or a stop landed while it was gated
             # and it was never sent: the stop or interrupt already in force
             # decides what happens next.
@@ -670,6 +785,11 @@ class SessionBrain(Brain):
             # the model gets the feedback line, nothing was acted on, the run
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
+        if (what := password_refused(error)) is not None and not (
+            what == "unchecked" and self._element_recoveries < MAX_ELEMENT_RECOVERIES
+        ):
+            self._password_field(cmd, frame, what)
+            return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
@@ -678,14 +798,25 @@ class SessionBrain(Brain):
             element_hint = (
                 element_recoverable(error, s.mode, cmd.verb) if timing.extra.get("verdict") != "deny" else None
             )
+            if element_hint is None and timing.extra.get("verdict") != "deny":
+                element_hint = drive_look(error, s.mode)
+                if element_hint and error.startswith(("type_unverified", "type_joined", "caret_unplaced")):
+                    self._unverified = self._unverified or {}
+                    text = cmd.args.get("text", "")
+                    self._unverified[text] = self._unverified.get(text, 0) + 1
+                    if self._unverified[text] >= MAX_UNVERIFIED_TYPES:
+                        self.killswitch.trigger("the text could not be typed into that field")
+                        return
             if element_hint is not None:
                 if self._element_recoveries >= MAX_ELEMENT_RECOVERIES:
-                    self.killswitch.trigger("command failed or denied")
+                    self.killswitch.trigger(self._did_not_run(cmd, timing))
                     return
                 # Nothing was posted: tell the planner, wait for a fresh frame (its table comes with it)
                 # and let it replan.
                 self._element_recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {element_hint}")
+                code = error.split(":")[0]
+                ran = "ran but is not confirmed" if code.endswith(("_unverified", "_joined")) else "did not run"
+                self.feedback.append(f"{cmd.raw} {ran} ({code}): {element_hint}")
                 self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
                 if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
@@ -699,7 +830,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(self._did_not_run(cmd, timing))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -710,6 +841,50 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def _control(self, cmd) -> str:
+        """The name of the control a line acts on, "" when it has none. Never the text a line types."""
+        el = command_element(cmd) or self._pays(cmd)
+        if el is None and cmd.verb in ("type", "paste", "press"):
+            el = self.client_focus()
+        elif el is None:
+            el = next(iter(self._elements_under(cmd)), None)
+        return (element_name(el) or cmd.label or "")[:80] if el else ""
+
+    def _did_not_run(self, cmd, timing) -> str:
+        """Fork: what the person is told when a refused or failed line ends the task: which control, and why."""
+        from ..skydive.act_first import PAY_REASON, payment_control
+
+        name, reason, error = self._control(cmd), timing.extra.get("reason") or "", timing.extra.get("error")
+        typing = cmd.verb in ("type", "el_type", "paste")
+        if HARD_STOP_SECRET in reason:
+            return SECRET_NAMED.format(field=f'the field "{name}"' if name else "that field")
+        els = [el for el in (self._pays(cmd), command_element(cmd)) if el]
+        if not error and not typing and (reason.startswith(PAY_REASON) or payment_control(els)):
+            return f'{quote(name) if name else "that control"} pays or orders, so it was not pressed. Press it yourself if you want that'
+        line = {"el_type": "typing", "type": "typing", "paste": "pasting"}.get(cmd.verb, cmd.verb.removeprefix("el_"))
+        what = f"{line} {'into ' if typing else ''}{quote(name)}" if name else line if typing else cmd.as_written[:80]
+        return f"{what.strip()} {'failed' if error else 'was refused'}: {_clean_text(str(error or reason)) or 'no reason given'}"
+
+    def _password_field(self, cmd, frame, what):
+        """Fork: the Mac app found a password field where the text would go. The task ends with a plain message; a
+        UI test lists the field for a person and carries on, unless another app keeps the keyboard."""
+        from ..skydive.ui_test import REFUSED_STOP
+
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        if self.ui_test is None or what in ("other_app", "unchecked"):
+            name = self._control(cmd) if what == "named" else ""
+            self.killswitch.trigger(SECRET_NAMED.format(field=f'the field "{name}"') if name else PASSWORD_REFUSED[what])
+            return
+        el = command_element(cmd)
+        if el is None:
+            secure = [e for e in (self.table.elements.values() if self.table else ()) if secure_element(e)]
+            el = secure[0] if len(secure) == 1 else {"role": "AXSecureTextField", "title": "a password field"}
+        self.feedback.append(f"{cmd.as_written} did not run: {self.ui_test.refuse(cmd, el, HARD_STOP_SECRET, frame.jpeg)}.")
+        if self.ui_test.refused.spent():
+            self.killswitch.trigger(REFUSED_STOP)
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
@@ -738,7 +913,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger("the text is too long to type here in one piece")
         return True
 
     async def report(self, timing):

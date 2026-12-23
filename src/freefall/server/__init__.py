@@ -296,9 +296,13 @@ async def serve(host, port, cfg):
             from ..skydive.control_auth import guarded, new_token
 
             control = await asyncio.start_unix_server(guarded(hub, new_token(path)), path)
+        from ..skydive.shots import prune_forever
+
         async with control:
+            pruning = asyncio.create_task(prune_forever())  # fork: old run folders of ours (skydive/shots.py)
             try:
                 await asyncio.Future()
             finally:
+                pruning.cancel()
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()

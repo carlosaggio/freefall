@@ -2401,7 +2401,9 @@ class SafetyGate:
                 except Exception:
                     ok = False
             if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                # Fork: Drive said yes itself (WireGate.ask); the log must not say the user did.
+                own = v.reason.endswith("(Drive acts first)")
+                v.action, v.reason = "allow", v.reason + ("" if own else " (confirmed by user)")
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":

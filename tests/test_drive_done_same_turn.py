@@ -11,7 +11,7 @@ import asyncio
 import pytest
 
 from freefall.brain.prompt import DRIVE_HINT
-from freefall.skydive.done_check import claims, confirms, numbers
+from freefall.skydive.done_check import claims, values
 
 from brain_host import as_brain_host
 from test_background_recovery import planner
@@ -21,21 +21,14 @@ from test_step_shots import jpeg
 
 # ------------------------------------------------------------------ the rule
 def test_claims_are_the_numbers_the_answer_adds():
-    assert claims("12 × 7 = 84", "In Calculator compute 12*7") == {"84"}
-    assert claims("The result is 1,234.5", "add 1000 and 234.5") == {"12345"}
-    assert claims("Done: the Dock hides again", "hide the dock") == set()
-    assert claims("3 + 4 = 7", "add 3 and 4") == set()  # one digit: too common on screen to check
-    assert numbers("12 x 7") == {"12", "7"}
+    def new(summary, task):
+        return [c[0] for c in claims(summary, task)]
 
-
-def test_confirms():
-    display = [{"role": "AXStaticText", "value": "84"}, {"role": "AXButton", "title": "7"}]
-    assert confirms("12 × 7 = 84", "compute 12*7", display) is True
-    assert confirms("12 × 7 = 85", "compute 12*7", display) is False
-    assert confirms("all set", "compute 12*7", display) is None  # nothing claimed
-    assert confirms("= 84", "compute 12*7", None) is None  # no table
-    assert confirms("= 84", "compute 12*7", [{"role": "AXButton", "title": "Clear"}]) is None  # no text with numbers
-    assert confirms("1,234", "x", [{"role": "AXStaticText", "value": "1.234"}]) is True  # locale separators
+    assert new("12 × 7 = 84", "In Calculator compute 12*7") == ["84"]
+    assert new("The result is 1,234.5", "add 1000 and 234.5") == ["1,234.5"]
+    assert new("Done: the Dock hides again", "hide the dock") == []
+    assert new("3 + 4 = 7", "add 3 and 4") == []  # one digit: too common on screen to check
+    assert values("12 x 7") == {"12", "7"}
 
 
 def test_the_drive_hint_asks_for_done_in_the_same_turn():
@@ -125,4 +118,4 @@ def test_a_contradicted_answer_gets_one_more_turn(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 2
-    assert "does not show that answer" in seen[1][1]
+    assert "the app has not shown 84 in this task" in seen[1][1]

@@ -271,10 +271,17 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// Fork, Drive's scoped table: part of the web page, not of the browser around it.
+    public var web: Bool?
+    /// Fork, Drive's scoped table: where a web page's link leads (`AXPage.address`).
+    public var url: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
+                web: Bool? = nil, url: String? = nil) {
         self.n = n
+        self.web = web
+        self.url = url
         self.layer = layer
         self.enabled = enabled
         self.help = help
@@ -320,13 +327,45 @@ public struct AXElements: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]?
     public var truncated: Bool?
     public var unchanged: Bool?
-    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil) {
+    /// Fork: the app the elements are in and, when its window shows a web page, that page.
+    public var app: String?
+    public var page: AXPage?
+    /// Fork: the text of each macOS prompt on the screen, "" when it cannot be read; nil for none.
+    public var prompts: [String]?
+    public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil,
+                app: String? = nil, page: AXPage? = nil, prompts: [String]? = nil) {
+        self.prompts = prompts
         self.table = table
         frame_seq = frameSeq
         self.frame = frame
         self.elements = elements
         self.truncated = truncated
         self.unchanged = unchanged
+        self.app = app
+        self.page = page
+    }
+}
+
+/// Fork: the web page in the front window, for the brain's page checklist. The address never carries a
+/// user name, password or query: a query becomes a short digest (`?~1a2b3c4d`), enough to tell two pages apart.
+public struct AXPage: Codable, Equatable, Sendable {
+    public var url: String
+    public var title: String?
+    public init(url: String, title: String?) {
+        self.url = url
+        self.title = title
+    }
+
+    /// `digest`: the first 8 hex digits of a SHA-256.
+    public static func address(_ raw: String, digest: (String) -> String) -> String? {
+        guard let c = URLComponents(string: raw), let scheme = c.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else { return nil }
+        var out = scheme + "://" + (c.host ?? "")
+        if let port = c.port { out += ":\(port)" }
+        out += c.percentEncodedPath
+        if let q = c.percentEncodedQuery, !q.isEmpty { out += "?~" + digest(q) }
+        // `#/orders` is a page of a single-page app; anything after a `?` in it may hold a token.
+        if let f = c.percentEncodedFragment, f.hasPrefix("/") || f.hasPrefix("!/") { out += "#" + (f.split(separator: "?").first.map(String.init) ?? "") }
+        return out.count <= 300 ? out : String(out.prefix(300))
     }
 }
 
@@ -421,8 +460,12 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var role: String
         public var title: String
         public var context: String?
+        /// Fork: for a control without a name (`title` ""), the nearest named part it is in. Never its name.
+        public var around: String? = nil
         /// cmd_id of the last command the client had run when it read this focus.
         public var after_cmd: String?
+        /// Fork: true when that command had time to move the focus before this was read (ClientSession.focusSettles).
+        public var settled: Bool? = nil
     }
     public var held: [String]
     public var frontmost_app: String?
@@ -435,12 +478,12 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+                focusContext: String? = nil, focusAround: String? = nil, focusAfterCmd: String? = nil, focusSettled: Bool = false) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
         let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
+        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, around: focusAround.flatMap { $0.isEmpty ? nil : $0 }, after_cmd: focusAfterCmd, settled: focusSettled ? true : nil) }
     }
 }
 
@@ -461,8 +504,11 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// Fork, Drive's scoped capture (`capture.scoped`): the app whose window the frame shows. With
+    /// `windows` 0 the frame is black: no window is known.
+    public var app: String?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, app: String? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -472,6 +518,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.app = app
     }
 }
 
@@ -549,6 +596,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// refuse with `ax_focus_failed` rather than click or type at the
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
+    /// Fork: the text of the one macOS prompt this line may answer.
+    public var prompt: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID

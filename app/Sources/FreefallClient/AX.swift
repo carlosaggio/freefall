@@ -11,6 +11,13 @@ public struct AXNode: CustomStringConvertible {
     public static func application(pid: pid_t) -> AXNode { AXNode(AXUIElementCreateApplication(pid)) }
     public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
 
+    /// Reads with an answer awaited at most a quarter of a second (macOS waits 6 by default), then as before.
+    func timed<T>(_ read: (AXNode) -> T) -> T {
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        defer { AXUIElementSetMessagingTimeout(element, 0) }
+        return read(self)
+    }
+
     public func attr(_ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -95,6 +102,8 @@ public struct AXNode: CustomStringConvertible {
         var settable = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
+
+    public func performing(_ action: String) -> AXError { AXUIElementPerformAction(element, action as CFString) }
 
     @discardableResult
     public func perform(_ action: String) -> Bool {

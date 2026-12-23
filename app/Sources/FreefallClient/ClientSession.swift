@@ -31,6 +31,9 @@ public struct SessionConfig {
     /// with each frame, so the planner can act on `press #N` instead of guessing pixels (Skydive-like
     /// accessibility-first). Only what the screen already shows: the brain drops elements outside the
     /// frame, and secure fields are never listed.
+    /// Fork (carlos/drive-privacy-typing-uitest): Drive never sends the whole display. Frames, element
+    /// tables and AX answers show only the front window of the app in front (DriveScope).
+    public var scopesToFront: Bool { mode == .drive && captureMode == .screen }
     public var readsFrontElements: Bool { targetApp == nil && mode == .drive && captureMode == .screen }
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
@@ -181,9 +184,17 @@ public final class ClientSession {
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
-    var lastFocus: (role: String, title: String, context: String)?
+    var lastFocus: AXSearch.Focus?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
+    var lastRanAt = -1e6, lastRanOpens = false  // when, and whether it opened something
+    var lastFocusSettled = false
+    var focusBefore: AXSearch.Focus??  // what had the focus before the last line that acts; nil: not known
+    /// Fork: an app has moved the focus this long after a key or click. When it is what it was before the line, or an
+    /// app was opened, the move may be still to come.
+    static func focusSettled(since: Double, opens: Bool, moved: Bool) -> Bool { since >= 1.2 || (since >= 0.3 && moved && !opens) }
+    /// Replaceable in tests.
+    var readFocus: (() -> AXSearch.Focus?)?
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
@@ -218,6 +229,11 @@ public final class ClientSession {
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        if config.scopesToFront {
+            executor.preferredInstance = { FrontScope.shared.latest(of: $0) }
+            executor.strangeFront = { FrontScope.shared.front().map(FrontScope.shared.strange) ?? false }
+            executor.offScope = { planned, seen, pointer in FrontScope.shared.offScope(planned, seen: seen, pointer: pointer) }
+        }
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
@@ -269,9 +285,13 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("draw")
-            if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
+            // Drive's scoped frames never hold Freefall's own windows, drawings and answer card included.
+            if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate && !config.scopesToFront { c.append("draw.visible") }
         }
         if config.readsFrontElements { c.append("ax.elements.front") }
+        if config.scopesToFront { c.append("capture.scoped") }
+        // No text goes to a password field (TextTarget.swift), no line answers a macOS prompt unasked (SystemPrompt.swift).
+        if config.mode == .drive { c += ["type.checked", "prompts.checked"] }
         return c
     }
 
@@ -469,6 +489,7 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
+    var scopedTask: String?  // the task FrontScope follows
     var appObservers: [NSObjectProtocol] = []
 
     /// Private mode: when the target app launches (or relaunches) after the
@@ -495,6 +516,7 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
+        o.scopesToFront = config.scopesToFront
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
         return o
@@ -657,12 +679,16 @@ public final class ClientSession {
         // `app` is ignored.
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
+        let scoped = config.scopesToFront
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
-            let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
-            let wins = AXSearch.windowRects(of: app, mapping: mapping)
+            // Drive answers only about the window its frames show, whatever app the query names.
+            let app = scoped ? AXSearch.scopedApp() : AXSearch.app(target: target, bound: bound)
+            let (name, els) = AXSearch.elements(of: app, mapping: mapping, frontWindowOnly: scoped,
+                                                shown: scoped ? FrontScope.shared.plan().plan.shown : nil)
+            let wins = !scoped ? AXSearch.windowRects(of: app, mapping: mapping)
+                : mapping.map { CaptureSource.maskRects(windows: app == nil ? [] : FrontScope.shared.plan().plan.shown.map { ($0.x, $0.y, $0.w, $0.h) }, mapping: $0) } ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
@@ -716,10 +742,16 @@ public final class ClientSession {
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
+        if let seen = f.shown { shownIn[f.seq] = seen }
+        if shownIn.count > 64, let oldest = shownIn.keys.min() { shownIn[oldest] = nil }
         latest = f.mapping
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
+
+    /// Drive's scoped capture: the windows each recent frame showed. A click or scroll planned on a frame
+    /// lands only on one of them (Executor.offScope).
+    var shownIn: [UInt32: Set<Int>] = [:]
 
     // MARK: element tables (ax.elements)
 
@@ -745,18 +777,31 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
-        let front = target == nil  // Drive's front table: the window the user works in
+        let scoped = config.scopesToFront
+        let front = target == nil || scoped  // Drive's front table: the window the user works in
         axWork.async { [weak self] in
             let t0 = Date()
-            let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontWindowOnly: front)
+            var app = AXSearch.app(target: target, bound: bound)
+            // Only the app the frames show: a target app behind another one has no table.
+            if scoped, app?.processIdentifier != AXSearch.scopedApp()?.processIdentifier { app = target == nil ? AXSearch.scopedApp() : nil }
+            var (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontWindowOnly: front,
+                                                                shown: scoped ? FrontScope.shared.plan().plan.shown : nil)
+            var page: AXPage?
+            if scoped {
+                page = app.flatMap { WebPage.current(pid: $0.processIdentifier) }
+                // Another app or window came forward while this one was read: say nothing about it.
+                if app?.processIdentifier != AXSearch.scopedApp()?.processIdentifier { (entries, truncated, page) = ([], false, nil) }
+            }
+            let name = scoped ? app?.localizedName : nil
+            let prompts = scoped ? SystemPrompt.shown() : []
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, app: name, page: page,
+                                  prompts: prompts.isEmpty ? nil : prompts)
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -765,17 +810,22 @@ public final class ClientSession {
         }
     }
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
+    /// The app and page of the last table sent: a page can change while its elements read the same.
+    var lastPage: (app: String?, page: AXPage?)?
+
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool,
+                      app: String? = nil, page: AXPage? = nil, prompts: [String]? = nil) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+        if let last = lastTable, last.size == size, lastPage.map({ $0.app == app && $0.page == page }) ?? true, ElementOrdering.sameTable(last.entries, entries) {
+            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true, prompts: prompts))
             return
         }
         let id = tables.add(entries)
         lastTable = (id, entries, size)
+        lastPage = (app, page)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
-                                              truncated: truncated ? true : nil))
+                                              truncated: truncated ? true : nil, app: app, page: page, prompts: prompts))
     }
 
     /// The label the overlay shows for the brain's `label`. "Listening" is
@@ -840,6 +890,25 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// Reads the focus off the main thread; `then` runs when it is in `lastFocus`.
+    func refreshFocus(then: (() -> Void)? = nil) {
+        guard readFocus != nil || AXPermission.trusted, !readingFocus else { return }
+        readingFocus = true
+        let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+        let read = readFocus ?? { AXSearch.focus(of: app) }
+        let after = lastRanCmd, since = clock.now() - lastRanAt, opens = lastRanOpens, before = focusBefore
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let f = read()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let moved = before.map { was in f.map { now in was.map { $0 != now } ?? true } ?? (was != nil) } ?? false
+                let settled = Self.focusSettled(since: since, opens: opens, moved: moved)
+                (self.lastFocus, self.lastFocusAfter, self.lastFocusSettled, self.readingFocus) = (f, after, settled, false)
+                then?()
+            }
+        }
+    }
+
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
         let front = Apps.frontmost
@@ -855,23 +924,11 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
-            readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
-                DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
-                }
-            }
-        }
+        refreshFocus()
         let focus = lastFocus
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
-                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context, focusAround: focus?.around,
+                            focusAfterCmd: lastFocusAfter, focusSettled: lastFocusSettled)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
@@ -928,6 +985,13 @@ public final class ClientSession {
                 let fresh = c.cmds.filter { cmd in
                     if seenCmds.take(cmd.cmd_id) { return true }
                     events.log("cmd \(cmd.cmd_id): delivered again, not run")
+                    // Fork: nothing more will come for an id that is done. Say so at once: a brain that
+                    // sent a new line under an old id waited half a minute for it.
+                    if inFlight?.cmd_id != cmd.cmd_id, !queue.contains(where: { $0.cmd_id == cmd.cmd_id }) {
+                        send(EventType.commandResults, CommandResults(results: [
+                            commandResult(cmd, ExecOutcome(ok: false, error: Self.repeated, via: "none")),
+                        ]))
+                    }
                     return false
                 }
                 queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
@@ -952,6 +1016,7 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if config.scopesToFront { followTask(t) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -993,6 +1058,16 @@ public final class ClientSession {
             }
         default:
             events.log("unhandled event \(env.type)")
+        }
+    }
+
+    /// Fork: which process of each app Drive's pictures and lines stay in, from a task's start to its end.
+    func followTask(_ t: TaskUpdated) {
+        if ["done", "stopped"].contains(t.state) {
+            if scopedTask == t.task_id { FrontScope.shared.endTask() }
+        } else if t.state == "active", scopedTask != t.task_id {
+            scopedTask = t.task_id
+            FrontScope.shared.newTask()
         }
     }
 
@@ -1251,7 +1326,11 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        // Fork: a scroll in Drive needs no unchanged picture under the pointer (a page that loads or moves
+        // while the brain plans); the executor checks it still lands in a window that picture showed.
+        let checksWindow: Bool = { if case .scroll = command { return config.scopesToFront } else { return false } }()
+        let seen = config.scopesToFront ? cmd.frame_seq.flatMap { shownIn[$0] } : nil
+        if !readsItsFrame, !checksWindow, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
@@ -1283,7 +1362,13 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.seenWindows = seen
+            backend.stopRequested = { self.generation != ticket }
+            defer { backend.stopRequested = { false } }
+            backend.allowedPrompt = cmd.prompt
+            defer { backend.allowedPrompt = nil }
             let out = backend.execute(command, mapping: mapping)
+            if out.ok, command.isMutating, self.config.scopesToFront { FrontScope.shared.used() }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1302,14 +1387,21 @@ public final class ClientSession {
             return
         }
         let mapping = latest
+        let seen = config.scopesToFront ? shownIn[shownIn.keys.max() ?? 0] : nil
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.seenWindows = seen
+            backend.stopRequested = { self.generation != ticket }
+            defer { backend.stopRequested = { false } }
+            backend.allowedPrompt = cmd.prompt
+            defer { backend.allowedPrompt = nil }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            if out.ok, command.isMutating, self.config.scopesToFront { FrontScope.shared.used() }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
@@ -1331,11 +1423,25 @@ public final class ClientSession {
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
     }
 
+    static let repeated = "duplicate_command: delivered again, not run"
+
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
         busy = !queue.isEmpty
+        if CommandParser.parse(cmd.line)?.command?.isMutating != false {
+            focusBefore = lastFocusSettled && lastFocusAfter == lastRanCmd ? .some(lastFocus) : nil
+            (lastRanAt, lastRanOpens) = (clock.now(), cmd.line.lowercased().hasPrefix("open"))
+        }
         lastRanCmd = cmd.cmd_id
+        // Fork: the brain asks what has the focus before a Space or Return. The report used to go out before it could
+        // be trusted, and never again while nothing changed: read once more as soon as the focus has settled.
+        for wait in [0.31, 1.21] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, self.lastRanCmd == cmd.cmd_id, !self.lastFocusSettled || self.lastFocusAfter != cmd.cmd_id else { return }
+                self.refreshFocus { self.publishState(force: true) }
+            }
+        }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so

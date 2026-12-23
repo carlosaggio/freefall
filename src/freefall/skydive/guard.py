@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..commands import element_name
+from ..commands import element_name, element_names, quote, usable_name
 
 LIMITS = {"sensitive": 5.0, "standard": 10.0, "controller": 16.0}
 
@@ -32,8 +32,18 @@ NO_CHANGE_CLICK = (
     "Do not repeat the click or assume it worked."
 )
 TARGET_CHANGED = "the target changed after approval; ask again"
+# Drive (carlos/drive-privacy-typing-uitest): the same refusal is a look-again, not the end of the task.
+TARGET_CHANGED_REPLAN = (
+    "the screen changed and something else is at that place now. Look at this turn's screenshot and Elements "
+    "list, find the control again and use its new number or position"
+)
+MAX_TARGET_CHANGES = 3  # refusals of that kind in a row before Drive stops
+SCROLL_ENDS = "it already scrolled nothing twice, so the page ends there (or that area does not scroll). Go on"
+USER_APPROVED = "(confirmed by user)"
+DRIVE_APPROVED = "(Drive acts first)"
 TAKEOVER = "you took control of the pointer"
 FRONT_TAKEOVER = "user took over: another app came to the front while I was planning"
+SECRET_WAIT_S = 2.0  # longer than server/dispatch.FOCUS_REPORT_LAG_S
 FOCUS_WAIT_S = 1.0  # how long Return or Space waits for the client to name the focused field
 PATH_TEXT = __import__("re").compile(r"[~/][^\n\r\t]{0,400}")
 RETRY_SPENT = "no visible change after one retry"
@@ -45,14 +55,60 @@ DRIVE_FORWARD = (
 )
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
 # password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
-# returns it (carlos/drive-10x: Drive answers macOS permission prompts, like Skydive).
+# returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).
 HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
 HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
+HARD_STOP_TEXT = (
+    "the task gives this text for a password, code or card field. Freefall never types credentials, into any field. "
+    "Type it yourself, then tell me to continue"
+)
+# The Mac app looks at the real focus right before it types (capability `type.checked`) and posts nothing that would
+# reach a password field: `password_field`, `password_field: <what>`. What the person is told.
+_YOURS = "Type the password yourself, then tell me to continue"
+PASSWORD_REFUSED = {
+    "": f"a password field has the focus, so nothing was typed. {_YOURS}",
+    "named": "the field with the focus is named as a password, code or card field, so nothing was typed. Fill it in yourself, "
+    "then tell me to continue",
+    "partly": f"the focus moved to a password field while I was typing, so the rest was not typed. {_YOURS}",
+    "secure_input": "the app in front has secure keyboard entry on (a password field, or a setting of that app), so nothing "
+    f"was typed. {_YOURS}, or switch that setting off",
+    "other_app": "another app has secure keyboard entry on (perhaps an open password prompt), so nothing was typed. "
+    "Close that prompt, then tell me to continue",
+    "unchecked": "the page has a password field and it could not be told which field has the focus, so nothing was typed. "
+    "Click the field the text is for, then tell me to continue",
+}
+SECRET_NAMED = "{field} is a password, code or card field, so nothing was typed. Fill it in yourself, then tell me to continue"
+FOCUS_FIRST = (
+    "the page has a password field and no field is known to have the focus, so nothing was typed. Press the field the "
+    "text is for (press #N), then type. Never a password"
+)
+# Holds of a page's picture that rarely end by themselves: Drive gives up after PAGE_HOLD_S, not frames_held_max_s.
+PAGE_HOLDS = ("web page could not be checked", "web page is too large")
+PAGE_HOLD_S = 3.0  # the Mac app reports a hold after 2 s
+PAGE_HELD = "this page may hold a password field that cannot be hidden, so its picture was not sent"
+
+
+def password_refused(error: str | None) -> str | None:
+    """What the client found when it refused to type (a key of PASSWORD_REFUSED), or None for any other answer."""
+    code, _, what = (error or "").partition(":")
+    return None if code != "password_field" else what.strip() if what.strip() in PASSWORD_REFUSED else ""
+
+
 SYSTEM_PROMPT_APPS = frozenset(
     {"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow", "tccd", "universalAccessAuthWarn"}
 )
 _TYPING = frozenset({"type", "el_type", "paste"})
+# What a field is called that takes a credential. The Mac app has the same list (TextTarget.swift). Closed: a wrong
+# answer here only asks the person to type that field.
 SECRET_FIELD = __import__("re").compile(
+    r"pass(?:word|code|phrase)(?! ?hint)|passwort|mot de passe|\bsenha\b|kata ?sandi|contrase|^(?![\s\S]*\b(?:postal|zip)\b)[\s\S]*\bpin\b|one[- ]time"
+    r"|\b(?:authentication|sms|log ?in|confirmation|access|6[- ]digit|two[- ]factor) code|verification code|security code|enter the code|kode verifikasi"
+    r"|\b2fa\b|\botp\b|\bcvv2?\b|\bcvc\b|card number(?! of \w+s\b)|\bcard no\b|credit card|debit card|nomor kartu|\bapi key\b"
+    r"|private key|seed phrase|recovery (?:key|phrase|code)",
+    __import__("re").I,
+)
+# The same for a line that types: `type "my password is x"`. A message may speak of a confirmation code or a card.
+SECRET_LINE = __import__("re").compile(
     r"pass(?:word|code|phrase)|kata ?sandi|contrase|\bpin\b|one[- ]time|verification code|security code|\b2fa\b|\botp\b"
     r"|\bcvv\b|\bcvc\b|card number|private key|seed phrase|recovery (?:key|phrase|code)",
     __import__("re").I,
@@ -111,6 +167,11 @@ def app_of(opened: str | None) -> str | None:
     if "://" in t or t.startswith(("mailto:", "tel:")):
         return None
     return "Finder" if t.startswith(("/", "~")) else t
+
+
+def approved(reason: str) -> bool:
+    """A line the gate asked about and that got a yes, from the user or from Drive (act_first.py)."""
+    return USER_APPROVED in reason or DRIVE_APPROVED in reason
 
 
 def no_change_hint(line: str, click: bool) -> str:
@@ -204,3 +265,58 @@ class RetryBudget:
 
     def allows(self, line: str) -> bool:
         return self.no_change.get(line, 0) < 2
+
+
+SECRET_BEFORE = (
+    "a password control was used just before, and it is not known that an ordinary field has the focus. Freefall "
+    "never types credentials. If this text is for another field, focus that field first, then type"
+)
+
+
+def enters_text(cmd) -> bool:
+    """A line that types or pastes: not a shortcut, Return, Tab or an arrow."""
+    if cmd.verb in _TYPING:
+        return True
+    if cmd.verb not in ("press", "hold"):
+        return False
+    keys = [str(k).lower() for k in cmd.args.get("keys") or [cmd.args.get("key")]]
+    if {"cmd", "ctrl", "control"} & set(keys[:-1]):
+        return keys[-1] == "v"
+    return len(keys[-1]) == 1 or keys[-1] == "space"
+
+
+# A control the app gives no usable name for (run 20261223-095330 placed three orders with a button whose text was only
+# in its picture): it is never pressed before the planner writes what it says.
+NAME_IT = (
+    "{what} has no name in the Elements list, so it was not pressed. Read it in the picture and write what it says, "
+    "for an icon what it does: {how}. Its colour or place is not enough"
+)
+NAME_REVIEW = (
+    "{what} has no name in the Elements list and this page takes a payment or an order, so it was not pressed: here one "
+    "that may be the last step has to stand in the task. Go on another way, or say what is left"
+)
+MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run
+_SENDS = __import__("re").compile(
+    r"\b(?:send|enviar|kirim|envoyer|senden|invia|verzenden|reply|post|publish|submit|forward|share|trash|discard|transfer"
+    r"|confirm|approve|uninstall)\b",
+    __import__("re").I,
+)
+
+
+def acts_for_good(name: str, url: str | None = None) -> bool:
+    """A control of this name sends, deletes, orders, signs in or the like: never pressed by number alone."""
+    from .ui_test import by_hand
+
+    return bool(name) and (bool(_SENDS.search(name)) or by_hand(name, url))
+
+
+def label_missing(el: dict, refused: int) -> str | None:
+    """Why `press #N` without a label must not run on this control, or None. `refused`: how many were
+    refused in a row before it. A control without a name has no label to write. After MAX_BARE refusals the
+    number alone will do for one press, except for a control that sends, deletes, orders, signs in and the like."""
+    name = usable_name(el)
+    if not name:
+        return None  # NAME_IT asks for that
+    if refused >= MAX_BARE and not any(acts_for_good(t, el.get("url")) for t in element_names(el)):
+        return None
+    return f"a press needs the control's name: press #N {quote(name[:60])} if that is the one you mean"

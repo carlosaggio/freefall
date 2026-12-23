@@ -37,9 +37,14 @@ from ..commands import (
     command_element,
     coordinate_space,
     element_name,
+    element_names,
     element_describe,
+    element_role,
     parse_line,
     quote,
+    says_nothing,
+    tells,
+    usable_name,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -103,6 +108,7 @@ RETARGET_POLL_S = 0.05
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
+SAME_PLACE_PX = 4  # a control this far from where it was is the same one
 OPEN_SETTLE_S = 1.5
 BRING_FORWARD = re.compile(r"\b(bring|brought|switch|move)\b.{0,40}\b(front|forward|foreground)\b|\bbehind\b", re.I)
 BACKGROUND_ACT = (
@@ -110,6 +116,7 @@ BACKGROUND_ACT = (
     "keys and typing go to it. Do the task with the keyboard (type, press) or with element ids, then write done."
 )  # fork: the longest a line after a successful `open` waits for the screen to change
 REFUSED_STUCK = "every line was refused"
+SOME_PAGES = "done_some_pages"  # Fork: a UI test that ended with known pages unopened: no failure, no plain "done"
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -215,6 +222,10 @@ class BrainConfig:
     # The model sees its own drawings in the screenshots (the client lets
     # the drawing layer into capture). The prompt says which marks are its own.
     draw_visible: bool = False
+    # Fork: frames show only the front window of the app in front (capability `capture.scoped`).
+    scoped: bool = False
+    # Fork: the client itself keeps text out of password fields (capability `type.checked`), so nothing is guessed here.
+    typing_checked: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
@@ -321,6 +332,12 @@ GLOBAL_COMBOS = {
 SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
 
 
+def sentences(*parts: str | None) -> str:
+    """The parts as sentences of one text."""
+    found = [t.strip() for t in parts if t and t.strip()]
+    return " ".join([p if p[-1] in ".!?" else p + "." for p in found[:-1]] + found[-1:])
+
+
 def chord_keys(keys: list[str]) -> set[str]:
     """The keys of a chord as compared: right-hand modifiers as left, fn and
     globe dropped (only control, cmd, option, shift and the main key count)."""
@@ -354,6 +371,32 @@ def guard_forward_turns():
     return DRIVE_FORWARD_TURNS
 
 
+def _inside(a: dict, b: dict) -> bool:
+    """`a`, by its middle, lies in `b`."""
+    return (
+        b["x"] <= a["x"] + a["w"] / 2 < b["x"] + b["w"]
+        and b["y"] <= a["y"] + a["h"] / 2 < b["y"] + b["h"]
+        and a["w"] * a["h"] <= b["w"] * b["h"]
+    )
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    """The same control: its place, or its kind when the client's focus report gives no place."""
+    if "x" not in a or "x" not in b:
+        return a.get("role") == b.get("role")
+    return all(abs(a[k] - b[k]) <= SAME_PLACE_PX for k in ("x", "y", "w", "h"))
+
+
+def secure_element(el: dict | None) -> bool:
+    return bool(el) and "secure" in f"{el.get('role')} {el.get('subrole') or ''}".lower()
+
+
+def scope_wait_s():
+    from ..skydive import scope
+
+    return max(scope.WAIT_S, scope.PAGE_WAIT_S)
+
+
 def guard_app_of(opened):
     from ..skydive.guard import app_of
 
@@ -362,9 +405,9 @@ def guard_app_of(opened):
 
 def in_front(app: str, front: str) -> bool:
     """Fork: strict form of same_app for Drive's bring-forward (no Finder wildcard)."""
-    a = app.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a)
+    from ..skydive.task_apps import same
+
+    return same(front, app)
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -571,6 +614,13 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._nameless = 0  # Drive: lines in a row that would have pressed a control nobody named
+        self._called: tuple | None = None  # (control, label) of the `focus #N "label"` that ran last, for one key
+        self._bare = 0  # Drive: `press #N` lines without a label refused in a row
+        self._said: list[tuple] = []  # (page, place, label) the planner wrote for controls without a name
+        self._page: tuple = (None, None, "")  # app, address and title of this turn's table
+        self._secret: dict | None = None  # the last control pressed or focused that is named after a credential
+        self._unowned: list = []  # element tables nothing says yet whose they are
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -583,6 +633,13 @@ class Brain:
 
         self.ax_policy = AxFirstPolicy()
         self.retry = RetryBudget()
+        # Fork (skydive/send_once.py): a Send never fires twice in one task.
+        from ..skydive.send_once import SendOnce
+
+        self.sends = SendOnce()
+        self._send_t: float | None = None  # when a Send ran: the next picture shows what came of it
+        self._unsure_t: float | None = None  # when a typed text came back unconfirmed: no Send before a new look
+        self._target_changes = 0  # Drive: clicks refused in a row because their target changed
         self.takeover = (
             TakeoverGuard(cursor, self.cfg.takeover_mode)
             if cursor is not None and self.cfg.takeover_mode and not self.cfg.dry_run
@@ -593,12 +650,24 @@ class Brain:
         # Fork (skydive/shots.py): step screenshots saved to disk for UI testing, when the task asks.
         self.shots = None
         self._shot_tasks: list[asyncio.Task] = []
-        self._local_done_refused = False  # Drive: the screen's text contradicted a done answer once
+        self.ui_test = None  # Fork: skydive/ui_test.UITest of a ui-test job
+        self.prompts_left: dict[str, None] = {}  # Fork: who asks in the macOS prompts that are not this task's
+        self._prompt_tries = 0
+        self._forwarded: set[str] = set()
+        self._prompts_seen: list[str] = []  # the texts of the macOS prompts on the screen when this turn was planned
+        self._askers: set[str] = set()  # the programs whose prompts were on the screen in this run
+        from ..skydive.done_check import Seen
+
+        self.seen = Seen()  # Drive: the numbers this task's apps showed
+        self._pictured = False  # the planner had a picture of the screen this turn
+        self._local_done_refused = False  # Drive: a done answer was not shown on screen once
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
         self._drive_forwards = 0  # Drive: times this task the brain brought the app forward itself
         self._front_at_plan: str | None = None  # the frontmost app when this turn's planning began
         self._front_checked = True  # the first action of the turn compared it already
+        self._last_own: str | None = None  # the task's app a turn last started on
+        self.apps = None  # Fork: skydive/task_apps.TaskApps, Drive with scoped pictures only
         self._ran: list[Command] = []  # lines sent this run, in order (fork: Go to Folder rule)
         # Fork (skydive/remote.py): a locked or asleep screen ends the run; progress lines for a remote caller.
         self.screen_locked: Callable[[], bool | None] | None = None
@@ -1435,6 +1504,36 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if self.ui_test is not None and not self.cfg.dry_run and cmd.verb in MUTATING:
+            # Fork: a control this UI test was refused stays refused by every route, before the gate.
+            els, on = self._elements_under(cmd), self._on_focus() or [None]
+            focus = on[0]
+            known, unclear = next(
+                (r for f in on if (r := self.ui_test.refused.reaches(cmd, els, f, self.ui_test.checklist.current))[0]),
+                self.ui_test.refused.reaches(cmd, els, focus, self.ui_test.checklist.current),
+            )
+            if known is None and not unclear and self.table is not None:
+                pay = self.ui_test.refused.may_submit(cmd, focus, [n for e in self.table.elements.values() for n in self._as_named(e)])
+                if pay is not None:
+                    if assessment is not None:
+                        assessment.cancel()
+                    await self.gate.finalize(cmd, Verdict("deny", "Return may submit an order in this UI test"))
+                    self._carry_on_refused(cmd, timing, self.ui_test.refuse(cmd, pay, "Return in a field may press it", frame.jpeg))
+                    return
+            if known is not None or unclear:
+                if assessment is not None:
+                    assessment.cancel()
+                await self.gate.finalize(cmd, Verdict("deny", "refused earlier in this UI test"))
+                self._carry_on_refused(cmd, timing, self.ui_test.refused_again(known))
+                return
+        if await self._after_secret(cmd) and self._hard_stop(cmd, plan) is None:
+            from ..skydive.guard import SECRET_BEFORE
+
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", SECRET_BEFORE))
+            self._look_again(cmd, timing, SECRET_BEFORE, "typing after a password control")
+            return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -1468,7 +1567,7 @@ class Brain:
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
-        hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
+        hold_at = self._hold_points.get(id(cmd)) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
         if mouse and cmd.verb == "hold" and hold_at is None:
             # With no known point, a refused release could not move back to
@@ -1485,7 +1584,20 @@ class Brain:
             elif why:
                 checked = Verdict("deny", why)
                 self.feedback.append(f"{cmd.as_written} did not run: {why}. Leave it for Carlos and carry on, or write done.")
+            elif checked.action != "deny":
+                pay, told = await self._presses(cmd)
+                if pay is not None:
+                    from ..skydive.act_first import PAY_REASON
+
+                    # Fork: an ordering or paying control always asks in Drive, however harmless it was scored.
+                    checked = Verdict("confirm", f"{PAY_REASON} {element_describe(pay)}", checked.risk, checked.decision_ms, checked.backend)
+                elif told:
+                    self._hold_points.pop(id(cmd), None)
+                    await self.gate.finalize(cmd, Verdict("deny", "a control without a name"))
+                    self._look_again(cmd, timing, told, "a control without a name")
+                    return
             verdict = await self._finalize(cmd, checked)
+        self._hold_points.pop(id(cmd), None)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1494,8 +1606,19 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            timing.extra["reason"] = verdict.reason
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
+            if self.ui_test is not None and not self.cfg.dry_run:
+                els = self._elements_under(cmd)
+                if cmd.verb in ("type", "press"):
+                    els += self._on_focus()
+                if self.ui_test.refused.belongs(cmd, verdict.reason, els):
+                    # Fork: the refusal holds; the test lists the control and carries on.
+                    at = self._target_element(cmd)
+                    el = self._pays(cmd) or (self._as_named(at)[-1] if at else els[-1] if els else None)
+                    self._carry_on_refused(cmd, timing, self.ui_test.refuse(cmd, el, verdict.reason, frame.jpeg))
+                    return
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -1514,7 +1637,30 @@ class Brain:
             now = self.frontmost_app()
             if now and now != self._front_at_plan and await self._activate(self._front_at_plan, frame):
                 self._front_checked = True  # Drive brings its app back to the front, Skydive-style
-        if cmd.verb in MUTATING and (why := self._fork_refusal(cmd, verdict)):
+        why = None
+        if self.apps is not None and cmd.verb in MUTATING and cmd.verb != "open" and not self.apps.here():
+            from ..skydive.task_apps import BLACK, OTHER_APP
+
+            if frame.meta.get("withheld") or self.apps.closed_t is not None:
+                self._look_again(cmd, timing, BLACK, "not the task's app")
+                return
+            if not (self.takeover is not None and self.takeover.moved()) and not await self._bring_back():
+                why = OTHER_APP
+        why = why or (self._fork_refusal(cmd, verdict) if cmd.verb in MUTATING else None)
+        from ..skydive import prompts
+
+        if why is None and self.ui_test is not None and self._drive():
+            own = self._own_apps()
+            if (app := prompts.opens_unnamed(cmd, self.task, own, bool(self.ui_test.checklist.pages))) is not None:
+                why = prompts.NOT_NAMED.format(app=app)
+            else:
+                why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
+            timing.extra["revisit"] = why is not None
+        if why:
+            if self.learning is not None:
+                self.learning.unclean()
+            if await self._replans_refusal(cmd, timing, frame, why):
+                return
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             self.confirmed.append(f"{cmd.as_written} (denied: {why})")
@@ -1525,6 +1671,8 @@ class Brain:
             self.killswitch.trigger(why)  # hand back to the user
             return
         self._send_to = None
+        target_el = self._target_element(cmd)
+        sending, send_el = self._sends(cmd, target_el)
         refocus_error = await self._refocus(cmd)
         if self._stopping():
             # Stopped while the gate ran (a decider call, a confirmation):
@@ -1532,6 +1680,8 @@ class Brain:
             self._skip_stopped(cmd, timing, held)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
+        if self.apps is not None and cmd.verb in MUTATING:
+            self.apps.acting(cmd, target_el, self.clock.now())
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
@@ -1575,12 +1725,49 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        if (asked := prompts.text_of(res.error)) is not None:
+            # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
+            if prompts.ours(asked, self.task, self._own_apps()) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
+                res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
+                asked = prompts.text_of(res.error)
+            if asked is not None:
+                await self._at_a_prompt(cmd, timing, frame, asked, res.error.partition(":")[0])
+                return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         timing.extra["changes0"] = changes0
+        if self.cfg.dry_run:
+            pass  # nothing was sent for real
+        else:
+            from ..skydive.send_once import is_chat
+
+            chat = is_chat(self.frontmost_app())
+            if res.error is None and not sending and cmd.verb in MUTATING:
+                self.sends.acted(cmd, target_el, self.frontmost_app())
+            if cmd.verb in ("type", "el_type", "paste"):
+                into = target_el or self.client_focus() or self.sends.field
+                self.sends.typed_text(cmd.args.get("text", ""), into, chat, res.error, self.task, self._shown_now())
+            if sending:
+                self.sends.ran(send_el, res.error)
+                self._send_t = self.clock.now()
+        if res.error is None and cmd.verb in MUTATING:
+            self._target_changes = self._prompt_tries = 0
+        if self.ui_test is not None and res.error is None and cmd.verb in MUTATING:
+            self.ui_test.refused.row = 0
+        if self.ui_test is not None and res.error is None:
+            self.ui_test.ran(cmd, self._elements_under(cmd) or ([send_el] if send_el else []))
+            self.ui_test.checklist.ran(cmd, target_el)
+            if cmd.verb == "note":
+                self.ui_test.note(cmd.args["text"], frame.jpeg)
+        if res.error is None and cmd.verb in MUTATING:
+            self._nameless = 0
+            self._called = (command_element(cmd), cmd.label) if cmd.verb == "el_focus" and cmd.label else None
         if res.error is None:
             self._ran.append(cmd)
+            self.seen.line(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
+        if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
+            self.learning.unclean(res.error is None)
         if self.learning is not None and res.error is None and cmd.verb in MUTATING:
             hit = self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" and "x" in cmd.args else None
             self.learning.acknowledge(cmd, hit)
@@ -1619,8 +1806,12 @@ class Brain:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
+                opener = res.opened_app or guard_app_of(cmd.args["text"])
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                opener = "Finder" if res.opened_kind == "folder" else guard_app_of(self._opened)
+            if self.apps is not None and not (self.takeover is not None and self.takeover.moved()):
+                self.apps.own(opener)
             if self._drive() and (app := guard_app_of(self._opened)) is not None:
                 # Fork: Drive acts on the app in front, so the next line waits until the opened app is.
                 if not await self._wait_front(app, 1.0):
@@ -1633,6 +1824,8 @@ class Brain:
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
+            if res.error.startswith(("type_unverified", "type_joined")):
+                self._unsure_t = self.clock.now()
             self._not_run(cmd)
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
@@ -1689,17 +1882,254 @@ class Brain:
 
         return guard.app_of(self._opened) or self._front_at_plan
 
+    def _pays(self, cmd: Command) -> dict | None:
+        """Fork (Drive): what says that this line orders or pays, or None: any name of the control it presses, the
+        words written in it or, in a job that orders, on what lies at the point, and what the planner called it."""
+        from ..elements import ACTIONABLE
+        from ..skydive.act_first import CONTROL_ROLES, order_control, payment_control, wants_payment
+        from ..skydive.send_once import FIELD_ROLES
+
+        if not self._drive():
+            return None
+        pressed = self._pressed(cmd, wants_payment(self.task or ""))
+        els = [n for e in pressed for n in self._as_named(e, cmd.label)]
+        if cmd.verb in ("click", "double", "el_press", "el_focus", "el_type"):
+            els += self._elements_under(cmd)
+        elif self._keys_press(cmd):
+            els += self._on_focus()
+        words = [(e["label"], e.get("role") or "") for e in els if e.get("said")]
+        # Not a row of a list ("Pay the bill" in Reminders), nor a box to tick.
+        words += [(t, e["role"]) for e in pressed if e["role"] in CONTROL_ROLES or e["role"] not in ACTIONABLE for t in [*element_names(e), *self._written_in(e)]]
+        if cmd.label and not pressed and not any(e.get("role") in FIELD_ROLES for e in els[:1]):
+            words.append((cmd.label, ""))  # the list has nothing there
+        word = next((w for w in words if order_control(*w)), (None,))[0]
+        return payment_control(els) or (word and {"role": "AXButton", **(pressed[0] if pressed else {}), "title": word, "label": word})
+
+    @staticmethod
+    def _keys_press(cmd: Command) -> bool:
+        """Return, Enter or Space of this line presses the control that has the focus."""
+        a = cmd.args
+        if cmd.verb in ("press", "hold"):
+            keys = {str(k).lower() for k in a.get("keys") or [a.get("key")]}
+            return bool(keys & {"return", "enter", "space"}) and not keys & {"cmd", "ctrl", "control"}
+        return cmd.verb == "type" and any(c in str(a.get("text") or "") for c in " \n\r")
+
+    def _pressed(self, cmd: Command, anything: bool = False) -> list[dict]:
+        """Fork: the control of the Elements list this line would press, as the app gives it (none or one).
+        `anything`: a picture, a text or a group will do when no control is there, but not one around controls.
+        `focus #N` and `type #N` are in it: the client clicks a control that does not take the focus."""
+        from ..elements import ACTIONABLE
+        from ..skydive.send_once import FIELD_ROLES
+
+        a, el = cmd.args, command_element(cmd)
+        if cmd.verb in ("el_press", "el_focus", "el_type"):
+            found = [el] if el else []
+        elif self._keys_press(cmd):
+            focus = self._in_focus()
+            found = [focus] if focus and (focus is not self.sends.field or not usable_name(focus)) else []
+        else:
+            if cmd.verb in ("click", "double") and a.get("button", "left") == "left" and "x" in a:
+                points = [(a["x"], a["y"])]
+            elif cmd.verb == "drag":  # inside one control it is a click
+                points = [(a["x1"], a["y1"]), (a["x2"], a["y2"])]
+            elif cmd.verb == "hold" and a.get("key") == "mouse" and (at := self._hold_points.get(id(cmd)) or self._pointer_at):
+                points = [at]
+            else:
+                return []
+            rows = self.table.elements.values() if self.table is not None else ()
+            over = [e for e in rows if all(e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"] for x, y in points)]
+            controls = [r for r in rows if r.get("role") in ACTIONABLE]
+            found = [e for e in over if e.get("role") in ACTIONABLE or (anything and not any(_inside(r, e) for r in controls))]
+            found = sorted(found, key=lambda e: (e.get("role") not in ACTIONABLE, e["w"] * e["h"]))[:1]
+        return [e for e in found if e.get("role") not in FIELD_ROLES and (anything or e.get("role") in ACTIONABLE)]
+
+    def _written_in(self, el: dict) -> list[str]:
+        """The words the Elements list shows inside this control."""
+        if "x" not in el or self.table is None:
+            return []
+        inside = [
+            e
+            for e in self.table.elements.values()
+            if e.get("role") in ("AXStaticText", "AXHeading", "AXImage") and _inside(e, el)
+        ]
+        return [t for e in inside if (t := usable_name(e) or str(e.get("value") or "").strip()) and not says_nothing(t)]
+
+    async def _presses(self, cmd: Command) -> tuple[dict | None, str | None]:
+        """Fork (Drive): asked right before a line goes out, on everything known about the control it would press:
+        (what orders or pays, else None; what the planner is told when the line must not run).
+
+        A control without a name needs what the planner reads on it; "the blue button" is asked about once more, in a job
+        that orders every time. On a page that takes a payment the task has to name one that may be the last step
+        ("Continue"). Rows, cells, pictures and plain text need no name."""
+        from ..skydive.act_first import MAY_ORDER, pays, wants_payment
+        from ..skydive.guard import NAME_IT, NAME_REVIEW, SECRET_WAIT_S
+
+        self.gate.lands_on = None
+        if not self._drive():
+            return None, None
+        wants, keys = wants_payment(self.task or ""), self._keys_press(cmd)
+        end = asyncio.get_running_loop().time() + SECRET_WAIT_S
+        last = next((c.args for c in reversed(self._ran) if c.verb in MUTATING), {})
+        tabbed = "tab" in last.get("keys", ()) or "\t" in str(last.get("text") or "")
+        unknown = lambda: keys and (tabbed or (wants and self.sends.field is None)) and self.client_focus() is None  # noqa: E731
+        while unknown() and asyncio.get_running_loop().time() < end and not self._stopping():
+            await asyncio.sleep(0.05)
+        if (pay := self._pays(cmd)) is not None or self._releasing:
+            return pay, None
+        els = [{"role": "AXControl"}] if unknown() else [e for e in self._pressed(cmd) if e["role"] not in ("AXRow", "AXCell")]
+        if not els:
+            return None, None
+        el, label = els[0], cmd.label or ""
+        if not label and keys and self._called is not None and _same_place(self._called[0], el):
+            label = self._called[1]
+        rows = self.table.elements if self.table is not None else {}
+        n = next((k for k, e in rows.items() if _same_place(e, el)), None)
+        own = [str(el[k]).strip() for k in ("title", "label", "placeholder", "help") if el.get(k)]
+        own += [v for v in [str(el.get("value") or "").strip()] if re.search(r"[^\W\d_]", v)]  # not the 0 or 1 of a box
+        name = next((t for t in [*own, *self._written_in(el)] if not says_nothing(t)), None)
+        review = self._review()
+        if name is None and label.strip() not in (str(n), el.get("id")):
+            said, asked = (" " + " ".join(re.findall(r"\w+", t.casefold())) + " " for t in (label, self.task or ""))
+            sells = any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values())
+            if tells(label) and (said in asked or not (review and MAY_ORDER.search(label))) or (cmd.label and self._nameless and not (wants or review or sells)):
+                name = label
+        if name is not None:
+            if cmd.verb != "el_type" and (keys or not usable_name(el)):
+                self.gate.lands_on = element_describe({"role": el.get("role"), "title": name})
+            return None, None
+        self._nameless += 1
+        what = f"{element_role(el)} #{n}" if n else f"the {element_role(el)} that has the focus"
+        how = f'{"focus" if keys or cmd.verb == "el_focus" else "press"} #{n or "N"} "what it says"'
+        return None, (NAME_REVIEW if review and tells(label) else NAME_IT).format(what=what, how=how)
+
+    def _review(self) -> bool:
+        """The page says it takes a payment or shows an order for review: its title, address or a heading, or a text that
+        can mean nothing else. "Payment methods" in a footer says nothing."""
+        from ..skydive.act_first import ORDER_REVIEW, REVIEW
+
+        page = getattr(self.table, "page", None) or {}
+        rows = self.table.elements.values() if self.table is not None else ()
+        texts = [str(page.get("title") or ""), re.sub(r"[\W_]+", " ", str(page.get("url") or ""))]
+        said = lambda role: [f"{element_name(e)} {e.get('value') or ''}" for e in rows if e.get("role") == role]  # noqa: E731
+        return any(map(REVIEW.search, texts + said("AXHeading"))) or any(map(ORDER_REVIEW.search, said("AXStaticText")))
+
+    def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
+        """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
+        and on earlier ones; one with a name, and once more for a label that orders or pays. A rule refuses when any of them says so. Only for rules that refuse: the safety gate
+        judges the control as the app gives it. A text field takes only a credential label."""
+        from ..skydive.act_first import names_credentials, order_control
+        from ..skydive.send_once import FIELD_ROLES
+
+        box = tuple(el.get(k) or 0 for k in ("x", "y", "w", "h"))
+        said = [e for e in self._said if all(abs(a - b) <= SAME_PLACE_PX for a, b in zip(e[1], box))]
+        if label and not any(e[0] == self._page and e[2] == label for e in said):
+            said.append((self._page, box, label))
+            self._said.append(said[-1])
+
+        def other(a, b) -> bool:  # another app, address or title
+            return any(x and y and x != y for x, y in zip(a, b))
+
+        # A label counts until the planner wrote another one for this control on another page.
+        said = [
+            e
+            for i, e in enumerate(said)
+            if not (other(e[0], self._page) and any(n[2] != e[2] and other(e[0], n[0]) for n in said[i + 1 :]))
+        ]
+        names = [e[2] for e in said if el.get("role") not in FIELD_ROLES or names_credentials(e[2])]
+        if usable_name(el):
+            own = {n.casefold() for n in element_names(el)}
+            named, names = [el], [t for t in names if order_control(t, el.get("role") or "") and t.casefold() not in own]
+        else:
+            named, names = [], names + (self._written_in(el) if el.get("role") not in {*FIELD_ROLES, "AXRow", "AXCell"} else [])
+        return [*named, *({**el, "title": t, "label": t, "said": True} for t in dict.fromkeys(names))] or [el]
+
+    def _turn_page(self, table) -> None:
+        """Fork: the app, address and title this turn's table shows (`_as_named`)."""
+        from ..skydive.ui_test import page_key
+
+        if table is not None:
+            page = getattr(table, "page", None) or {}
+            title = " ".join(re.findall(r"[^\W\d_]+", page.get("title") or ""))  # no unread counts
+            self._page = (getattr(table, "app", None), page_key(page.get("url")), title)
+
+    def _on_focus(self) -> list[dict]:
+        """Fork: the focused control: as the client reports it, and as `_as_named` gives the one the task last focused."""
+        report, focus = self.client_focus(), self._in_focus()
+        if focus is report:
+            return [report] if report else []
+        named = self._as_named(focus)
+        return named if report is None else [report, *(e for e in named if e.get("said"))]
+
+    def _in_focus(self) -> dict | None:
+        """The control that has the focus. The client's report has no place in it: when neither has a name and they are of
+        one kind, it is the control the task last focused; also when there is no report."""
+        focus, last = self.client_focus(), self.sends.field
+        same = focus and last and not usable_name(focus) and not usable_name(last) and focus.get("role") == last.get("role")
+        return last if same or focus is None else focus
+
+    def _names_secret(self, el: dict, label: str | None = None) -> bool:
+        from ..skydive.act_first import names_credentials
+
+        names = [t for e in self._as_named(el, label) for t in element_names({**e, "ancestor": None})]
+        return secure_element(el) or any(names_credentials(t) for t in [*names, label or ""])
+
+    async def _after_secret(self, cmd: Command) -> bool:
+        """Fork (Drive): a control with a credential name was pressed or focused. Until the client reports an
+        ordinary field with the focus nothing is typed. True: this line types and must not run."""
+        from ..elements import ACTIONABLE
+        from ..skydive.guard import SECRET_WAIT_S, enters_text
+
+        if self.cfg.typing_checked or not self._drive() or self.cfg.dry_run:
+            return False  # an older client: the brain has to guess
+        if cmd.verb in ("click", "double", "drag", "el_press", "el_focus"):
+            under = [command_element(cmd)] if command_element(cmd) else self._elements_under(cmd)
+            for el in under:
+                if (el.get("role") in ACTIONABLE | {"AXStaticText"} or len(under) == 1) and self._names_secret(el, cmd.label):
+                    self._secret = el
+            return False
+        if self._secret is None or not enters_text(cmd):
+            return False
+        end = asyncio.get_running_loop().time() + SECRET_WAIT_S
+        while (focus := self.client_focus()) is None and asyncio.get_running_loop().time() < end and not self._stopping():
+            await asyncio.sleep(0.05)
+        if focus is None or not self._ordinary_field(focus):
+            return True
+        self._secret = None
+        return False
+
+    def _ordinary_field(self, focus: dict) -> bool:
+        """The reported focus is a text field, neither secure nor named after a credential. The report may name a
+        field after what is around it: the element list has the last word."""
+        from ..skydive.act_first import names_credentials
+        from ..skydive.send_once import FIELD_ROLES
+
+        name = element_name(focus)
+        if focus.get("role") not in FIELD_ROLES or secure_element(focus) or not name or names_credentials(name):
+            return False
+        table = self.elements.latest if self.elements is not None else None
+        same = [e for e in (table.elements.values() if table else ()) if e.get("role") in FIELD_ROLES and name in element_names(e)]
+        return not any(self._names_secret(e) for e in same) if same else bool(element_name(self._secret))
+
     def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
         """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
         from ..skydive import guard
+        from ..skydive.act_first import types_secret
+        from ..skydive.send_once import FIELD_ROLES
 
         if self.cfg.dry_run or cmd.verb not in MUTATING:
             return None
-        els = list((plan or {}).get("targets") or [])
-        if (el := command_element(cmd)) is not None:
-            els.append(el)
-        if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
-            els.append(focus)
+        if self._drive() and cmd.verb in ("type", "el_type", "paste") and types_secret(str(cmd.args.get("text") or ""), self.task):
+            return guard.HARD_STOP_TEXT
+        el = command_element(cmd)
+        els = self._as_named(el) if el is not None else []
+        if not self.cfg.typing_checked:  # an older client: what is known here about the focus
+            els += (plan or {}).get("targets") or []
+            if cmd.verb in ("type", "el_type", "paste", "press") and (focus := self.client_focus()) is not None:
+                els.append(focus)
+            if cmd.verb in ("type", "paste"):
+                els += [f for f in self._on_focus() if f.get("said")]
+        elif el is None and (focus := self.client_focus()) is not None and focus["role"] in {*FIELD_ROLES, "AXSecureTextField"}:
+            els.append(focus)  # the field the client says has the focus now; a link or button there takes no text
         return guard.hard_stop(cmd, self.frontmost_app(), els)
 
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
@@ -1750,6 +2180,7 @@ class Brain:
         the pointer was taken over, the approved target changed, or the line
         already changed nothing twice. Each only refuses, never allows."""
         from ..skydive import guard
+        from ..skydive.send_once import LOOK_BEFORE_SEND
 
         if self.takeover is not None and self.takeover.moved():
             return guard.TAKEOVER
@@ -1760,7 +2191,17 @@ class Brain:
                 return guard.FRONT_TAKEOVER
         if not self.cfg.dry_run and not self.retry.allows(cmd.raw):
             return guard.RETRY_SPENT
-        if self.cfg.recheck_after_approval and "(confirmed by user)" in verdict.reason and self.elements:
+        el = self._target_element(cmd)
+        sending, send_el = self._sends(cmd, el)
+        if sending and not self.cfg.dry_run:
+            from ..skydive.send_once import is_chat
+
+            text = str(cmd.args.get("text") or "") if cmd.verb in ("type", "el_type") else ""
+            if (sent := self.sends.refuses(send_el, text, is_chat(self.frontmost_app()), self.task, self._shown_now())) is not None:
+                return sent
+            if self._unsure_t is not None:
+                return LOOK_BEFORE_SEND
+        if self.cfg.recheck_after_approval and guard.approved(verdict.reason) and self.elements:
             newest = self.elements.latest
             if newest is not None and (self.table is None or newest is not self.table):
                 before, now = [], []
@@ -1774,6 +2215,162 @@ class Brain:
                 if not guard.target_still_there(before, now):
                     return guard.TARGET_CHANGED
         return None
+
+    def _sends(self, cmd: Command, el: dict | None) -> tuple[bool, dict | None]:
+        """(the line sends a message, the control it sends with). A key acts on what has the focus."""
+        from ..skydive.send_once import send_name
+
+        named = self._as_named(el, cmd.label) if el else [None]
+        on = (self._on_focus() if cmd.verb in ("press", "type") else []) or [None]
+        shown = self.table.elements.values() if self.table is not None else ()
+        visible = any(send_name(element_name(n)) for e in shown for n in self._as_named(e))
+        app = self.frontmost_app()
+        sends = any(self.sends.is_send(cmd, e, app, self.task, f, visible) for e in named for f in on)
+        return sends, el or (on[0] if cmd.verb == "press" else None)
+
+    def _target_element(self, cmd: Command) -> dict | None:
+        """The element of this turn's table a click or element line lands on, or None."""
+        if (el := command_element(cmd)) is not None:
+            return el
+        if cmd.verb in ("click", "double") and "x" in cmd.args:
+            return self._hit(cmd.args["x"], cmd.args["y"])
+        return None
+
+    def _elements_under(self, cmd: Command) -> list[dict]:
+        """The element a line names, or every element of this turn's table under its point(s), smallest
+        first (a link's text or icon is listed inside the link)."""
+        if (el := command_element(cmd)) is not None:
+            return self._as_named(el, cmd.label)
+        if self.table is None:
+            return []
+        a = cmd.args
+        points = [(a[x], a[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in a and y in a]
+        aimed = self._pressed(cmd) if cmd.label else []
+        found = [
+            named
+            for el in self.table.elements.values()
+            for named in self._as_named(el, cmd.label if any(el is t for t in aimed) else None)
+            if any(el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"] for x, y in points)
+        ]
+        return sorted(found, key=lambda el: el["w"] * el["h"])
+
+    def _carry_on_refused(self, cmd: Command, timing: ActionTiming, told: str) -> None:
+        """Fork, UI test: a refused payment or sign-in line that does not end the test. Nothing ran; the
+        planner reads `told`. One that keeps trying such controls stops the run."""
+        from ..skydive.ui_test import REFUSED_STOP
+
+        self._look_again(cmd, timing, told, "ui_test_refused")
+        self._refused_streak = 0  # this has its own bound
+        if self.ui_test.refused.spent():
+            self.killswitch.trigger(REFUSED_STOP)
+
+    def _shown_now(self) -> list[dict]:
+        """The elements of the newest list the client sent."""
+        table = (self.elements.latest if self.elements is not None else None) or self.table
+        return list(table.elements.values()) if table is not None else []
+
+    def _own_apps(self) -> list[str]:
+        """The apps this job works in."""
+        return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
+
+    def _strange_prompts(self) -> list[str]:
+        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py)."""
+        from ..skydive import prompts
+
+        shown = getattr(self.elements, "prompts", None) or []
+        self._askers.update(filter(None, map(prompts.asker, shown)))
+        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "", self._own_apps())]
+        self.prompts_left.update(dict.fromkeys(out))
+        return out
+
+    async def _task_app_forward(self, frame: Frame | None) -> None:
+        """Fork: the task's own app in front again: a prompt that takes the front leaves the rest of the picture black."""
+        from ..skydive.task_apps import PROMPTS
+
+        if (a := self.apps) is None or self._stopping() or (self.takeover is not None and self.takeover.moved()):
+            return
+        def covered(f):
+            return f is not None and bool({(f.meta.get("app") or "").casefold(), (self.frontmost_app() or "").casefold()} & PROMPTS)
+
+        names = [n for n in (self._last_own, *reversed(a.names)) if n and n.casefold() not in PROMPTS]
+        if not names or not covered(a.raw.newest()):
+            return
+        last = a.raw.seq
+        res = await self.executor.execute(parse_line(f"open {quote(names[0])}"), frame)
+        self._log("prompt_forward", app=names[0], error=res.error)
+        if res.error is None:
+            self._note_focus_moved()
+            await a.raw.wait_for(lambda f: f.seq > last and a.judged(f) and not covered(f), 2.0, 0.05)
+
+    async def _at_a_prompt(self, cmd: Command, timing: ActionTiming, frame: Frame, text: str, code: str) -> None:
+        """Fork: the line would have answered a macOS prompt that is not this task's (or one opened while it ran).
+        It did not; the planner works around it, and a second try in a row stops the run."""
+        from ..skydive import prompts
+
+        mine, covers = prompts.ours(text, self.task, self._own_apps()), code == prompts.COVERS
+        self._prompt_tries += 1
+        if not mine:
+            self.prompts_left[prompts.who(text)] = None
+            if self._prompt_tries < prompts.MAX_TRIES:
+                await self._task_app_forward(frame)
+        elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
+            # The job's own: the next turn has to see it.
+            await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
+        told = prompts.COVERED if covers else prompts.LOOK if mine else prompts.TOLD
+        self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
+        if self._prompt_tries >= prompts.MAX_TRIES:
+            self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
+
+    def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:
+        """A line that never ran and does not end the task: the rest of the turn is dropped, the planner
+        looks again with `told`."""
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["replan"] = True  # SessionBrain: not a denial that ends the task
+        self.confirmed.append(f"{cmd.as_written} (not run: {told.split('.')[0][:80]})")
+        self.feedback.append(f"{cmd.as_written} did not run: {told}.")
+        self.print(f"  NOT RUN {cmd.raw}: {told}")
+        self._log("drive_replan", line=cmd.raw, why=why, n=self._target_changes)
+        self._finish_timing(timing)
+        self._not_run(cmd)
+        if self._turn_actions:
+            self._turn_actions.pop()  # it never ran, so it is no repeated action
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("refused: look again")
+
+    async def _replans_refusal(self, cmd: Command, timing: ActionTiming, frame: Frame, why: str) -> bool:
+        """Fork: the refusals Drive looks again after instead of ending the task. The refused line never
+        runs. False: the caller stops, as in every other mode.
+
+        - The target changed since the plan (typing moved the page, a newer element list has something else
+          there): at most MAX_TARGET_CHANGES in a row, counted until a line runs.
+        - A second Send (skydive/send_once.py): the planner checks Sent instead.
+        - A scroll that moved nothing twice: the page ends there."""
+        from ..skydive import guard
+        from ..skydive.send_once import LOOK_BEFORE_SEND, SENT_ALREADY
+
+        if not self._drive():
+            return False
+        changed = why == guard.TARGET_CHANGED
+        if changed:
+            self._target_changes += 1
+            if self._target_changes > guard.MAX_TARGET_CHANGES:
+                return False
+            told = guard.TARGET_CHANGED_REPLAN
+            self._refused_streak = 0  # this has its own bound, above
+        elif why == guard.RETRY_SPENT and cmd.verb == "scroll":
+            told = guard.SCROLL_ENDS
+        elif why in (SENT_ALREADY, LOOK_BEFORE_SEND) or timing.extra.pop("revisit", False):
+            told = why
+        else:
+            return False
+        self._look_again(cmd, timing, told, why)
+        if why == LOOK_BEFORE_SEND:
+            await self.ring.wait_for(lambda f: f.t > self._unsure_t, 2.0)
+        if changed:
+            await self.ring.wait_for(lambda f: f.seq > frame.seq, 1.0)
+        return True
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1889,25 +2486,51 @@ class Brain:
             outcome = "ok"
         frame = None
         try:
+            if self.apps is not None:
+                await self.apps.started(scope_wait_s() + 5.0)  # the first `open` of a run: whose window comes up?
             if outcome == "ok" and verb not in NO_PICTURE | {"done", "inspect"} and timing.dispatched_t is not None:
                 after = timing.dispatched_t
                 await self.ring.wait_for(lambda f: f.t > after, AFTER_WAIT_S)
-            frame = self.ring.newest()
+            frame = self._picture()
+            if self.ui_test is not None and self.elements is not None and frame is not None and outcome == "ok":
+                # What this step brought into view: the next turn may start after another scroll.
+                table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.5)
+                self.ui_test.see_table(table)
         except Exception:
             frame = None
         label = ""
         if (m := re.search(r"#(\d+)", line)) and self.table is not None:
             el = self.table.get(int(m.group(1)))
             label = element_name(el) if el else ""
-        await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n)
+        await self.shots.record(line, outcome, frame, label=label, verb=verb, n=n, written=x.get("written"))
+
+    def _shoot_rejected(self, p: Rejected, table) -> None:
+        """Fork: a press the planner got wrong is in the run's record too."""
+        m = re.match(r"\W*(?:press|click) #(\d+)", p.raw, re.I)
+        if self.shots is None or m is None:
+            return
+        el = table.get(int(m[1])) if table else None
+        written = None if el is None or secure_element(el) else (p.raw[:200], "refused")
+        n = self.shots.next_n()
+        self._shot_tasks.append(asyncio.create_task(self.shots.record(f"press #{m[1]}", "refused", n=n, verb="press", written=written)))
+
+    def _picture(self) -> Frame | None:
+        """The newest frame to save, or None while an app that is not the task's is in front."""
+        frame = self.ring.newest()
+        return None if frame is None or frame.meta.get("withheld") else frame
 
     async def _finish_shots(self, status: str, summary: str = "") -> None:
+        if self.ui_test is not None:
+            with suppress(Exception):
+                self.print(f"feedback: {self.ui_test.save(status, summary)}")
         if self.shots is None:
             return
+        if self.apps is not None:
+            self.apps.nothing()
         tasks, self._shot_tasks = self._shot_tasks, []
         await asyncio.gather(*tasks, return_exceptions=True)
         try:
-            folder = await self.shots.finish(status, summary or "", self.ring.newest())
+            folder = await self.shots.finish(status, summary or "", self._picture())
             self.print(f"screenshots: {folder}")
         except Exception as exc:  # never fail a run over its pictures
             self.print(f"screenshots not saved: {type(exc).__name__}")
@@ -1994,7 +2617,9 @@ class Brain:
         """While the client holds screen frames, no turn starts: the newest
         frame is from before the hold and may be stale. Once frames flow
         again, wait for one newer than the hold. Returns the reason when the
-        run gives up (frames_held_max_s, or a stop)."""
+        run gives up (frames_held_max_s, or a stop; Fork, Drive: PAGE_HOLD_S for a page that cannot be checked)."""
+        from ..skydive.guard import PAGE_HELD, PAGE_HOLD_S, PAGE_HOLDS
+
         held = self.frames_held() if self.frames_held else None
         if held is None:
             frame = self.ring.newest()
@@ -2003,11 +2628,14 @@ class Brain:
         reason, since = held or ("waiting for a fresh frame after capture resumed", self.clock.now())
         self.print(f"waiting: the app is holding screen frames ({reason})")
         self._log("frames_held", reason=reason)
-        deadline = self.clock.now() + self.cfg.frames_held_max_s
+        began = self.clock.now()
+        deadline = began + self.cfg.frames_held_max_s
         while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
             if self.clock.now() >= deadline or self.killswitch.stopped:
                 return reason
+            if self._drive() and any(p in reason for p in PAGE_HOLDS) and self.clock.now() - began >= PAGE_HOLD_S:
+                return f"{PAGE_HELD}. Click into an ordinary field on it, then tell me to continue ({reason})"
             await asyncio.sleep(0.1)
         # A clear just before the deadline still gets a fair wait. A session
         # knows which generation a frame belongs to, even across clock ties
@@ -2053,6 +2681,8 @@ class Brain:
             # Fork (carlos/drive-10x): in Drive the table is the frontmost app's; one read before this
             # frame may name another app's elements (the app just changed), so the turn goes on pixels.
             self.table = None
+        self._see_table(self.table)
+        self._turn_page(self.table)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2098,7 +2728,9 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=self.app_notes.for_app(self.notes_app() if self.apps is None else frame.meta.get("app"))
+            if self.app_notes
+            else None,
         )
         context = build_context(**parts)
         from ..skydive.skills import skills_for
@@ -2106,8 +2738,23 @@ class Brain:
         # Fork: nothing of ours runs while the model plans; a different app in front at the first
         # action means someone else brought it (user takeover), not the plan (skydive/guard.py).
         # Read once, after the turn's own reads, and shared with the desktop skills.
-        front = self.frontmost_app()
-        self._front_at_plan, self._front_checked = front, False
+        front = self.frontmost_app() if self.apps is None else (frame.meta.get("app") or None)
+        # With scoped pictures the frames themselves say it (_dispatch asks apps.here() before every line).
+        self._front_at_plan, self._front_checked = front, self.apps is not None
+        if self.cfg.scoped:
+            from ..skydive.scope import note
+
+            context += "\n" + note(frame.meta)
+        self._prompts_seen = [" ".join(t.split())[:100] for t in getattr(self.elements, "prompts", None) or []]
+        if strange := self._strange_prompts():
+            from ..skydive.prompts import TOLD
+
+            context += "\n" + TOLD.format(who=" and ".join(dict.fromkeys(strange))) + "."
+        if self.ui_test is not None:
+            page = getattr(table, "page", None) or {}
+            self.ui_test.checklist.see(page.get("url"), page.get("title"))
+            self.ui_test.see_table(table)
+            context += "\n" + self.ui_test.turn_note()
         if (tips := skills_for(self.task, front)) and not self.cfg.guide:
             context += "\nDesktop skills (Freefall's own hints): " + " ".join(tips)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2115,7 +2762,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         images = list(frames) + self.extra_images
-        if self.cfg.ax_first and not self.cfg.guide:
+        if self.cfg.ax_first and not self.cfg.guide and self.ui_test is None and self._unsure_t is None:  # a UI test is about the picture
             from ..skydive.ax_first import TEXT_ONLY_NOTE
 
             need, why = self.ax_policy.needs_image(
@@ -2125,6 +2772,12 @@ class Brain:
                 images = []
                 context += "\n" + TEXT_ONLY_NOTE
             self._log("ax_first", image=need, why=why)
+        self._pictured = bool(images) and not frame.meta.get("withheld")
+        if self._send_t is not None and frame.t > self._send_t:
+            self._send_t = None
+            self.sends.looked()
+        if self._unsure_t is not None and frame.t > self._unsure_t:
+            self._unsure_t = None  # this turn's picture was taken after the unconfirmed text
         self.feedback = []
         self.extra_images = []
         prompt = system_prompt(
@@ -2214,10 +2867,23 @@ class Brain:
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     skipped.append(p.raw)
                     continue
+                if getattr(p, "label_use", None) and command_element(p) and self._drive() and not self.cfg.guide:
+                    # Fork: a bare number is how a keypad's 8 was pressed for a 4 (23 Dec 2026).
+                    from ..skydive.guard import label_missing
+
+                    why = label_missing(command_element(p), self._bare) if p.label_use == "missing" else None
+                    if why or p.label or element_name(command_element(p)):  # an accepted bare number starts over
+                        self._bare = self._bare + 1 if why else 0
+                    if why:
+                        p = Rejected(raw=p.as_written, reason=why, index=p.index)
+                        self._refused_turn = self._refused_turn or not n_cmds  # nothing ran: counts towards "stuck"
                 if isinstance(p, Rejected):
+                    self._shoot_rejected(p, table)
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    if self.learning is not None:
+                        self.learning.unclean()
                     rejected = True
                     continue
                 n_cmds += 1
@@ -2232,6 +2898,8 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
+                if p.label_use and not secure_element(command_element(p) or {}):
+                    t.extra["written"] = (p.wrote, p.label_use)
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
@@ -2379,6 +3047,11 @@ class Brain:
             # every turn and end as max_turns with nothing sent (public #1226).
             if self._refused_turn and not self.cfg.guide:
                 self._refused_streak += 1
+                if self._refused_streak >= REFUSED_TURNS_LIMIT and self._prompt_tries and self.prompts_left:
+                    from ..skydive.prompts import COVERS_IT
+
+                    result.status, result.summary = "stopped", COVERS_IT.format(who=" and ".join(self.prompts_left))
+                    return True
                 if self._refused_streak >= REFUSED_TURNS_LIMIT:
                     result.status = "stuck"
                     result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
@@ -2624,6 +3297,11 @@ class Brain:
         without bringing it forward, so another app in front is normal there."""
         if self._opened is None or self.cfg.dry_run or self.cfg.background:
             return None
+        if self.apps is not None:
+            # Fork: a task that closed its app is not asked to have it in front; another app is never named.
+            if self.apps.closed_t is not None or self.apps.here():
+                return None
+            return f'"{self._opened}" is not in front'
         front = self.frontmost_app()
         if not front or same_app(guard_app_of(self._opened) or self._opened, front):
             return None
@@ -2649,24 +3327,32 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
-    async def _local_done(self, summary: str) -> bool | None:
-        """Fork (skydive/done_check.py), Drive only: does the app's accessibility text read after the
-        turn's steps show the numbers the done answer claims? None when there is nothing to check."""
-        from ..skydive.done_check import claims, confirms
+    async def _local_done(self, summary: str) -> tuple[bool, list[str], str | None]:
+        """Fork (skydive/done_check.py), Drive only: (the app showed every number the done answer claims, the
+        claimed ones it did not show, what to tell the planner). (False, [], None): nothing to check."""
+        from ..skydive.done_check import IN_THE_PICTURE, OWN_WORK, claims, not_shown, skipped, unnamed
 
-        if not self._drive() or self.cfg.dry_run or self.elements is None or not claims(summary, self.task):
-            return None
+        if not self._drive() or self.cfg.dry_run or self.ui_test is not None:  # a UI test counts pages and findings
+            return False, [], None
         if self._app_check():
-            return None  # the usual check refuses it with its own reason
-        frame = self.ring.newest()
-        if frame is None:
-            return None
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.8)
-        if table is None or table.frame_seq < frame.seq:
-            return None  # no table read after the steps: never judge on an older screen
-        ok = confirms(summary, self.task, table.elements.values())
-        self.print(f"local done check: {ok}")
-        return ok
+            return False, [], None  # the usual check refuses it with its own reason
+        summary = unnamed(summary, self._askers)
+        missing = self.seen.missing(summary, self.task)
+        if self.elements is not None and (missing or self.seen.left_out(self.task)):
+            self._see_table(self.elements.latest)
+            if (frame := self.ring.newest()) is not None:  # the table of the newest picture may still be on its way
+                self._see_table(await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.8))
+            missing = self.seen.missing(summary, self.task)
+        pictured = bool(missing) and self._pictured and bool(IN_THE_PICTURE.search(summary))
+        if self.learning is not None and (pictured or OWN_WORK.search(summary)):
+            self.learning.unclean()  # a replay cannot count, work out or read a picture
+        if pictured:
+            self.print(f"read in the picture only: {', '.join(missing)}")
+            return False, [], None
+        if missing:
+            return False, missing, not_shown(missing)
+        left = self.seen.left_out(self.task)
+        return bool(claims(summary, self.task)) and not left, [], skipped(left) if left else None
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -2706,13 +3392,32 @@ class Brain:
             if self.cfg.keep_awake and not self.cfg.dry_run
             else nullcontext()
         )
+        watchers: list = []
         with self.acting(), awake:
             try:
-                if self.cfg.learned_routines and self.routines is not None:
+                if self.cfg.scoped:
+                    self._scope_to_task()
+                watchers = getattr(self.elements, "watchers", []) if self._drive() else []
+                watchers.append(self._see_table)
+                if self.cfg.scoped and (why := await self._start_in_app(task)) is not None:
+                    result = RunResult("error", error=why)
+                elif self.cfg.learned_routines and self.routines is not None and self.ui_test is None:  # a test looks anew
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
-                await self._finish_shots(result.status, result.summary or result.error or "")
+                self._strange_prompts()
+                if left := [n for n in self.prompts_left if n not in (result.summary or "")]:
+                    from ..skydive.prompts import LEFT
+
+                    where = "error" if result.error and not result.summary else "summary"
+                    setattr(result, where, sentences(getattr(result, where), *(LEFT.format(who=n) for n in left)))
+                note = result.summary or result.error or ""
+                if result.status == "unverified" and result.summary and result.error:
+                    note = f"{result.summary} (not verified: {result.error})"
+                if self.ui_test is not None and self.ui_test.retest_of is None and (seen := self.ui_test.coverage()) not in note:
+                    note = sentences(note, seen)
+                missed = self.ui_test is not None and (result.error or "").startswith("incomplete")
+                await self._finish_shots("incomplete" if missed else result.status, note)
                 return result
             except BaseException:
                 for w in self._watchers:
@@ -2726,27 +3431,125 @@ class Brain:
                     with suppress(Exception):
                         await asyncio.shield(self._finish_shots("error"))
                 raise
+            finally:
+                if self._see_table in watchers:
+                    watchers.remove(self._see_table)
+
+    def _see_table(self, table) -> None:
+        """Fork: every table that arrives while a Drive task runs, of the task's own apps only. One that does not
+        say whose it is waits until its picture does."""
+        owner = getattr(self.elements, "owner", lambda t: True)
+        waiting = [*self._unowned, *([table] if table is not None else [])]
+        self._unowned = []
+        for t in waiting:
+            if (own := owner(t)) is None:
+                self._unowned = [*self._unowned[-31:], t]
+            elif own:
+                self.seen.table(t)
+
+    async def _start_in_app(self, task: str) -> str | None:
+        """Fork: bring the app a task names in front before its first picture (SessionBrain). A reason
+        ends the task."""
+        return None
+
+    def _scope_to_task(self) -> None:
+        """Fork (skydive/task_apps.py): from here on this run sees only the task's own apps."""
+        from ..skydive.task_apps import TaskApps, TaskElements, TaskFrames
+
+        if self.apps is not None:
+            return
+        self.apps = TaskApps(self.ring)
+        self.ring = TaskFrames(self.apps)
+        if self.elements is not None:
+            self.elements = TaskElements(self.elements, self.apps)
+
+    async def _bring_back(self) -> bool:
+        """Fork: another app came in front of the task's. Once per task its own app is brought back; True
+        when a picture shows it again."""
+        from ..skydive.task_apps import BACK_WAIT_S
+
+        a = self.apps
+        if a.used_back or not a.names or self._stopping() or (self.takeover is not None and self.takeover.moved()):
+            return False
+        a.used_back = True
+        app, last = a.names[-1], a.raw.seq
+        if (f := self._last_own) is not None:
+            app = f
+        try:
+            async with asyncio.timeout(BACK_WAIT_S):
+                res = await self.executor.execute(parse_line(f"open {quote(app)}"), self.ring.newest())
+                self._log("bring_back", app=app, error=res.error)
+                if res.error is not None:
+                    return False
+                self._note_focus_moved()
+                await a.raw.wait_for(lambda f: f.seq > last and bool(f.meta.get("app")) and a.belongs(f), BACK_WAIT_S + 1)
+                return True
+        except TimeoutError:
+            return False
+
+    async def _keep_to_task(self) -> str | None:
+        """Fork: before a turn, is the task's app in front? If not: bring it back once, else the reason to
+        stop. After the task closed its own window nothing is brought back; the turn's picture is black."""
+        from ..skydive.guard import TAKEOVER
+        from ..skydive.task_apps import BACK, CLOSED, OTHER_APP
+
+        a = self.apps
+        if a is None:
+            return None
+        f = await a.newest()
+        if f is None or a.belongs(f):
+            from ..skydive.task_apps import PROMPTS
+
+            shown = f.meta.get("app") if f is not None else None
+            if shown and shown.casefold() not in PROMPTS:
+                self._last_own = shown
+                if a.closed_t is not None and f.t > a.closed_t + 1.0:
+                    a.closed_t = None
+            if {(shown or "").casefold(), (self.frontmost_app() or "").casefold()} & PROMPTS:
+                if len(strange := self._strange_prompts()) > 0 and not self._forwarded.issuperset(strange):
+                    self._forwarded.update(strange)  # once per prompt
+                    await self._task_app_forward(f)
+            return None
+        if self.takeover is not None and self.takeover.moved():
+            return TAKEOVER
+        if a.closed_t is not None or not a.names:
+            self.feedback.append(CLOSED + ".")
+            return None
+        if await self._bring_back():
+            self.feedback.append(BACK.format(app=self._last_own or a.names[-1]) + ".")
+            return None
+        return None if self._stopping() else OTHER_APP
 
     async def _run_learned(self, task: str) -> RunResult:
         """Fork (skydive/learned.py): replay a routine learned for this
         request with no model call; otherwise, or when the replay hands off,
         plan as usual and learn the run if it finishes."""
-        from ..skydive.learned import handoff_hint, replay
+        from ..skydive.learned import ANSWER_NOW, handoff_hint, replay
         from ..tasks.routines import Recording
 
         routine = self.routines.lookup(task)
         if routine is not None and self.elements is not None:
+            told = len(self.feedback)
             result, done = await replay(self, routine)
             if result is not None:
                 return result
-            self.hints.append(handoff_hint(routine, done))
-            return await self._run(task)
+            refused = self.timings and self.timings[-1].extra.get("replan")
+            unseen = len(self.feedback) > told and not refused  # the last step ran and nothing changed: it is not said to have worked
+            if done == len(routine.steps) and not unseen:  # only the answer is left: with a picture, from what shows now
+                self.feedback.append(ANSWER_NOW)
+            self.hints.append(handoff_hint(routine, done, unseen))
+            result = await self._run(task)
+            if self._local_done_refused or result.status == "unverified":
+                self.routines.forget(task)  # it does not do all of the task
+            return result
         self.learning = Recording(task, self.frontmost_app() or "screen")
         try:
             result = await self._run(task)
         finally:
             learning, self.learning = self.learning, None
-        self.routines.learn(learning, result.status)
+        if self.seen.left_out(task):
+            learning.unclean()
+        self.routines.learn(learning, result.status, spoke=bool(self.said), summary=result.summary or "")
         return result
 
     def acting(self):
@@ -2801,6 +3604,10 @@ class Brain:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
                 break
+            if (why := await self._keep_to_task()) is not None:
+                result.status, result.summary = "stopped", why
+                self.print(f"stopped: {why}")
+                break
             turn += 1
             early = None
             if (
@@ -2837,7 +3644,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2949,6 +3756,10 @@ class Brain:
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
             if self._done_summary is not None:
+                if self.ui_test is not None and turn < self.cfg.max_turns and (left := self.ui_test.unfinished()):
+                    self.feedback.append(left)
+                    self._done_summary = None
+                    continue
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle():
@@ -2969,23 +3780,26 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                local = await self._local_done(summary) if acted else None
-                if local is True:
+                shown, missing, told = await self._local_done(summary)
+                if shown and acted:
                     # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
                     # step_done model call and no further planner turn.
                     self._log("done_check", ok=True, reason="answer on screen (accessibility text)")
                     result.status, result.summary = "done", summary
                     break
-                if local is False and not self._local_done_refused and turn < self.cfg.max_turns:
+                if told and not self._local_done_refused and turn < self.cfg.max_turns:
                     self._local_done_refused = True
-                    self.print("done not confirmed: the answer is not in the app's text on screen")
-                    self._log("done_check", ok=False, reason="answer not in the accessibility text")
-                    self.feedback.append(
-                        f'You wrote done "{summary[:120]}", but the app\'s text on screen does not show that '
-                        "answer yet. Look at the screen and the Elements list, then finish or correct it."
-                    )
+                    self.print(f"done not confirmed: {told.split('. ')[0]}")
+                    self._log("done_check", ok=False, reason="a part of the answer or of the task was not seen")
+                    self.feedback.append(told)
                     self._done_summary = None
                     continue
+                if missing:
+                    from ..skydive.done_check import unverified
+
+                    result.status, result.summary, result.error = "unverified", summary, unverified(missing)
+                    self._log("done_check", ok=False, reason=result.error)
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
@@ -3025,6 +3839,19 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        from ..skydive.done_check import nothing_done
+
+        if result.status == "done" and self.sends.unsent:
+            # Fork: a second message was refused (skydive/send_once.py): not done, whatever the planner says.
+            result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
+        if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
+            result.status, result.error = "unverified", left
+        if result.status == "done" and self.ui_test is not None:
+            if left := self.ui_test.incomplete():
+                result.status, result.error = "unverified", left
+            else:
+                result.status = SOME_PAGES if self.ui_test.missed() else "done"
+                result.summary = self.ui_test.closing(result.summary)
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

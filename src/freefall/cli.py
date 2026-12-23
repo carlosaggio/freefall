@@ -904,7 +904,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
-    from .capture.backends import make_backend
+    from .capture.backends import live_backend, make_backend
     from .capture.capturer import Capturer
     from .capture.displays import cursor_position, pick_display
     from .capture.gate import ChangeGate
@@ -944,7 +944,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = (live_backend if live else make_backend)(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -1309,6 +1309,46 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def cmd_ui_test(args) -> int:
+    """Fork (skydive/ui_test.py): a UI test in the running app, waited for; prints the feedback file."""
+    return asyncio.run(_ui_test(args))
+
+
+async def _ui_test(args, bridge=None, poll_s: float = 1.0) -> int:
+    from .mcp import Bridge
+
+    text = (args.text or "").strip()
+    if not text and not args.retest:
+        print("nothing to do: pass --text (which app, what to look at) or --retest FILE", file=sys.stderr)
+        return 2
+    bridge = bridge or Bridge()
+    try:
+        await bridge.call("tasks")
+        if getattr(bridge, "local", None) is not None:
+            print("error: open Freefall first; a UI test runs in the app", file=sys.stderr)
+            return 2
+        job = dict(text=text, mode=args.mode, job="ui-test")
+        for name in ("provider", "retest", "screenshots"):
+            if getattr(args, name, None):
+                value = getattr(args, name)
+                job[name] = str(Path(value).expanduser().absolute()) if name != "provider" else value
+        task = await bridge.call("run_task", **job)
+        print(f"task {task['task_id']} started; screenshots: {task.get('screenshots')}", flush=True)
+        while True:
+            await asyncio.sleep(poll_s)
+            state = await bridge.call("task_status", id=task["task_id"])
+            if state["state"] in ("done", "stopped"):
+                break
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await bridge.close()
+    print(f"outcome: {state.get('outcome')}")
+    print(f"feedback: {state.get('feedback')}")
+    return 0 if state.get("outcome") in ("completed", "done_some_pages") else 1
+
+
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
@@ -1527,6 +1567,14 @@ def build_parser() -> argparse.ArgumentParser:
         "(default ~/Pictures/Freefall)",
     )
     r.set_defaults(func=cmd_run)
+
+    u = sub.add_parser("ui-test", help="test a web app's pages in the running Freefall app and write a feedback file")
+    u.add_argument("--text", help="which app to test (name, address) and what to look at")
+    u.add_argument("--retest", metavar="FILE", help="an earlier feedback.json: check each of its findings again")
+    u.add_argument("--mode", default="drive", choices=["drive", "background"])
+    u.add_argument("--provider", help="vendor:model")
+    u.add_argument("--screenshots", metavar="FOLDER", help="put the run's folder here (default ~/Pictures/Freefall)")
+    u.set_defaults(func=cmd_ui_test)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)

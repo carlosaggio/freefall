@@ -171,10 +171,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         m.allowed_sources = list(allowed_sources) if allowed_sources is not None else None
 
     @m.tool()
-    async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
-        data = await bridge.call("observe")
+    async def freefall_observe(fresh: bool = False):
+        """Return the latest JPEG, frame sequence, mode, label and task states. During a Drive task, and after it,
+        there is a picture only while one of the task's own apps is in front, else a `message` says so. `fresh`: once
+        the task has ended, show whatever is in front now."""
+        data = await bridge.call("observe", **({"fresh": True} if fresh else {}))
         jpeg = data.pop("jpeg")
+        if jpeg is None:
+            return [TextContent(type="text", text=json.dumps(data))]
         return [
             TextContent(type="text", text=json.dumps(data)),
             ImageContent(type="image", data=jpeg, mimeType="image/jpeg"),
@@ -187,22 +191,33 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
         provider: str | None = None,
         decider: str | None = None,
         screenshots: bool | str | None = None,
+        job: Literal["ui-test"] | None = None,
+        retest: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent.
         `screenshots`: true saves each step's screenshot (PNG, numbered, named by the action) plus
         run.json and summary.md under ~/Pictures/Freefall/<run-id>/; a folder path (in your home
-        folder) puts <run-id>/ there instead. The folder comes back as `screenshots`."""
+        folder) puts <run-id>/ there instead. The folder comes back as `screenshots`.
+        `job`: "ui-test" tests a web app: `text` says which app and what to look at; every page is visited
+        once and the findings go to a file, returned as `feedback` (feedback.json, with feedback.md next to
+        it): finding, page, screenshot path, suggested fix. `retest`: the path of an earlier feedback.json;
+        the new feedback file marks each of its findings fixed, still present or not checked."""
         args = dict(text=text, mode=mode, provider=provider, decider=decider)
         if screenshots is not None and screenshots is not False:
             args["screenshots"] = screenshots
+        if job is not None:
+            args["job"] = job
+        if retest is not None:
+            args["retest"] = retest
         return await bridge.call("run_task", **args)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
         """Look up one task by the numeric task_id freefall_run_task returned, as `id`: its state,
         notes and outcome ("needs_input" when it ended on a question for the user,
-        "completed", "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart
+        "completed", "done_some_pages" (a ui-test that left known pages unopened: its notes and feedback file
+        name them), "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart
         or an upgrade an earlier id may be unknown; then its outcome is unavailable, so check
         what actually happened before submitting the task again. An unknown id never answers
         for another task."""
@@ -212,7 +227,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, allowed_sourc
     async def freefall_tasks() -> list[dict]:
         """List this session's active, queued, done and stopped tasks. Each has `outcome`:
         "needs_input" (done on a question for the user: bring it back to them), "completed",
-        "stopped", or null while active or queued."""
+        "done_some_pages" (a ui-test that left known pages unopened), "stopped", or null while active or queued."""
         return await bridge.call("tasks")
 
     @m.tool()

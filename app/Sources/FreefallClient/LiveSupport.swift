@@ -45,15 +45,22 @@ public enum AXSearch {
         role == "AXTextField" && subrole == "AXSearchField" ? "AXSearchField" : role
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    /// Fork: the app Drive's scoped frames show, or nil when they show none.
+    public static func scopedApp() -> NSRunningApplication? {
+        FrontScope.shared.plan().plan.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+    }
+
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000,
+                                frontWindowOnly: Bool = false, shown: [ScopeWindow]? = nil) -> (String?, [AXElementInfo]) {
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, frontWindowOnly: frontWindowOnly, shown: shown)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
+    /// each listed element with its AX handle. `shown`: the windows Drive's picture holds; a dialog or menu
+    /// of the app outside them is not read. Only then the web page's links say where they lead.
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
-                        frontWindowOnly: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
+                        frontWindowOnly: Bool = false, shown: [ScopeWindow]? = nil) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
@@ -62,24 +69,31 @@ public enum AXSearch {
         // past its cap, so every turn needed the screenshot. Open menus, popovers and sheets still come
         // first (transientRoots below).
         let front = frontWindowOnly ? (root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute)) : nil
-        let windows = front.map { [$0] } ?? root.allWindows
+        // No focused or main window: nothing of the app's other windows either (they are not in the frame).
+        let windows = front.map { [$0] } ?? (frontWindowOnly ? [] : root.allWindows)
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.
-        let transient = transientRoots(root, windows: windows)
+        let transient = transientRoots(root, windows: windows).filter { c in
+            guard let shown else { return true }
+            guard let f = c.node.frame else { return false }
+            return DriveScope.shows(container: ScopeFocus(x: Double(f.minX), y: Double(f.minY), w: Double(f.width), h: Double(f.height), title: c.node.title),
+                                    menu: c.layer == "menu", inFront: front.map { isInside(c.node, $0) } ?? false, shown: shown)
+        }
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        var stack: [(AXNode, String, String, String?, Bool, Bool)] = windows.map { ($0, "", "", nil, false, false) }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true,
+                                                shown != nil && WebPage.webArea(above: $0.node) != nil) }
         var seen = 0
         // Unnamed row controls (System Settings' switches) waiting for the label beside them.
         var unlabelled: [(AXNode, AXElementInfo)] = []
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        while let (n, ancestor, dialog, inherited, isRoot, inPage) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
@@ -88,6 +102,7 @@ public enum AXSearch {
             let role = n.role, subrole = n.subrole
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
+            let web = inPage || (shown != nil && role == "AXWebArea")
             let title = n.title, label = n.label
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
@@ -104,11 +119,12 @@ public enum AXSearch {
                                                  id: id.nilIfEmpty, value: value.nilIfEmpty,
                                                  x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
                                                  help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                                 dialog: dialog.nilIfEmpty, layer: layer)))
+                                                 dialog: dialog.nilIfEmpty, layer: layer, web: web ? true : nil,
+                                                 url: web && role == "AXLink" ? WebPage.link(n) : nil)))
                 } else if ElementContext.rowControls.contains(role) {
                     unlabelled.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), value: value.nilIfEmpty,
                                                         x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
-                                                        dialog: dialog.nilIfEmpty, layer: layer)))
+                                                        dialog: dialog.nilIfEmpty, layer: layer, web: web ? true : nil)))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -116,7 +132,7 @@ public enum AXSearch {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false, web) })
             }
         }
         if !unlabelled.isEmpty {
@@ -132,6 +148,17 @@ public enum AXSearch {
             }
         }
         return (a.localizedName, out)
+    }
+
+    /// `n` is `window` or in it.
+    static func isInside(_ n: AXNode, _ window: AXNode) -> Bool {
+        var p: AXNode? = n
+        for _ in 0..<40 {
+            guard let c = p else { return false }
+            if CFEqual(c.element, window.element) { return true }
+            p = c.parent
+        }
+        return false
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply
@@ -179,32 +206,42 @@ public enum AXSearch {
         ElementContext.dialogText(of: d, title: title, maxNodes: maxNodes)
     }
 
+    /// What has the focus. `title`: its own name only; `around`: when it has none, the nearest named part it is in.
+    typealias Focus = (role: String, title: String, context: String, around: String)
+
+    /// `parents`: from the control up. In Chrome every nameless button is inside a web area named like the page.
+    static func focusNames(own: String, parents: [(role: String, name: String)]) -> (title: String, around: String) {
+        guard own.isEmpty else { return (own, "") }
+        return ("", String((parents.first { $0.role != "AXWindow" && !$0.name.isEmpty }?.name ?? "").prefix(ElementContext.nameLimit)))
+    }
+
     /// The focused element of the app AX may read (`app(target:bound:)`):
-    /// its role, name (title, description, placeholder, help, else its
-    /// nearest named ancestor) and the dialog around it. Never a value.
+    /// its role, name (title, description, placeholder, help), what is
+    /// around it and the dialog it is in. Never a value.
     /// Call it off the main thread: an app that hangs answers late.
-    public static func focus(of a: NSRunningApplication?) -> (role: String, title: String, context: String)? {
+    static func focus(of a: NSRunningApplication?) -> Focus? {
         guard let a else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         guard let f = root.focused else { return nil }
         let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : reportedRole(role: f.role, subrole: f.subrole)
-        var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
-                                        help: f.string(kAXHelpAttribute) ?? "")
-        var context = ""
+        let name = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
+                                       help: f.string(kAXHelpAttribute) ?? "")
+        var context = "", parents: [(role: String, name: String)] = []
         var p = f.parent
         var depth = 0
         while let n = p, depth < 12, n.role != "AXApplication" {
             depth += 1
             let own = n.title.isEmpty ? n.label : n.title
-            if title.isEmpty, n.role != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
+            parents.append((n.role, own))
             if context.isEmpty, ElementContext.isDialog(role: n.role, subrole: n.subrole, title: own) {
                 context = dialogText(n, title: own)
             }
-            if !title.isEmpty && !context.isEmpty { break }
+            if !context.isEmpty && !(name + focusNames(own: name, parents: parents).around).isEmpty { break }
             p = n.parent
         }
-        return (role, title, context)
+        let names = focusNames(own: name, parents: parents)
+        return (role, names.title, context, names.around)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

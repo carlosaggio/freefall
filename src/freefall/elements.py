@@ -92,6 +92,9 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    # Fork: the app these elements are in and, for a web page, its {url, title} (address without user or query).
+    app: str | None = None
+    page: dict | None = None
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -191,11 +194,24 @@ def parse_table(data: dict) -> ElementTable:
             el["focused"] = True
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
+        # Fork: part of a web page (not the browser around it), and where a link leads (no user, no query).
+        if e.get("web") is True:
+            el["web"] = True
+        url = e.get("url")
+        if isinstance(url, str) and url.isprintable() and len(url) <= 300 and url.startswith(("http://", "https://", "file://")):
+            el["url"] = url
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    app, page = _clean_text(data.get("app")), data.get("page")
+    if isinstance(page, dict):
+        page = {k: v[:300] for k in ("url", "title") if (v := _clean_text(page.get(k)))} or None
+    else:
+        page = None
+    return ElementTable(
+        table, seq, w, h, out, truncated=data.get("truncated") is True or capped, app=(app or "")[:128] or None, page=page
+    )
 
 
 class ElementStore:
@@ -207,16 +223,22 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.prompts: list[str] = []  # fork: the text of each macOS prompt on the screen, "" when it cannot be read
+        self.watchers: list = []  # fork: called with every new table (skydive/done_check.py)
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
         self.received += 1
         self._changed.set()
         self._replaced.set()
+        for seen in list(self.watchers):
+            seen(table)
 
     def receive(self, data: dict) -> None:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
         the table it names still holds for a newer frame."""
+        shown = data.get("prompts")
+        self.prompts = [_clean_text(t) or "" for t in shown[:8]] if isinstance(shown, list) else []
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
             if (
@@ -233,6 +255,7 @@ class ElementStore:
 
     def clear(self) -> None:
         self.latest = None
+        self.prompts = []
 
     def for_frame(self, width: int, height: int) -> ElementTable | None:
         t = self.latest

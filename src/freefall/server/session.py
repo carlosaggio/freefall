@@ -23,7 +23,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import REFUSED_STUCK
+from ..brain.loop import REFUSED_STUCK, SOME_PAGES
 from ..brain.prompt import BACKGROUND_HINT, DRIVE_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -110,6 +110,10 @@ def history_hint(history):
         + "\n"
         + HISTORY_END
     )
+
+
+def _same_request(text):
+    return " ".join(str(text).split()).casefold().rstrip(".")[:290]
 
 
 def insert_text(text):
@@ -276,6 +280,8 @@ class Session:
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
         self.serial = 0
+        self.task_apps = None  # the last Drive task's TaskApps: what freefall_observe may show
+        self.cmd_id = None  # none yet: an `open` that runs before the first line takes a new one (dispatch.py)
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
@@ -354,6 +360,8 @@ class Session:
         self.last_error = None
         self.capabilities = set()
         self.shots_dirs: dict = {}  # task id -> its screenshot folder (fork, skydive/shots.py)
+        self.some_pages: set[int] = set()  # fork: UI tests that ended without every known page
+        self.feedback_files: dict[int, str] = {}  # fork: task id -> its ui-test feedback.json
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -749,6 +757,9 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        app = d.get("app")  # fork: whose window a scoped frame shows
+                        if isinstance(app, str) and app.isprintable() and 0 < len(app) <= 256:
+                            f.meta["app"] = app
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
@@ -936,11 +947,13 @@ class Session:
         task.updated schema stays as it is): how a finished task ended.
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
-        not read the task as done. "completed", "stopped", and None while it
+        not read the task as done. "completed", "done_some_pages" (a UI test that left known pages unopened), "stopped", and None while it
         is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
         if t.id in getattr(self, "shots_dirs", {}):
             d["screenshots"] = self.shots_dirs[t.id]  # fork: the run's screenshot folder (skydive/shots.py)
+        if t.id in getattr(self, "feedback_files", {}):
+            d["feedback"] = self.feedback_files[t.id]  # fork: the ui-test's feedback.json (skydive/ui_test.py)
         ap = self.remote.outcome(t.id) if self.remote is not None else None
         if self.progress.get(t.id):
             d["progress"] = list(self.progress[t.id][-50:])
@@ -951,7 +964,7 @@ class Session:
         elif d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
-            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
+            d["outcome"] = "needs_input" if t.id in self.asked else SOME_PAGES if t.id in self.some_pages else "completed"
         else:
             d["outcome"] = None
         return d
@@ -1006,8 +1019,9 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
-        """planning=True: the provider writes the lines (a task), not the owner (`act`).
+    def brain(self, provider=None, decider=None, planning=False, model=None, asked=None):
+        """asked: the request about to run; its own earlier results are left out of the history, so a repeated
+        question is answered from the screen (fork). planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
         if model is None:
@@ -1053,6 +1067,8 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                scoped=self.mode == "drive" and "capture.scoped" in self.capabilities and not self.local,
+                typing_checked=self.mode == "drive" and "type.checked" in self.capabilities and not self.local,
                 ax_first=getattr(cfg, "ax_first", False),
                 batch_predictable=getattr(cfg, "batch_predictable", False),
                 learned_routines=getattr(cfg, "learned_routines", False),
@@ -1084,13 +1100,18 @@ class Session:
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
+        if self.mode == "drive" and "capture.scoped" in self.capabilities:
+            # Fork: the app in front before the task began may not be the task's; each turn names its own.
+            state_hint = {k: v for k, v in state_hint.items() if not k.startswith("frontmost_")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning and self.memory:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and not guide and (
+            earlier := [h for h in self.history if asked is None or _same_request(h[0]) != _same_request(asked)]
+        ):
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
@@ -1138,11 +1159,21 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False, screenshots=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, mcp=False, screenshots=None, job=None, retest=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
         self.idle()
+        if job is not None or retest is not None:
+            from ..skydive import ui_test
+
+            # Fork: a UI test writes a feedback file; a bad job or retest file is refused before anything starts.
+            job, again = ui_test.check(job, retest)
+            if (mode or self.mode) == "guide":
+                raise ValueError("ui-test needs a mode that acts")
+            text = (text or "").strip() or ("Retest the earlier findings" if again else "")
+            if screenshots is None or screenshots is False:
+                screenshots = True
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
@@ -1167,8 +1198,8 @@ class Session:
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # always planned by the model. Fork: so is one whose screenshots are asked for: only a planned run writes them.
+        if routine is None and key is None and provider is None and job is None and not screenshots:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1186,7 +1217,9 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None, asked=text)
+            if not b.cfg.scoped:
+                self.task_apps = None  # a new task whose pictures are not one app's
         except Exception:
             self.mode = previous
             raise
@@ -1203,11 +1236,16 @@ class Session:
             # Fork (skydive/shots.py): step screenshots and a run summary on disk, for UI testing.
             b.shots = StepShots.create(screenshots, task=text, mode=self.mode, task_id=t.id)
             self.shots_dirs[t.id] = str(b.shots.folder)
+            if job is not None:
+                b.ui_test = ui_test.UITest(b.shots, task=text, retest=retest)
+                b.hints.append(b.ui_test.hint())
+                self.feedback_files[t.id] = str(b.ui_test.path)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
+        self.some_pages.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
@@ -1216,6 +1254,8 @@ class Session:
         d = self.describe(t)
         if t.id in self.shots_dirs:
             d["screenshots"] = self.shots_dirs[t.id]
+        if t.id in self.feedback_files:
+            d["feedback"] = self.feedback_files[t.id]
         return d
 
     def note_frames_held(self, reason):
@@ -1326,7 +1366,7 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
-                if result.status != "done":
+                if result.status not in ("done", SOME_PAGES):
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
                         if outcome != result.status
@@ -1335,8 +1375,10 @@ class Session:
                 self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
-            if result.status in ("done", "asked"):
+            if result.status in ("done", "asked", SOME_PAGES):
                 self.tasks.note(result.summary or result.status, t.id)
+                if result.status == SOME_PAGES:
+                    self.some_pages.add(t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
                 if getattr(b, "recording", None) is not None:
@@ -1813,6 +1855,21 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                if self.task_apps is not None:
+                    # Fork: during a Drive task, and after it until the next one or a caller that asks for
+                    # `fresh`, only a picture of the task's own apps (skydive/task_apps.py).
+                    if args.get("fresh") is True and self.tasks.active() is None:
+                        self.task_apps = None
+                    elif (f := await self.task_apps.newest()) is None or not self.task_apps.belongs(f):
+                        return dict(
+                            jpeg=None,
+                            message="another app is in front, so there is no picture; once the task has ended, "
+                            "fresh=true shows whatever is in front",
+                            seq=None,
+                            label=self.status,
+                            mode=self.mode,
+                            tasks=await self.call("tasks"),
+                        )
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1900,9 +1957,15 @@ class Session:
                     await self.label("Thinking")
                 try:
                     await self.fresh()
+                    images = self.ring.latest()
+                    if self.task_apps is not None:  # fork: as in `observe`, only the task's own apps
+                        await self.task_apps.newest()
+                        images = [f for f in images if self.task_apps.belongs(f)]
+                        if not images:
+                            raise ValueError("another app is in front, so there is no picture to ask about")
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
-                        images=self.ring.latest(),
+                        images=images,
                     )
                 finally:
                     if thinking and self.status == "Thinking":

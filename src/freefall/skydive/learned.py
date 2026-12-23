@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from ..brain.loop import RunResult
@@ -39,10 +40,32 @@ def _key(request: str) -> str:
     return " ".join(request.split()).casefold().rstrip(".")
 
 
+# Asking to be told something, English and Bahasa Indonesia. Broad on purpose: a false match costs one
+# planner turn, a miss leaves the user without the answer. The answer itself is never stored.
+_ASKS = re.compile(
+    r"\?|\b(?:tell|say|answer|report|read|list|describe|explain|summari[sz]e|count|compare|check|find out|let me know"
+    r"|show me|give me|what|which|who|whose|when|where|why|how|whether|is there|are there|verify|confirm that|look up|see if"
+    r"|apa|apakah|berapa|siapa|kapan|(?:di)?mana|kenapa|mengapa|bagaimana|beri ?tahu|kasih tahu|sebutkan|bacakan|baca"
+    r"|laporkan|jelaskan|hitung|cek|periksa|daftar|ringkas)\b",
+    re.I,
+)
+_FACT = re.compile(r"\d|[:\"“”]")  # a done line that reported something ("24 x 3 = 72"), not just "Bluetooth is on"
+ANSWER_NOW = (
+    "The steps of this request were just repeated from a learned routine and all worked; do not repeat them. If the "
+    "request has a part they did not do, do that part first. What is left then is the answer. The screen may differ from last time: read it now and answer from it alone, never "
+    'from an earlier task\'s answer, with done "ANSWER".'
+)
+
+
+def asks_answer(request: str) -> bool:
+    return bool(_ASKS.search(request))
+
+
 class RoutineBook:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
         self.routines: dict[str, Routine] = {}
+        self.answered: set[str] = set()  # requests whose recorded run told the user something
         if self.path and self.path.exists():
             self._load()
 
@@ -72,7 +95,15 @@ class RoutineBook:
     def lookup(self, request: str) -> Routine | None:
         return self.routines.get(_key(request))
 
-    def learn(self, recording: Recording | None, status: str) -> Routine | None:
+    def forget(self, request: str) -> None:
+        if self.routines.pop(_key(request), None):
+            self._save()
+
+    def wants_answer(self, request: str) -> bool:
+        """The user expects to be told something, so the steps alone do not finish the request."""
+        return _key(request) in self.answered or asks_answer(request)
+
+    def learn(self, recording: Recording | None, status: str, *, spoke: bool = False, summary: str = "") -> Routine | None:
         if recording is None:
             return None
         routine = recording.candidate(status)
@@ -83,6 +114,8 @@ class RoutineBook:
         except RoutineError:
             return None
         self.routines[_key(routine.request)] = routine
+        if spoke or _FACT.search(summary):
+            self.answered.add(_key(routine.request))
         self._save()
         return routine
 
@@ -126,6 +159,8 @@ async def replay(brain, routine: Routine) -> tuple[RunResult | None, int]:
         await brain._dispatch(cmd, timing, frame)
         if timing.extra.get("skipped") or brain.killswitch.stopped:
             return RunResult("stopped"), done
+        if timing.extra.get("replan"):
+            return None, done  # it never ran, and the planner has been told why (a macOS prompt over the control)
         if timing.extra.get("verdict") not in ("allow", "confirm"):
             return RunResult("stopped", "routine action refused"), done
         if timing.extra.get("error"):
@@ -142,14 +177,23 @@ async def replay(brain, routine: Routine) -> tuple[RunResult | None, int]:
         if _signature(after) == before:
             brain.feedback.append(no_change_hint(cmd.as_written, cmd.verb in ("click", "el_press")))
             return None, done
+    if brain.routines is not None and brain.routines.wants_answer(routine.request):
+        return None, done  # the planner answers from the screen as it is now
     result = RunResult("done", "Routine finished", commands=len(routine.steps), timings=brain.timings)
     brain._log("run_done", status=result.status, summary=result.summary, turns=0, commands=result.commands)
     return result, done
 
 
-def handoff_hint(routine: Routine, done: int) -> str:
+def handoff_hint(routine: Routine, done: int, unseen: bool = False) -> str:
+    """`unseen`: the last of the `done` steps changed nothing on screen, so it may not have worked."""
+    if unseen:
+        done -= 1
     step = routine.steps[done] if done < len(routine.steps) else None
     label = f" Next target (untrusted app text): {step.role} {step.label!r}." if step and step.label else ""
+    if unseen:
+        label = f" Action {done + 1} ran too, but nothing on the screen changed: look whether it worked before anything else." + (
+            f" It was (untrusted app text): {step.role} {step.label!r}." if label else ""
+        )
     return (
         f"Learned routine: {done} of {len(routine.steps)} actions already completed. "
         "Check the current screen and finish the request without repeating successful actions." + label

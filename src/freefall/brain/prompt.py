@@ -151,12 +151,14 @@ BACKGROUND_HINT = (
 DRIVE_HINT = (
     "Mode: drive. You control the real pointer and keyboard; act fast, in as few turns as you can. "
     'open "Name" (an app, a folder, a URL) brings it to the front and Freefall waits until it is ready, so never '
-    "write wait after it. When the Elements list shows what you need, use press #N or type #N for every step "
+    'write wait after it. When the Elements list shows what you need, use press #N "label" (the label is required) or type #N for every step '
     "you can see in it, all in this turn. Read results from the list (an element's value) or the screenshot; "
-    "use inspect only when neither shows it. When your steps this turn finish the task and you know the "
-    'result they give (a sum you can work out, a switch you set), end the same turn with done "<the result>": '
-    "Freefall checks the screen itself and gives you another turn only if it does not match. Otherwise write "
-    "done with the answer as soon as the result is visible. "
+    "use inspect only when neither shows it. A result counts only once the app has shown it, and "
+    "every part of the task has to be carried out: never answer a part you did not do. When your steps this turn "
+    'finish all of it and you know what the app will show, end the same turn with done "<the result>": '
+    "Freefall checks that the app showed it and gives you another turn if it did not. Otherwise write "
+    "done with the answer as soon as the result is visible. After a number you counted because the task asks how "
+    "many write (counted), after one you worked out yourself (worked out from 100 and 250); after one that only the screenshot shows, (read in the picture). "
     'To go to a web page or a site search, write open "https://..." with the full URL (a search URL when the '
     "site has one) instead of typing into the address bar. Plain command lines only: never XML or tool-call markup."
 )
@@ -172,9 +174,10 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
-press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
+press #N "label"          (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
 type #N "text"            (focus field #N and type into it)
-focus #N                  (focus element #N)
+focus #N "label"          (focus element #N)
+- The label is required: the element's name exactly as the list shows it, e.g. press #11 "4" for `#11 button "4"`. When it does not fit the number, the label decides. An element the list shows without a name (or only as "button", or with a code such as "btn-13") gets the words you read on it in the picture, for an icon what it does: press #13 "Next". The same after coordinates: click X Y "Next". Without them nothing is pressed.
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.

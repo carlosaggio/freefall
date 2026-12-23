@@ -51,7 +51,7 @@ def test_recorded_finder_newest_file_task_passes_offline_in_drive():
         'open "~/dev/ed-platform/docs/research"\npress cmd+2\n',
         'say "Finder is hidden behind Chrome. Please bring the research folder window to the front so I can read the filenames and dates."\n',
         'press cmd+shift+g\ntype "~/dev/ed-platform/docs/research"\npress return\nwait 350\npress cmd+2\npress ctrl+cmd+5\n',
-        'done "The newest file is 2026-12-21-freefall-audit-and-plan.md"\n',
+        'done "The newest file is 2026-12-21-freefall-audit-and-plan.md (read in the picture)"\n',
     ]
     brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None, max_turns=8,
                                        decider=FakeDecider({"risk": 0, "step_done": 0.95}))
@@ -67,7 +67,7 @@ def test_recorded_finder_newest_file_task_passes_offline_in_drive():
 
 def test_drive_never_hands_a_bring_forward_question_back_while_it_can_act():
     script = ['open "Calculator"\n', 'say "Calculator is behind another window. Please bring it to the front."\n',
-              'type "12*34"\n', 'done "408"\n']
+              'type "12*34"\n', 'done "408 (read in the picture)"\n']
     brain, provider, backend, _ = make(script, dry_run=False, early_done_threshold=None, max_turns=6,
                                        decider=FakeDecider({"risk": 0, "step_done": 0.95}))
     desk = Desk(brain, front="Finder", stuck_opens=1, focus_after_front=None)

@@ -153,6 +153,15 @@ public final class Executor {
     struct TargetLeftFront: Error {}
     /// Keys refused before they are posted; `message` is the outcome's error.
     struct RefusedKeys: Error { let message: String }
+    /// Fork: a macOS prompt came up while a line ran (`refusesPrompt`).
+    struct RefusedPrompt: Error { let message: String }
+    /// Fork: the text would reach a password field (`refusesText`).
+    struct RefusedText: Error { let message: String }
+    func textRefused(_ why: String, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome {
+        var out = ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+        (out.localNote, secureInputNote) = (secureInputNote, nil)
+        return out
+    }
     static let sessionChordRefused = "bad_command: system chord (lock, log out or Force Quit) is never sent"
     static let appOnlyChordRefused = "bad_command: system shortcut (app search, app switcher, screenshot, Dock, "
         + "VoiceOver or a focus key) is not sent while keys go only to the shared app"
@@ -205,7 +214,44 @@ public final class Executor {
     /// asynchronous AX trees (Chromium/Electron `contenteditable`) settle before
     /// falling back to key events (which would otherwise insert a duplicate copy).
     public var axTypeSettleTimeout: Double = 0.2
+    /// Fork, Drive only: how long typed text gets to show in the field before it counts as not confirmed.
+    public var driveSettleTimeout: Double = 0.8
+    /// Fork, Drive's scoped capture: true when a press, release or scroll would land on something the
+    /// picture does not show (another window, the Dock, a gap). `seenWindows`: what the frame the line was
+    /// planned on showed. Set by the session.
+    var offScope: ((_ planned: [OSEvent], _ seen: Set<Int>?, _ pointer: (x: Double, y: Double)) -> Bool)?
+    var seenWindows: Set<Int>?
+    static let hiddenWindow = "hidden_window: that point is not in the window the screenshot shows"
+    static let typeUnverified = "type_unverified: the field does not show the text"
+    static let typeJoined = "type_joined: the text went in directly against text that was there"
+    static let caretUnplaced = "caret_unplaced: the caret did not move to the top of the message, so nothing was typed"
+    static let pressUnverified = "press_unverified: the app did not confirm the press"
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
+    /// Fork: Stop, or the user's own input, ended the line this executor is on. Stop waits for the input queue
+    /// (`ClientSession.halt`), so every wait and read here asks. Set by the session for each line.
+    var stopRequested: () -> Bool = { false }
+    static let stoppedLine = "stopped"
+    /// Fork: where text would go now (TextTarget.swift). nil: nothing here reaches the Mac. Replaceable in tests.
+    var textTarget: (() -> SecureFieldMask.TextTarget)?
+    /// Fork: the macOS prompt a line would answer now (SystemPrompt.swift). nil: nothing here reaches the Mac.
+    var promptAt: ((_ planned: [OSEvent], _ held: [String], _ node: pid_t?) -> SystemPrompt?)?
+    /// Fork: the macOS prompts on the screen, to click a control beside them. Replaceable in tests.
+    var promptWindows: () -> [ScopeWindow] = { [] }
+    /// Fork: the app in front is another copy of the app this task works in (FrontScope.strange). Set by the session.
+    var strangeFront: () -> Bool = { false }
+    /// The text of the one prompt the running line may answer.
+    var allowedPrompt: String?
+    /// When something last ran that can move the focus.
+    var focusMovedAt = -1e6
+    var uptime: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// Which app takes secure input: for the user only.
+    var secureInputNote: String?
+    /// Waits 20 ms; false: stop waiting, the line was ended.
+    func goesOn() -> Bool {
+        if stopRequested() { return false }
+        axTypeSleep(20_000)
+        return !stopRequested()
+    }
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -213,6 +259,12 @@ public final class Executor {
         // Dry-run and Guide never get a poster that can reach the OS.
         self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
         self.clock = clock
+        // Only events that reach the Mac can reach a password field.
+        if self.poster is CGEventPoster {
+            textTarget = { [unowned self] in self.liveTextTarget() }
+            promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
+            promptWindows = { DriveScope.prompts(FrontScope.shared.rows()) }
+        }
     }
 
     public var inputBackend: String {
@@ -276,7 +328,10 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd {
+            defer { focusMovedAt = uptime() }
+            return open(name)
+        }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -303,6 +358,9 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if let prompt = refusesPrompt(planned) {
+                return ExecOutcome(ok: false, error: SystemPrompt.code + prompt.text, via: "none", planned: planned, cursor: cursor)
+            }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -316,6 +374,10 @@ public final class Executor {
                     out.localNote = msg.localNote
                     return out
                 }
+            }
+            if let offScope, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }),
+               offScope(planned, seenWindows, pointerLocation()) {
+                return ExecOutcome(ok: false, error: Self.hiddenWindow, via: "none", planned: planned, cursor: cursor)
             }
             // Private mode: HID keys go to whatever app is in front, and focus
             // can move between the chunks of one long `type`. Each key down
@@ -346,6 +408,20 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             }
+            if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), strangeFront() {
+                return ExecOutcome(ok: false, error: Self.hiddenWindow, via: "none", planned: planned, cursor: cursor)
+            }
+            // Fork: nothing of it goes out when a password field would take the text, not even a Shift.
+            if planned.contains(where: { Self.entersText($0, held: held.keys) }), let why = refusesText() {
+                return textRefused(why, planned: planned, cursor: cursor)
+            }
+            // Fork: text typed into a web page is read back; pages drop, reorder or reject keys.
+            if case .type = cmd, let why = startOfBody() {
+                return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+            }
+            let typed = readBack(cmd)
+            // The checks above can take a while: a Stop during them types nothing.
+            if stopRequested() { return ExecOutcome(ok: false, error: Self.stoppedLine, via: "none", planned: planned, cursor: cursor) }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -355,16 +431,243 @@ public final class Executor {
                                    postedAt: t, planned: planned, cursor: cursor)
             } catch let refused as RefusedKeys {
                 return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
+            } catch let refused as RefusedText {
+                return textRefused(refused.message, planned: planned, cursor: cursor)
+            } catch let refused as RefusedPrompt {
+                return ExecOutcome(ok: false, error: refused.message, via: "hid-events", planned: planned, cursor: cursor)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            var out = ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            if let typed { confirm(typed, &out) }
+            switch cmd {
+            case .click:
+                let p = planned.last { $0.x != nil && $0.y != nil }
+                (clickedAt, typedBefore) = (p.map { CGPoint(x: $0.x ?? 0, y: $0.y ?? 0) }, nil)
+            case .type(let text): (clickedAt, typedBefore) = (nil, text)
+            case .wait, .move: break
+            default: (clickedAt, typedBefore) = (nil, nil)
+            }
+            return out
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
         }
+    }
+
+    // MARK: typing into web pages (fork)
+
+    /// One text to confirm after its keys went out: where to read and what was there before.
+    struct ReadBack {
+        var text: String
+        var before: String
+        var read: () -> String?
+        /// The page takes the keys elsewhere (Google Docs' hidden field): nothing to read is no failure.
+        var mayHide = false
+        /// The text piece by piece, to tell a join from two lines the field's value runs together. nil: `read`.
+        var pieces: () -> String? = { nil }
+        /// A multi-line field, where text stuck to other text is a mistake.
+        var area = false
+    }
+
+    /// Set while a `type #N` runs: the field it names.
+    var pendingBody: AXTextField?
+    /// The multi-line web field that is about to take text. Tests replace it.
+    lazy var bodyField: () -> AXTextField? = { [unowned self] in
+        guard let node = self.webField(), node.role == "AXTextArea", !node.isSecure else { return nil }
+        return Self.body(node)
+    }
+
+    /// A message body's lines. A page may give its value without line breaks; its pieces of text still tell them apart.
+    static func bodyText(value: String?, pieces: [String]?) -> String? {
+        if let value, value.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) { return value }
+        return pieces.map { $0.joined(separator: "\n") } ?? value
+    }
+
+    static func body(_ node: AXNode) -> AXTextField {
+        var f = AXTextField(node)
+        f.readValue = { bodyText(value: node.timed { $0.value }, pieces: staticText(node)) }
+        return f
+    }
+
+    /// Before text goes into a message body that holds only a signature: put the caret at the top. A click
+    /// may have landed on the "--" line (run 20261222-235910: "--Test 4: ..."). Moves the caret only; text
+    /// that is there stays, a selection is left alone. An error: it could not, and nothing was typed.
+    func startOfBody() -> String? {
+        guard mode == .drive, offScope != nil, held.isEmpty, let f = pendingBody ?? bodyField(), let raw = f.readValue(),
+              let signature = ComposeBody.signatureStart(raw), (f.readRange()?.length ?? 0) == 0 else { return nil }
+        let up = { self.execute(.press(keys: ["cmd", "up"]), mapping: nil).ok }
+        /// true: at the top; false: elsewhere; nil: the page does not say.
+        func atTop(_ limit: Int) -> Bool? {
+            var last: Bool?
+            for _ in 0..<10 {
+                if stopRequested() { return false }
+                if let r = f.readRange() {
+                    last = r.length == 0 && r.location <= limit
+                    if last == true { return true }
+                }
+                guard goesOn() else { return false }
+            }
+            return last
+        }
+        let limit = max(0, signature - 1)
+        guard up() else { return Self.caretUnplaced }
+        if atTop(limit) == false {
+            guard !stopRequested() else { return Self.stoppedLine }
+            _ = f.setRange(NSRange(location: 0, length: 0))
+            guard atTop(limit) == true else { return Self.caretUnplaced }
+        }
+        if signature == 0 {  // no empty line above the signature: make one (a line break, never a submit)
+            guard execute(.press(keys: ["shift", "return"]), mapping: nil).ok, up() else { return Self.caretUnplaced }
+            axTypeSleep(40_000)
+        }
+        return nil
+    }
+
+    /// Set while a `type #N` does its own read-back.
+    var pendingRead: ReadBack?
+    /// Tests replace how the focused web field is found.
+    lazy var webField: () -> AXNode? = { [unowned self] in
+        // Right after a click the page still names the field that had the focus before.
+        for i in 0..<15 {
+            if self.stopRequested() { return nil }
+            if let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).timed({ $0.focused }), node.timed({ $0.isText }),
+               self.clickedAt.map({ p in node.frame?.contains(p) ?? true }) ?? true || i == 14 {
+                if i == 14 { self.clickedAt = nil }  // asked long enough: the focused field it is
+                return Self.inWebPage(node, pid: pid) ? node : nil
+            }
+            if self.clickedAt == nil || !self.goesOn() { return nil }
+        }
+        return nil
+    }
+    /// Where the last line clicked, when nothing ran since.
+    var clickedAt: CGPoint?
+    /// The text the last line typed, when nothing but typing ran since.
+    var typedBefore: String?
+
+    func readBack(_ cmd: Command) -> ReadBack? {
+        guard case .type(let text) = cmd else { return nil }
+        if let r = pendingRead { return r }
+        guard mode == .drive, offScope != nil, let node = webField(), !node.isSecure else { return nil }
+        return Self.readBack(text, node)
+    }
+
+    static func readBack(_ text: String, _ node: AXNode) -> ReadBack {
+        let f = node.frame
+        return ReadBack(text: text, before: fieldText(node) ?? "", read: {
+            // A page may swap the field for a new one while typing: then the focused one speaks.
+            if !node.role.isEmpty { return fieldText(node) }
+            return AXNode.application(pid: node.pid).focused.flatMap { $0.isText && !$0.isSecure ? fieldText($0) : nil }
+        }, mayHide: f.map { $0.width < 12 || $0.height < 8 || $0.minX < -1000 } ?? true,
+           pieces: { staticText(node).map { $0.joined(separator: "\n") } }, area: node.role == "AXTextArea")
+    }
+
+    /// A field's text: its value, else (a rich editor without one) the text inside it.
+    static func fieldText(_ node: AXNode) -> String? {
+        let value = node.timed { $0.value }
+        if let value, !TypedText.clean(value).isEmpty { return value }
+        return staticText(node)?.joined(separator: " ") ?? value
+    }
+
+    static func staticText(_ node: AXNode) -> [String]? {
+        var parts: [String] = []
+        var stack = Array(node.children.reversed())
+        var seen = 0
+        // An app that hangs answers each read late: the whole walk gets half a second, so Stop never waits long.
+        let until = ProcessInfo.processInfo.systemUptime + 0.5
+        while let n = stack.popLast(), seen < 200, ProcessInfo.processInfo.systemUptime < until {
+            seen += 1
+            n.timed { n in
+                if n.isSecure { return }
+                if n.role == "AXStaticText", let v = n.value { parts.append(v) }
+                stack.append(contentsOf: n.children.reversed())
+            }
+        }
+        return parts.isEmpty ? nil : parts
+    }
+
+    /// Poll until the field shows the text; then `observed.value`. Otherwise `type_unverified`: the keys
+    /// went out, so nothing is ever typed again here.
+    func confirm(_ r: ReadBack, _ out: inout ExecOutcome) {
+        var last: String?
+        var result = TypedText.Result.unchanged
+        let polls = max(1, Int((driveSettleTimeout / 0.02).rounded()))
+        for i in 0..<polls {
+            if stopRequested() {  // nobody reads this answer any more
+                out.observed["readback"] = "stopped"
+                return
+            }
+            last = r.read()
+            if let last { result = TypedText.check(r.text, before: r.before, after: last) }
+            if result == .landed { break }
+            if i < polls - 1 { axTypeSleep(20_000) }
+        }
+        // A Return in the text can submit and empty the field; a hidden field says nothing.
+        let silent = last == nil || (result == .unchanged && r.mayHide) || r.text.contains(where: \.isNewline)
+        if result == .landed, r.area, let shown = r.pieces() ?? last, TypedText.joined(r.text, after: shown, own: typedBefore) {
+            out.ok = false
+            out.error = Self.typeJoined
+            out.observed["readback"] = "joined"
+        } else if result == .landed {
+            out.observed["value"] = String((last ?? "").prefix(200))
+        } else if silent {
+            out.observed["readback"] = "none"
+        } else {
+            out.ok = false
+            out.error = Self.typeUnverified
+            out.observed["readback"] = result == .unchanged ? "unchanged" : "different"
+        }
+    }
+
+    /// `node` is in a web page, or anywhere in a browser (its address bar completes what is typed).
+    static func inWebPage(_ node: AXNode, pid: pid_t) -> Bool {
+        if FrontScope.shared.isBrowser(pid) { return true }
+        var p: AXNode? = node
+        let until = ProcessInfo.processInfo.systemUptime + 0.5
+        for _ in 0..<40 {
+            guard let n = p, ProcessInfo.processInfo.systemUptime < until else { return false }
+            let (role, parent) = n.timed { ($0.role, $0.parent) }
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" || role == "AXApplication" { return false }
+            p = parent
+        }
+        return false
+    }
+
+    /// `type #N` in a web page: focus the field, make sure it has the focus, and type with real keys. Setting
+    /// the text through accessibility shows it in the page while the page's own code never hears of it
+    /// (run 20261222-224840: address and subject on screen, neither in the message).
+    func typeIntoWebField(_ text: String, node: AXNode, app: AXNode, pid: pid_t, mapping: Mapping?, axOnly: Bool,
+                          focus: () -> Bool, clickCenter: () -> ExecOutcome) -> ExecOutcome {
+        func hasFocus() -> Bool {
+            var p = app.timed { $0.focused }
+            for _ in 0..<12 {
+                guard let n = p, !stopRequested() else { return false }
+                if CFEqual(n.element, node.element) { return true }
+                p = n.timed { $0.parent }
+            }
+            return false
+        }
+        let already = hasFocus()
+        if !node.isSecure {
+            pendingRead = Self.readBack(text, node)
+            if node.role == "AXTextArea" { pendingBody = Self.body(node) }
+        }
+        defer { (pendingRead, pendingBody) = (nil, nil) }
+        return typeIntoElement(text, pid: pid, mapping: mapping, focus: {
+            guard !already else { return true }
+            guard focus() else { return false }
+            for _ in 0..<15 where !hasFocus() {
+                guard goesOn() else { return false }
+            }
+            guard hasFocus() else { return false }
+            // Typing goes on after what is there, never into the middle of it. A message with a signature or a
+            // quoted text below: the page's own place for the caret, or startOfBody.
+            if let n = node.value?.utf16.count, n > 0, !ComposeBody.hasTail(Self.bodyText(value: node.value, pieces: Self.staticText(node)) ?? "") { _ = AXTextField(node).setRange(NSRange(location: n, length: 0)) }
+            return true
+        }, axOnly: axOnly, axInsert: { nil }, clickCenter: clickCenter)
     }
 
     /// `beforeKey`: checked before each key down and unicode chunk; false
@@ -372,9 +675,10 @@ public final class Executor {
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
     func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
+        var typed = false
         do {
             for e in evs {
-                if let beforeKey, e.kind == .keyDown || e.kind == .unicode, !beforeKey() { throw TargetLeftFront() }
+                if e.kind == .keyDown || e.kind == .unicode, stopRequested() || beforeKey?() == false || strangeFront() { throw TargetLeftFront() }
                 // Lock, log out and Force Quit chords reach loginwindow even when
                 // posted to one process: never, in any acting mode, however the
                 // keys were held. Nor system shortcuts where keys stay in the
@@ -385,7 +689,20 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
+                // Fork: a prompt can come up between two pieces of text or before a click lands.
+                if e.kind == .keyDown || e.kind == .unicode || e.kind == .mouseDown, let prompt = refusesPrompt([e]) {
+                    throw RefusedPrompt(message: SystemPrompt.opened + prompt.text)
+                }
+                // Fork: asked again for every piece, last thing before it goes out.
+                if Self.entersText(e, held: held.keys) {
+                    if let why = refusesText() {
+                        if why == Self.stoppedLine { throw TargetLeftFront() }
+                        throw RefusedText(message: typed ? Self.passwordField + ": partly" : why)
+                    }
+                    typed = true
+                }
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
+                if Self.movesFocus(e, held: held.keys) { focusMovedAt = uptime() }
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
@@ -625,7 +942,8 @@ public final class Executor {
 
     func waitForAXValue(_ field: AXTextField, matching accept: (String) -> Bool) -> String? {
         let stepUs: useconds_t = 10_000  // 10 ms
-        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        let timeout = mode == .drive ? max(axTypeSettleTimeout, driveSettleTimeout) : axTypeSettleTimeout
+        let maxPolls = max(0, Int((timeout * 1000 / 10).rounded()))
         for attempt in 0...maxPolls {
             if let after = field.readValue(), accept(after) { return after }
             if attempt < maxPolls { axTypeSleep(stepUs) }
@@ -642,6 +960,7 @@ public final class Executor {
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
+        if mode == .drive, field.isSecure { return ExecOutcome(ok: false, error: Self.passwordField, via: "none", planned: planned) }
         let before = field.isSecure ? "" : (field.readValue() ?? "")
         let t = clock.now()
         // 1) Replace the selection (inserts at the caret, like typing).
@@ -654,6 +973,7 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
+            if let out = ambiguous(field, before: before, at: t, planned: planned) { return out }
         }
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
@@ -668,8 +988,17 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
             }
+            if let out = ambiguous(field, before: before, at: t, planned: planned) { return out }
         }
         return nil
+    }
+
+    /// Fork, Drive: an accessibility write changed the field, but not to the text asked for. Another write
+    /// would add to it, so it stops here and the brain looks. A field that still reads as before took
+    /// nothing: the caller goes on to the next way.
+    func ambiguous(_ field: AXTextField, before: String, at t: Double, planned: [OSEvent]) -> ExecOutcome? {
+        guard mode == .drive, let after = field.readValue(), Self.normalizeAXText(after) != Self.normalizeAXText(before) else { return nil }
+        return ExecOutcome(ok: false, error: Self.typeUnverified, via: "ax-insert", postedAt: t, observed: ["readback": "different"], planned: planned)
     }
 
     /// Return confirms and Escape cancels the focused element when it supports it.
@@ -714,35 +1043,28 @@ public final class Executor {
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        var opened: pid_t?  // the process that took it: another copy of the same app stays where it is
+        func ended(_ app: NSRunningApplication?, _ e: Error?) {
+            (failed, opened) = (e != nil, app?.processIdentifier)
+            done.signal()
+        }
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open([url], withApplicationAt: browser, configuration: cfg) { ended($0, $1) }
             } else {
-                ws.open(url, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open(url, configuration: cfg) { ended($0, $1) }
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { ended($0, $1) }
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { ended($0, $1) }
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         if failed { return "open_failed" }
-        if activate { Executor.bringForward(target) }
+        if activate { Executor.bringForward(target, opened) }
         return nil
     }
 
@@ -753,27 +1075,60 @@ public final class Executor {
         return handlers.contains(front) ? front : nil
     }
 
+    /// The app that opens `target`. A link without a browser of its own: the default app for it, so the page
+    /// (or the draft of a mailto:) comes to the front instead of the app that was there.
+    static func opens(_ target: OpenTarget, handler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }) -> URL? {
+        switch target {
+        case .folder: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        case .app(let path): return URL(fileURLWithPath: path)
+        case .link(let url, let browser): return browser ?? handler(url)
+        }
+    }
+
     /// Fork (carlos/drive-10x): macOS may refuse `activates` from a process that is not itself active
     /// (a menu-bar app, the headless client), so the opened app stayed behind the terminal and Drive
     /// typed into the wrong app. Ask the app itself to come forward through accessibility
     /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
-    static func bringForward(_ target: OpenTarget) {
-        let bundle: String?
-        switch target {
-        case .folder: bundle = "com.apple.finder"
-        case .app(let path): bundle = Bundle(path: path)?.bundleIdentifier
-        case .link(_, let browser): bundle = browser.flatMap { Bundle(url: $0)?.bundleIdentifier }
-        }
-        guard let id = bundle else { return }
+    static func bringForward(_ target: OpenTarget, _ pid: pid_t?) {
+        guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return }
         for _ in 0..<20 {  // up to 1 s for a launching app to appear
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
-                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
-                _ = AXNode.application(pid: app.processIdentifier).set(kAXFrontmostAttribute, kCFBooleanTrue)
-                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
+            if let pid = pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.processIdentifier {
+                if Apps.frontmost?.processIdentifier == pid { return }
+                _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+                if Apps.frontmost?.processIdentifier == pid { return }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
     }
+
+    /// Fork: the running processes of an app bundle, e.g. a second Chrome with its own --user-data-dir.
+    /// Replaceable in tests.
+    var instances: (String) -> [pid_t] = { path in
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let id = Bundle(url: url)?.bundleIdentifier
+        return NSWorkspace.shared.runningApplications
+            .filter { !$0.isTerminated && ($0.bundleURL?.standardizedFileURL == url || (id != nil && $0.bundleIdentifier == id)) }
+            .map(\.processIdentifier)
+    }
+    /// A browser process's address field. Replaceable in tests.
+    var addressBar: (pid_t) -> AddressBar = { Executor.liveAddressBar($0) }
+    /// Which of several instances the task works in. Set by the session in Drive's scoped capture.
+    var preferredInstance: ([pid_t]) -> pid_t? = { _ in nil }
+    /// Bring one instance and its window forward; false when it did not come. Replaceable in tests.
+    lazy var raiseInstance: (pid_t) -> Bool = { [unowned self] pid in
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.5)
+        return comesForward(pid) {
+            NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+            _ = app.set(kAXFrontmostAttribute, kCFBooleanTrue)
+            // It can be the app in front and still lie under another instance's window.
+            if let w = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) { _ = w.perform(kAXRaiseAction) }
+            return Apps.frontmost?.processIdentifier == pid
+        }
+    }
+
+    /// Replaceable in tests.
+    var browserInFront: (URL) -> URL? = { Executor.frontBrowser(for: $0) }
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
@@ -808,7 +1163,8 @@ public final class Executor {
                 } else if mode == .drive, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     // Fork (carlos/drive-10x): a web page opens in the browser in front (the one the task is
                     // using, Safari when the task says Safari), not always in the default browser.
-                    browser = Executor.frontBrowser(for: url)
+                    // With no browser in front, name the default one: it is then brought forward by name.
+                    browser = browserInFront(url) ?? defaultHandler(url)
                 }
                 target = .link(url: url, browser: browser)
             } else {
@@ -835,7 +1191,25 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
+        var chosen: pid_t?
+        var pids: [pid_t] = []  // a web address: the browser's processes
+        if mode == .drive, case .app(let path) = target {
+            let pids = instances(path)
+            if pids.count > 1 { chosen = preferredInstance(pids) }
+        } else if mode == .drive, targetApp == nil, kind == "url", case .link(_, let browser?) = target {
+            pids = instances(browser.path)
+        }
+        if let chosen {
+            // Never fall back to the other instance: its windows are not this task's.
+            guard raiseInstance(chosen) else { return fail(stopRequested() ? Self.stoppedLine : "open_failed") }
+        } else if pids.count > 1, case .link(let url, _) = target {
+            // macOS would pick one of them: only a copy that is known to be the task's, or none.
+            guard let here = instance(of: pids) else { return fail(Self.noKnownCopy) }
+            if let why = openInTab(url, pid: here) { return fail(why) }
+        } else if let err = performOpen(target, mode == .drive) {
+            return fail(err)
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -863,11 +1237,21 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
+        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+        } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
+            // The brain counts this app as the task's own, so say who took the address, also a mail one.
+            observed["opened_app"] = appName(app)
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    /// What the frames will call the app at `url`. Replaceable in tests.
+    var appName: (URL) -> String = { url in
+        let path = url.standardizedFileURL
+        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == path }?.localizedName
+            ?? url.deletingPathExtension().lastPathComponent
     }
 
     // MARK: - copy X Y W H
@@ -946,7 +1330,7 @@ public final class Executor {
         if let name = targetApp {
             guard let p = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
             pid = p
-        } else if mode == .drive, let front = Apps.frontmost?.processIdentifier {
+        } else if mode == .drive, let there = Apps.frontmost?.processIdentifier, let front = there == ownPID ? there : FrontScope.shared.front() {
             // Fork (carlos/drive-10x): Drive's table is the frontmost app's; act only while that
             // app is still in front.
             pid = front
@@ -979,6 +1363,7 @@ public final class Executor {
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: node.summary, cursor: center)
         }
+        if let prompt = refusesPrompt([], node: nodePid) { return fail(SystemPrompt.code + prompt.text) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -990,12 +1375,16 @@ public final class Executor {
         func focus() -> Bool {
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
+            focusMovedAt = uptime()
             return true
         }
-        // The pixel path at the element's centre, for elements without the AX action.
+        // The pixel path at the element's centre, for elements without the AX action. Fork: beside a macOS prompt that
+        // lies over the centre.
         func atCenter(_ c: Command) -> ExecOutcome {
             if axOnly { return Self.axFocusFailed }
-            guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
+            let (point, covered) = clickPoint(now.frame, centre: center)
+            if let covered { return fail(SystemPrompt.covers + covered) }
+            guard let p = point, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
             switch c {
@@ -1008,14 +1397,31 @@ public final class Executor {
         case .pressElement:
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
-                return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
+            } else if node.actions.contains(kAXPressAction) {
+                let e = node.performing(kAXPressAction)
+                focusMovedAt = uptime()
+                if e == .success { return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center) }
+                // Fork: the app may have acted and only failed to say so (it was busy sending). A click on
+                // top would press twice; the brain looks first.
+                if mode == .drive, !Self.neverPressed.contains(e) {
+                    return ExecOutcome(ok: false, error: Self.pressUnverified, via: "ax-press", postedAt: t, cursor: center)
+                }
             }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if mode == .drive, node.isSecure { return fail(Self.passwordField) }
+            if mode == .drive, case .value(let names) = SecureFieldMask.fieldNames(node.element), SecureFieldMask.namesCredential(names) {
+                return fail(Self.passwordField + ": named")
+            }
+            if mode == .drive, offScope != nil, Self.inWebPage(node, pid: pid) {
+                var out = typeIntoWebField(text, node: node, app: app, pid: pid, mapping: mapping, axOnly: axOnly, focus: focus,
+                                           clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+                out.cursor = center
+                return out
+            }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
@@ -1030,6 +1436,9 @@ public final class Executor {
             return fail("bad_command: not an element command")
         }
     }
+
+    /// Accessibility errors that say the press never reached the control.
+    static let neverPressed: Set<AXError> = [.actionUnsupported, .notImplemented, .illegalArgument, .invalidUIElement, .apiDisabled]
 
     /// `type #N`: focus the field (or click it), insert the text through AX,
     /// else fall back to key events. In drive mode key events go to the

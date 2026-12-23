@@ -58,6 +58,13 @@ class FrameRing:
                 if not loop.is_closed():
                     raise
 
+    def drop_before(self, seq: int) -> None:
+        """Forget frames older than `seq` (fork: another app's window, before a task's own app came up)."""
+        with self._lock:
+            kept = [f for f in self._frames if f.seq >= seq]
+            self._frames.clear()
+            self._frames.extend(kept)
+
     def latest(self, n: int = 1) -> list[Frame]:
         with self._lock:
             return list(self._frames)[-n:] if n > 0 else []

@@ -371,7 +371,7 @@ Tools:
 | Tool | What it does |
 |---|---|
 | `freefall_observe` | Latest screen frame plus label, mode and tasks |
-| `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
+| `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`; `job: "ui-test"` writes `feedback.json`/`feedback.md`, `retest` takes an earlier feedback file and marks each finding fixed or still present); returns a task id |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |

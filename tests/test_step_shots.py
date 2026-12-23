@@ -98,7 +98,7 @@ def test_steps_pictures_and_summary(tmp_path):
     assert data["steps"][0]["screenshot"] == str(folder / "001-open-calculator.png")
     assert data["steps"][3]["screenshot"] is None and data["steps"][4]["outcome"] == "failed: stale_target"
     md = (folder / "summary.md").read_text()
-    assert '| 1 | `open "Calculator"` | ok | [001-open-calculator.png](001-open-calculator.png) |' in md
+    assert '| 1 | `open "Calculator"` |  | ok | [001-open-calculator.png](001-open-calculator.png) |' in md
     assert "failed: stale_target" in md and "final.png" in md
 
 
@@ -112,7 +112,7 @@ def test_each_run_gets_its_own_folder(tmp_path):
 def test_run_task_with_screenshots_saves_every_step(monkeypatch, tmp_path):
     as_brain_host(monkeypatch, "macos")
     seen = []
-    planner(monkeypatch, [['open "Calculator"', 'type "12*7"', "press return", 'done "84"']], seen)
+    planner(monkeypatch, [['open "Calculator"', 'type "12*7"', "press return", 'done "84 (read in the picture)"']], seen)
 
     async def run():
         async with client("drive", platform="macos", drive_consent=True) as (ws, s):

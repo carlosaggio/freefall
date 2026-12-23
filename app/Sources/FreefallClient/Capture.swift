@@ -24,12 +24,16 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// Fork, Drive's scoped capture (DriveScope): the window numbers this frame shows, and their app. The
+    /// numbers stay on this Mac; the brain gets the app's name.
+    public var shown: Set<Int>?
+    public var app: String?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
-                  captured: captured.map { min($0, ts) })
+                  captured: captured.map { min($0, ts) }, app: app)
     }
 }
 
@@ -48,6 +52,9 @@ public struct CaptureOptions: Sendable {
     /// only its windows are captured, at their screen positions.
     public var targetApp: String?
     /// Private mode with a target app: mask, crop and bind to its process.
+    /// Fork: Drive over the whole display shows only the window being worked in (DriveScope); the frame
+    /// keeps the display's size, so coordinates do not change. Everything else is black.
+    public var scopesToFront = false
     public var guardsFrames: Bool { mode.guardsFrames(targetApp: targetApp) }
     /// How long a just-launched target app gets to appear on screen.
     public var targetWait: Double = 5
@@ -165,6 +172,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
+            if options.scopesToFront {
+                let ids = scopePlan().numbers
+                let made = Self.scopeFilter(scDisplay, content: content, ids: ids)
+                filter = made.filter
+                scopeLive = made.live
+                scopeDisplay = scDisplay
+                break
+            }
             filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
             followDrawLayer(scDisplay)
         case .refuse:
@@ -179,7 +194,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             snapshotFilter = filter
             lastCallback = clock.now()
-            if !stopped { startWatchdog() }
+            if !stopped { startWatchdog(); startScope() }
         }
         if stopped { stop() }  // stop() raced the asynchronous start
     }
@@ -206,7 +221,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
         cfg.width = w
         cfg.height = h
-        if area != full {
+        // Scoped: pinned to the display. Without the menu bar in the filter (auto-hidden) ScreenCaptureKit
+        // would crop to the window and scale it up, and coordinates would no longer fit.
+        if options.scopesToFront || area != full {
             cfg.sourceRect = CGRect(x: area.x - full.x, y: area.y - full.y, width: area.widthPt, height: area.heightPt)
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
@@ -408,7 +425,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// to a configuration other than the current one.
     func geometry(of pb: CVPixelBuffer, displayTime: UInt64?) -> DisplayGeometry? {
         if regionPending || movingTo != nil { return nil }
-        if let t = displayTime, t < regionSince { return nil }
+        if let t = displayTime, t < regionSince || t < scopeSince { return nil }
         let (w, h) = Mapping.frameSize(widthPt: display.widthPt, heightPt: display.heightPt, scale: display.scale, maxEdge: options.maxEdge)
         guard CVPixelBufferGetWidth(pb) == w, CVPixelBufferGetHeight(pb) == h else { return nil }
         return display
@@ -450,6 +467,93 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    // MARK: Drive's scoped capture (fork, DriveScope)
+
+    /// What may be shown now. Replaceable in tests.
+    var scopePlan: () -> DrivePlan = { FrontScope.shared.plan().plan }
+    /// The windows the stream's filter holds. Nothing else can be in its pixels.
+    var scopeLive: Set<Int> = []
+    var scopeDisplay: SCDisplay?
+    var scopeTimer: DispatchSourceTimer?
+    var scopePending = false
+    /// Asked for but not capturable (gone already, or never listed): not asked for again until the plan changes.
+    var scopeTried: Set<Int> = []
+    /// Pixels from before this moment may show a window the filter no longer holds.
+    var scopeSince: UInt64 = 0
+
+    /// A filter with exactly `ids`, composited at their places on the display, over nothing. An empty filter
+    /// is an error in ScreenCaptureKit, so the menu bar is always in it; the mask hides it when it may not show.
+    static func scopeFilter(_ d: SCDisplay, content: SCShareableContent, ids: Set<Int>) -> (filter: SCContentFilter, live: Set<Int>) {
+        let wins = content.windows.filter { ids.contains(Int($0.windowID)) }
+        let bars = content.windows.filter { $0.title == "Menubar" && ($0.owningApplication?.applicationName ?? "").isEmpty }
+        let f = SCContentFilter(display: d, including: wins + bars)
+        if #available(macOS 14.2, *) { f.includeMenuBar = true }  // a full-screen Space has no menu bar window
+        return (f, Set(wins.map { Int($0.windowID) }))
+    }
+
+    /// Put `ids` into the running stream's filter; answers with what it now holds. Replaceable in tests.
+    lazy var rescope: (Set<Int>, @escaping (Set<Int>?, SCContentFilter?) -> Void) -> Void = { [weak self] ids, done in
+        guard let self, let s = self.stream, let d = self.scopeDisplay else { return done(nil, nil) }
+        Task {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return done(nil, nil) }
+            let made = Self.scopeFilter(d, content: content, ids: ids)
+            do { try await s.updateContentFilter(made.filter) } catch { return done(nil, nil) }
+            done(made.live, made.filter)
+        }
+    }
+
+    func startScope() {
+        guard options.scopesToFront, options.mode == .screen else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 0.1, repeating: 0.1, leeway: .milliseconds(20))
+        t.setEventHandler { [weak self] in
+            guard let self, !self.stopped, !self.scopePending else { return }
+            self.followScope(self.scopePlan())
+        }
+        t.resume()
+        scopeTimer = t
+    }
+
+    /// Bring the filter to `plan`. Runs on the capture queue.
+    func followScope(_ plan: DrivePlan) {
+        let want = plan.numbers
+        guard !scopePending, !stopped, want != scopeLive, want != scopeTried || plan.overshows(live: scopeLive) else { return }
+        scopePending = true
+        scopeTried = want
+        filterGeneration &+= 1
+        rescope(want) { [weak self] live, filter in
+            guard let self else { return }
+            let applied = mach_absolute_time()
+            self.queue.async {
+                self.scopePending = false
+                guard let live, !self.stopped else {
+                    if live == nil { self.scopeTried = [] }  // the next tick tries again; frames stay dropped
+                    return
+                }
+                self.scopeLive = live
+                self.scopeSince = applied
+                self.filterGeneration &+= 1
+                if let filter { self.snapshotFilter = filter }
+                self.snapshotNow()  // a quiet screen would keep the old picture for a while
+            }
+        }
+    }
+
+    /// One picture right after the filter changed.
+    func snapshotNow() {
+        guard !stopped, !snapshotPending, snapshotFilter != nil else { return }
+        snapshotPending = true
+        let generation = filterGeneration, asked = clock.now()
+        snapshot(configuration(for: display)) { [weak self] pb in
+            guard let self else { return }
+            self.queue.async {
+                self.snapshotPending = false
+                guard let pb, !self.stopped, self.filterGeneration == generation else { return }
+                self.process(pb, status: nil, displayTime: nil, captured: asked)
+            }
+        }
+    }
+
     public func stop() {
         if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
         stopLock.lock()
@@ -458,6 +562,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             watchdog?.cancel()
             watchdog = nil
+            scopeTimer?.cancel()
+            scopeTimer = nil
         }
         let s = stream
         stream = nil
@@ -629,6 +735,25 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             jpeg = out.jpeg
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
+        } else if options.scopesToFront {
+            // Drive: only the window being worked in and what belongs to it. The filter holds nothing
+            // else; the mask cuts to the same rectangles once more. While the filter still holds a
+            // window that may not show any more, nothing goes out. No window known: a black picture,
+            // so the brain can still open an app.
+            let plan = scopePlan()
+            followScope(plan)
+            // While a switch is under way the pixels may already hold what was asked for then.
+            guard !plan.overshows(live: scopePending ? scopeLive.union(scopeTried) : scopeLive),
+                  let fields = maskFields(.window(front: Apps.frontmost?.processIdentifier, plan: plan,
+                                                  live: scopePending ? scopeLive.intersection(scopeTried) : scopeLive)) else { return }
+            let rects = CaptureSource.maskRects(windows: plan.rects(live: scopeLive), mapping: Mapping(shotW: width, shotH: height, display: area))
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
+            guard let jpeg = Self.jpeg(Self.masked(image, rects: rects, height: height), quality: options.jpegQuality, context: ci), !stopped else { return }
+            let seen = plan.numbers.intersection(scopeLive)
+            // `windows` says only whether one is shown: a tooltip or a suggestion list is no new screen to plan on.
+            send(jpeg, width: width, height: height, changed: changed, area: area, windows: seen.isEmpty ? 0 : 1, captured: captured,
+                 shown: seen, app: plan.pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? DriveScope.promptOwner(plan, seen: seen))
+            return
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
@@ -698,13 +823,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil,
+              shown: Set<Int>? = nil, app: String? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, shown: shown, app: app))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {
