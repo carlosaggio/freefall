@@ -85,10 +85,10 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   the words written in it, and the control that has the focus now. Any of them that orders or pays stops it ("orders sheet", "my orders" and "open order 12" make no ordering job).
   Any name the app gives is one ("+", "2x", "iPhone"), except a code id ("btn-13", "SubmitBtn", "Button 3"). A control without a name needs a label that says what it does:
   `press #13 "Next"`, `click 362 326 "Menu icon"`, `focus #13 "Next"`. One that says only how it looks or where it is ("blue button", "shop page") is refused; outside ordering
-  jobs the second one will do, unless the page speaks of paying. On a page that says it takes a payment or shows an order for review, the task itself has to name the control.
+  jobs the second one will do, unless the page speaks of paying. On a page that takes a payment (its title, address or a heading says so) or shows an order for review ("order summary", "total to pay" anywhere on it) a label that may be the last step ("Continue", "Submit", "OK") counts only when the task has it; "Close", "Menu" or "+" always do.
   These refusals explain and the run goes on; three turns in a row in which nothing ran end it, as always. Rows, cells, pictures and plain text need no label. After a Tab, in any
   job, Return and Space need to know what has the focus (`focus #N "what it says"` tells). A link called "Buy now, pay later" or "Subscribe and save" opens an article; a button of that name pays. A wrong label is believed.
-- **What has the focus.** The Mac app reads it again 0.3 s after a line (1.2 s after an `open`) and reports it as `settled`. Before, the one report after a Tab came too early to
+- **What has the focus.** The Mac app reports a control by its own name only; for one without a name it adds what is around it (`around`), which is never its name: in Chrome that is the page's title. It reads the focus again 0.3 s after a line and reports it as `settled`; when it is what it was before the line, or after an `open`, 1.2 s after. Before, the one report after a Tab came too early to
   count and, as nothing changed, never again.
 - **Passwords.** The Mac app decides, because only it knows where the focus is. Right before every piece of text, character
   key or paste it reads the focused element and secure input again (`TextTarget.swift`; after a click, Tab, Return or the
@@ -101,7 +101,7 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   counts as one too (`: named`), in the Mac app and, from the reported focus, in the brain; both have the same word list. After "Forgot password?" or "Show password" typing goes ahead. With an older Mac app the brain keeps its own rule: no
   text after such a control until an ordinary, named field is reported with the focus. Text the task gives as a credential is refused in every field: a
   credential's name (password, passcode, PIN, OTP, CVV, verification or security code, kata sandi) with a value next to it, before or after ("password hunter2", "PIN is 4821", "use X as the password").
-  A value has a digit or stands in quotes, so "best password manager" and "the password is required" are typed; card numbers count with or without spaces. The check of the field is the main guard. Not covered: a password shown as plain
+  A value has a digit or a symbol in it or stands in quotes; for a password also the word after "is", ":", "=" or "dengan", unless it says what state it is in. So "best password manager" and "the password is required" are typed; card numbers count with or without spaces. The check of the field is the main guard. Not covered: a password shown as plain
   text in a field without such a name, Edit > Paste from the menu, Background mode. The Mac app never gets the label. `run.json`
   (`written`, `label`) and `summary.md` show the line as written and whether its label was missing, matched, re-resolved or refused; nothing of that for password fields.
 - **macOS prompts** ("X" would like to access ...) are answered, Allow or Don't Allow, only when the job drives the program that asks, the task names it
@@ -112,7 +112,7 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   go through while accessibility says the app in front has the keyboard. A prompt the planner has not seen yet is looked at first; then
   the brain (`skydive/prompts.py`) sends the line again with that text when the prompt is the task's, and the app lets it answer that prompt only. Another
   program's prompt stays: the task's app is brought back in front, the run goes on, a third try in a row (it blocks the work) ends it with "a macOS prompt from X is waiting for you",
-  and the summary always names it. A control partly under a prompt is clicked where it shows; one that is all covered is not pressed, and the planner and the summary say so (`prompt_covers`).
+  and the summary always names it. A prompt that is in front when a job starts is not its app: that is the one of the top ordinary window, which is brought to the front. A control partly under a prompt is clicked where it shows; one that is all covered is not pressed, and the planner and the summary say so (`prompt_covers`).
 - **Which password fields are blacked out.** The scan covers every window of the app. A field is left out of the mask only when its window is certainly not in
   the picture (it matches, by place and title, a window behind that the capture filter does not hold, no shown one by title, and no shown window changed its title since the scan), or a macOS prompt the filter holds covers it whole. Unknown means masked.
 - **A job that did nothing** of what it was told to type or press ends as `unverified`, whatever the planner wrote. An `answer` is what a reading job asks for.
@@ -139,8 +139,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
 - **A UI test stays in its app and on its site.** `open` of an app the task does not name is refused; a browser may be opened until the first page was seen. A run that wrote done but saw
   no page at all, or was on a site the task does not name, ends as `incomplete` (`unverified` to the caller).
-- **How much a UI test saw** is a fact, not a guess at what the task meant. The report always says "opened 4 of 5 pages; not opened: Hours" (`coverage`, `pages_missed`, `summary.md`, the outcome text). Pages are those of the
-  navigation: links on two or more pages it saw. A planner that writes done with pages left is told once; then the run is `done` when every known page was opened, else `done_some_pages`: no failure, no plain `done`
+- **How much a UI test saw** is a fact, not a guess at what the task meant. The report always says "opened 4 of 5 pages; not opened: Hours" (`coverage`, `pages_missed`, `summary.md`, the outcome text). Pages are all of the
+  site that an opened page links to, counted up to 30 ("more than 30"). A planner that writes done with pages left is told once; then the run is `done` when every known page was opened, else `done_some_pages`: no failure, no plain `done`
   (`freefall ui-test` exits 0). Findings, and what a retest found fixed or still present, are counted from its notes, not from the planner's sentence. Black areas and macOS prompts are not part of the page and no faults. localhost and 127.0.0.1 are one site.
 - **Two copies of one browser** (a second `--user-data-dir`). macOS opens an address in any of them, so Drive opens it itself in the process the task
   used, else the one in front; when neither is known it is not opened: new tab, address, Return, each key only while that process is in front and the address bar has the focus and shows that address, with or without `http://` and a last slash (`OpenInInstance.swift`). When that does not work the address is not opened (`open_failed`).

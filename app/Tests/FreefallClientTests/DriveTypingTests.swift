@@ -464,6 +464,13 @@ import Testing
         now = 33  // another app came forward
         #expect(scope.latest(of: [11, 22]) == 22)
         #expect(scope.latest(of: [11, 44]) == nil)
+        now = 40  // a macOS prompt is in front: the app under it is the one worked in, and both are shown
+        scope.rows = {
+            [ScopeWindow(number: 9, pid: 40, layer: 8, x: 0, y: 0, w: 300, h: 200, owner: "UserNotificationCenter"),
+             ScopeWindow(number: 3, pid: 33, layer: 0, x: 0, y: 0, w: 800, h: 600, title: "Page")]
+        }
+        (scope.focus, scope.isPrompt) = ({ _ in nil }, { $0 == 40 })
+        #expect(scope.front() == 33 && scope.plan().plan.numbers == [3, 9] && scope.plan().plan.pid == 33)
         now = 11
         #expect(scope.latest(of: [11, 22]) == 11)
     }

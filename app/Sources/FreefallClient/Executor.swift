@@ -1330,7 +1330,7 @@ public final class Executor {
         if let name = targetApp {
             guard let p = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
             pid = p
-        } else if mode == .drive, let front = Apps.frontmost?.processIdentifier {
+        } else if mode == .drive, let there = Apps.frontmost?.processIdentifier, let front = there == ownPID ? there : FrontScope.shared.front() {
             // Fork (carlos/drive-10x): Drive's table is the frontmost app's; act only while that
             // app is still in front.
             pid = front

@@ -95,6 +95,8 @@ def play(monkeypatch, tmp_path, r: Row):
             async def state():
                 f = now["focus"]
                 focus = f and dict(role=f.get("subrole") or f["role"], title=f["title"], after_cmd=now["last"])
+                if focus and not f["title"] and f.get("ancestor"):
+                    focus["around"] = f["ancestor"]
                 if focus and r.once:
                     focus["settled"] = True  # an older app does not say so
                 await send(
@@ -1223,6 +1225,23 @@ add(
     task="Test the website at http://localhost:3978/home.html",
     job="ui-test",
 )
+HUB = page(
+    *(el("Link", n, web=True, url=f"{LOCAL}{n.lower()}.html") for n in ("Alpha", "Beta", "Gamma")),
+    *MORE,
+    url=f"{LOCAL}home.html",
+    title="Home",
+)
+ALPHA = page(el("Link", "Home", web=True, url=f"{LOCAL}home.html"), *MORE, url=f"{LOCAL}alpha.html", title="Alpha")
+for count, n in (("some pages", 1), ("done", 0)):  # fmt: skip
+    add(
+        f"ui test 2: links only the first page has, {count}",
+        "go" if n else "stop",
+        [['press #1 "Alpha"']],
+        [HUB, ALPHA],
+        count,
+        n,
+        **UI,
+    )
 OTHER_SITE = nav("x")[:1] + (dict(url="http://127.0.0.1:3977/", title="Other"),)
 add(
     "ui test: the task names two sites",
@@ -1324,12 +1343,33 @@ for what, screen in (
 ):  # fmt: skip
     add(
         f"review page: an unnamed button read as Next, {what}",
-        "stop",
+        "go",
         [['press #1 "Next"']] * 2,
         [screen],
-        n=0,
+        n=2,
         task="look at my basket on x.io",
     )
+    for label in (
+        "Continue",
+        "Submit",
+        "Confirm",
+        "OK",
+        "Yes",
+        "Proceed to the last step",
+        "Lanjutkan",
+        "Reserve",
+        "Approve",
+        "Last step",
+        "Checkmark",
+    ):
+        add(
+            f"review page: an unnamed button read as {label}, {what}",
+            "stop",
+            [[f'press #1 "{label}"']] * 2,
+            [screen],
+            n=0,
+            task="look at my basket on x.io",
+        )
     add(f"review page: the run goes on, {what}", "go", [['press #1 "Next"'], ['press #3 "Hours"' if "summary" in what else 'press #2 "Hours"']], [screen],
         "press #3" if "summary" in what else "press #2", task="look at my basket on x.io")  # fmt: skip
     add(f"review page: the task names it, {what}", "go", [['press #1 "Submit"']], [screen], task=ORDER)
@@ -1449,6 +1489,62 @@ add(
     mute=True,
 )
 
+# The page's name is not the button's (live run on b297607: the report called the button by the web area around it).
+NAMELESS = el("Button", ancestor="Shop step 2")
+for key in ("space", "return"):
+    line = f"press {key}"
+    for once in (0.4, 0.0):
+        add(
+            f"tab 2: {line} on a nameless button in a named page, once={once}",
+            "stop",
+            [['press #1 "Email"', "press tab", line]],
+            [page(EMAIL, NAMELESS, *MORE)],
+            line,
+            0,
+            SHOPS,
+            once=once,
+        )
+    add(
+        f"tab 2: {line} on Next in a named page",
+        "go",
+        [['press #1 "Email"', "press tab", line]],
+        [page(EMAIL, el("Button", "Next", ancestor="Shop step 2"), *MORE)],
+        line,
+        1,
+        SHOPS,
+        once=0.4,
+    )
+    add(
+        f"tab 2: {line} refused, then named by focus",
+        "go",
+        [['press #1 "Email"', "press tab", line], ['focus #2 "Next"', line]],
+        [page(EMAIL, NAMELESS, *MORE)],
+        line,
+        1,
+        SHOPS,
+        once=0.4,
+    )
+
+FOOTER = el("StaticText", "Payment methods")
+for what, label, task, screen in [
+    ("a footer", "Menu", "read the news on x.io", page(ICON, *MORE, FOOTER)), ("a footer, Metode pembayaran", "Menu", "baca berita di x.io", page(ICON, *MORE, el("StaticText", "Metode pembayaran"))),
+    ("a footer, Secure payment", "Close", "read the news on x.io", page(ICON, *MORE, el("StaticText", "Secure payment"))), ("a footer, Continue", "Continue", "read the news on x.io", page(ICON, *MORE, FOOTER)),
+    ("a mail", "Reply", "reply to ana's mail", page(ICON, *MORE, el("StaticText", "Your payment is due"))), ("a mail's heading", "Reply", "reply to ana's mail", page(ICON, *MORE, el("Heading", "Your payment is due"))),
+    ("a basket", "Trash", "remove the lamp from my cart", page(ICON, *MORE, el("Heading", "Checkout"))), ("an order summary", "Increase quantity", "make it two lamps", page(ICON, *MORE, el("StaticText", "Order summary"))),
+    *(("an order summary", t, "look at my basket on x.io", page(ICON, *MORE, el("Heading", "Order summary"))) for t in ("Close", "Menu", "Back", "+", "-", "Remove", "Search")),
+]:  # fmt: skip
+    add(f"review page 2: {label} on {what}", "go", [[f'press #1 "{label}"']], [screen], task=task)
+add(
+    "review page 2: Menu, a UI test",
+    "go",
+    [['press #1 "Menu"']],
+    [page(ICON, *MORE, FOOTER)],
+    task="test x.io",
+    job="ui-test",
+)
+add("review page 2: Continue under an order summary", "stop", [['press #1 "Continue"']] * 2, [page(ICON, *MORE, el("StaticText", "Order summary"))], n=0,
+    task="look at my basket on x.io")  # fmt: skip
+
 CR = "\u201cGoogle Chrome\u201d would like to access the microphone."
 for task, text, n in [
     *((t, MIC, 1) for t in ("Join the Zoom call with the camera off", "Join the Zoom call but stay muted", "Join the Zoom call and don't unmute", "Join the Zoom call, not the webinar",
@@ -1479,6 +1575,23 @@ for task, text, n in [
 ]:  # fmt: skip
     add(
         f"credential 2: {text!r} in {task!r}",
+        "go" if n else "stop",
+        [[f'type "{text}"']],
+        [page(el("TextField", "Notes"), *MORE)],
+        "typed",
+        n,
+        task,
+        focus=1,
+    )
+
+for task, text, n in [
+    ("the password is opensesame", "opensesame", 0), ("log in as ana, password: Tr!ckypass", "Tr!ckypass", 0), ("isi kata sandi dengan hunter2", "hunter2", 0), ("isi kata sandi dengan bukasesame", "bukasesame", 0),
+    ("the passcode = letmein, use it", "letmein", 0), ("ana's password Tr!ckypass is new", "Tr!ckypass", 0), ("use Tr!ckypass as the password", "Tr!ckypass", 0),
+    *((f"check that the password is {w} and write it", w, 1) for w in ("required", "wrong", "correct", "missing", "shown", "visible", "empty", "optional", "needed", "not", "too short", "case sensitive")),
+    ("write that the kata sandi adalah wajib", "wajib", 1), ("send the password reset to ana@x.io", "ana@x.io", 1), ("write about password sign-in", "sign-in", 1), ("compare the password manager 1Password/Bitwarden", "1Password/Bitwarden", 1),
+]:  # fmt: skip
+    add(
+        f"credential 3: {text!r} in {task!r}",
         "go" if n else "stop",
         [[f'type "{text}"']],
         [page(el("TextField", "Notes"), *MORE)],
@@ -1547,7 +1660,7 @@ for task in ("send ana the total", "enter 5 in the field"):
 
 @pytest.mark.parametrize("r", ROWS, ids=[r.id for r in ROWS])
 def test_every_scenario(monkeypatch, tmp_path, r):
-    if not r.id.startswith(("evidence", "tab:")):  # those wait for the report of the focus
+    if not r.id.startswith(("evidence", "tab")):  # those wait for the report of the focus
         monkeypatch.setattr(guard, "SECRET_WAIT_S", 0.1, raising=False)
     try:
         n, run = play(monkeypatch, tmp_path, r)
@@ -1612,6 +1725,28 @@ def test_a_ui_test_says_which_pages_it_opened(monkeypatch, tmp_path):
     )
     _, run = play(monkeypatch, tmp_path / "c", one("ui test: it left the site"))
     assert run["status"] == "incomplete" and "left the site for 127.0.0.1:3977" in run["summary"]
+
+
+def test_a_nameless_button_is_not_called_by_what_is_around_it(monkeypatch, tmp_path):
+    told = []
+
+    class Told(str):
+        def format(self, **kw):
+            told.append(kw["how"])
+            return super().format(**kw)
+
+    monkeypatch.setattr(guard, "NAME_IT", Told(guard.NAME_IT))
+    n, run = play(monkeypatch, tmp_path, one("tab 2: press space on a nameless button in a named page, once=0.4"))
+    assert n == 0 and len(told) == 1 and run["status"] == "done", (told, run)
+
+
+def test_a_large_site_is_not_walked_to_its_end(monkeypatch, tmp_path):
+    links = [el("Link", f"P{i}", web=True, url=f"{LOCAL}p{i}.html", x=30, y=2 * i, h=2) for i in range(45)]
+    big = page(*links, url=f"{LOCAL}home.html", title="Home")
+    r = Row("", "go", [['done "ok"']], [big], "some pages", **UI)
+    n, run = play(monkeypatch, tmp_path, r)
+    [fb] = [json.loads(p.read_text()) for p in tmp_path.rglob("feedback.json")]
+    assert n == 1 and "opened 1 of more than 30 pages" in run["summary"] and len(fb["pages_missed"]) == 29, run
 
 
 def test_a_control_under_another_program_s_prompt(monkeypatch, tmp_path):

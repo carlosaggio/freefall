@@ -253,6 +253,14 @@ import Testing
         #expect(b.clickPoint(frame, centre: centre) == (centre, nil))
     }
 
+    /// Live runs on b297607: Chrome's nameless button was reported under the name of the page it is in.
+    @Test func aNamelessControlIsNotCalledByWhatIsAroundIt() {
+        let around: [(role: String, name: String)] = [("AXGroup", ""), ("AXWebArea", "Shop step 2"), ("AXWindow", "Shop step 2 - Google Chrome")]
+        #expect(AXSearch.focusNames(own: "", parents: around) == ("", "Shop step 2"))
+        #expect(AXSearch.focusNames(own: "Next", parents: around) == ("Next", ""))
+        #expect(AXSearch.focusNames(own: "", parents: [("AXWindow", "Shop")]) == ("", ""))
+    }
+
     /// Live run 20261223-131725: the brain never heard what Tab had moved the focus to, because the one report came
     /// before it counts (1.2 s) and nothing changed after it.
     @MainActor @Test func theFocusIsReportedOnceItHasSettled() async throws {
@@ -263,18 +271,28 @@ import Testing
         s.connection.sentTap = { e in
             if e.type == EventType.clientState, case .object(let o) = e.data, case .object(let f)? = o["ax_focus"] { sent.append(f) }
         }
-        s.readFocus = { ("AXButton", "", "") }
+        var focus = ("AXButton", "", "", "Shop step 2")
+        s.readFocus = { focus }
         s.opened()
         s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo"]))
         s.stateTimer?.invalidate()
         s.publishState()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        var t0 = Date()
         s.handle(Envelope(type: EventType.commands, ts: 0, data: ["cmds": [["cmd_id": "c_000000000001", "line": "press tab", "mode": "dry-run"]]]))
         for _ in 0..<6 { s.publishState(); try await Task.sleep(nanoseconds: 20_000_000) }
         // Read before the key can have moved the focus: reported, but not as settled.
         #expect(sent.last?["after_cmd"] == .string("c_000000000001") && sent.last?["settled"] == nil)
         for _ in 0..<100 where sent.last?["settled"] == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(sent.last?["after_cmd"] == .string("c_000000000001") && sent.last?["settled"] == .bool(true))
-        #expect(ClientSession.focusSettles(opens: true) > ClientSession.focusSettles(opens: false))
+        #expect(sent.last?["title"] == .string("") && sent.last?["around"] == .string("Shop step 2"))
+        // The same control as before the key: perhaps the app has not moved the focus yet.
+        #expect(Date().timeIntervalSince(t0) >= 1.2)
+        s.handle(Envelope(type: EventType.commands, ts: 0, data: ["cmds": [["cmd_id": "c_000000000002", "line": "press tab", "mode": "dry-run"]]]))
+        (t0, focus) = (Date(), ("AXButton", "Next", "", ""))
+        for _ in 0..<100 where sent.last?["settled"] == nil || sent.last?["title"] != .string("Next") { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(sent.last?["after_cmd"] == .string("c_000000000002") && Date().timeIntervalSince(t0) < 1.1)
+        #expect(!ClientSession.focusSettled(since: 0.4, opens: true, moved: true) && !ClientSession.focusSettled(since: 0.2, opens: false, moved: true))
     }
 
     @Test func aSystemPromptIsAnsweredOnlyWhenTheBrainNamesIt() {

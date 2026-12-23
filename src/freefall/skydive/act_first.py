@@ -116,10 +116,14 @@ _ORDERING = re.compile(
     r"|\b(?:place|complete|finish|submit|confirm|make|put in|buat|kirim|konfirmasi|selesaikan) (?:\w+ ){0,2}(?:order|pesanan)\b|\bordering\b",
     re.I,
 )
-# A page that says it takes a payment or shows an order for review.
-REVIEW = re.compile(
-    r"\b(?:payment(?! history)|checkout|(?:order|booking) (?:review|summary)|review (?:and pay|(?:your |the )?(?:order|booking))|(?:total|amount) (?:to pay|due)|pembayaran)\b",
-    re.I,
+# A page that shows an order for review, by any text on it; one that takes a payment, by its title, address or a heading.
+_ORDER_REVIEW = r"(?:order|booking) (?:review|summary)|review (?:and pay|(?:your |the )?(?:order|booking))|(?:total|amount) (?:to pay|due)"
+ORDER_REVIEW = re.compile(rf"\b(?:{_ORDER_REVIEW})\b", re.I)
+REVIEW = re.compile(rf"\b(?:{_ORDER_REVIEW}|payment(?! (?:history|methods?))|checkout|pembayaran)\b", re.I)
+# What a last step may be called that does not say it orders.
+MAY_ORDER = re.compile(
+    r"\b(?:submit|confirm|continue|proceed|ok(?:ay)?|yes|done|finish|complete|agree|accept|approve|authori[sz]e|send|go|check(?:mark)?|tick"
+    r"|(?:last|final) step|book|reserve|register|renew|upgrade|start|place|transfer|deposit|pesan|lanjut(?:kan)?|konfirmasi|kirim|setuju|selesai(?:kan)?|ya)\b", re.I
 )
 
 
@@ -130,16 +134,24 @@ def wants_payment(task: str) -> bool:
 
 
 # The text a task gives as a credential: a credential's name and a value next to it, after it ("password X", "PIN is X")
-# or before it ("type X into the PIN field", "use X as the password"). A value has a digit or stands in quotes.
+# or before it ("type X into the PIN field", "use X as the password"). A value has a digit or a symbol in it, stands in quotes
+# or, for a password, is the word after "is", ":" or "=", unless that says what state it is in ("is required").
 _CREDENTIAL = (
     r"\b(?:pass ?(?:word|code)|passwd|pin(?: code)?|otp|cv[vc]2?|(?:verification|security) code|kode (?:verifikasi|keamanan|otp)|(?:kata )?sandi"
     r"|(?:sign|log)[ -]?in (?:with|as) \S+ (?=/))"
 )
-_VALUE = r"(?:[\"\u201c]([^\"\u201c\u201d]{1,200})[\"\u201d]|(?<!\w)'([^'\n]{1,200})'(?!\w)|((?=[^\s\"]*\d)[^\s\",;]{3,}))"
+_WORD = r"(?!\S+@\S+\.\w)(?=[^\s\"]*(?:\d|\w[!@#$%^&*+=~_|\\<>?]\w))[^\s\",;]{3,}"
+_VALUE = rf"(?:[\"\u201c]([^\"\u201c\u201d]{{1,200}})[\"\u201d]|(?<!\w)'([^'\n]{{1,200}})'(?!\w)|({_WORD}))"
+_STATE = (
+    r"(?:\w+ed|(?:not|too|very|still|now|never|always|also|only|being|hidden|wrong|(?:in)?correct|(?:in)?valid|missing|shown|(?:in)?visible|empty|blank|optional"
+    r"|how|what|where|when|why|which|who|if|the|an?|on|in|at|to|for|from|of|with|by|as|and|or|no|yes|same|case|strong|weak|long|short|set|sent|kept|manager|field|box|mandatory|ok"
+    r"|tidak|belum|sudah|wajib|kosong|salah|benar|diperlukan|tersembunyi|yang|di|ke|dari|untuk|huruf)\b)"
+)
 _GIVES = re.compile(
-    rf"(?<!called )(?<!named )(?<!titled ){_CREDENTIAL}(?:(?: (?:field|box))?\s*(?:is\b|adalah\b|[:=/])?| for (?:the |my )?\w+(?: is\b| ?[:=]))\s*{_VALUE}"
+    rf"(?<!called )(?<!named )(?<!titled ){_CREDENTIAL}(?:(?: (?:field|box))?\s*(?:is\b|adalah\b|dengan\b|[:=/])?| for (?:the |my )?\w+(?: is\b| ?[:=]))\s*{_VALUE}"
     rf"|{_VALUE}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+(?:(?:the|my|a|your)\s+)?{_CREDENTIAL}"
-    r"(?= (?:field|box|on|in|for|at|to|then|and|but|or|lalu|dan)\b|\s*(?:$|[,;.!?:)\n]))",
+    r"(?= (?:field|box|on|in|for|at|to|then|and|but|or|lalu|dan)\b|\s*(?:$|[,;.!?:)\n]))"
+    rf"|\b(?:pass ?(?:word|code)|(?:kata )?sandi)\s*(?:is\b|adalah\b|dengan\b|[:=])\s*(?!{_STATE})([\w!@#$%^&*][^\s\",;]*)",
     re.I,
 )
 _CARD = re.compile(r"\b(?:card|kartu|visa|mastercard)\b", re.I)

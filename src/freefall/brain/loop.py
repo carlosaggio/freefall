@@ -1925,10 +1925,8 @@ class Brain:
         if cmd.verb in ("el_press", "el_focus", "el_type"):
             found = [el] if el else []
         elif self._keys_press(cmd):
-            focus, last = self.client_focus(), self.sends.field
-            # The report may name a control after what is around it (`_on_focus`).
-            same = last and not usable_name(last) and (focus is None or focus.get("role") == last.get("role"))
-            found = [last if same else focus] if focus or same else []
+            focus = self._in_focus()
+            found = [focus] if focus and (focus is not self.sends.field or not usable_name(focus)) else []
         else:
             if cmd.verb in ("click", "double") and a.get("button", "left") == "left" and "x" in a:
                 points = [(a["x"], a["y"])]
@@ -1961,9 +1959,9 @@ class Brain:
         (what orders or pays, else None; what the planner is told when the line must not run).
 
         A control without a name needs what the planner reads on it; "the blue button" is asked about once more, in a job
-        that orders every time. On a page that takes a payment the task has to name it. Rows, cells, pictures and plain
-        text need no name."""
-        from ..skydive.act_first import pays, wants_payment
+        that orders every time. On a page that takes a payment the task has to name one that may be the last step
+        ("Continue"). Rows, cells, pictures and plain text need no name."""
+        from ..skydive.act_first import MAY_ORDER, pays, wants_payment
         from ..skydive.guard import NAME_IT, NAME_REVIEW, SECRET_WAIT_S
 
         self.gate.lands_on = None
@@ -1978,7 +1976,7 @@ class Brain:
             await asyncio.sleep(0.05)
         if (pay := self._pays(cmd)) is not None or self._releasing:
             return pay, None
-        els = [e for e in self._pressed(cmd) if e["role"] not in ("AXRow", "AXCell")] or ([{"role": "AXControl"}] if unknown() else [])
+        els = [{"role": "AXControl"}] if unknown() else [e for e in self._pressed(cmd) if e["role"] not in ("AXRow", "AXCell")]
         if not els:
             return None, None
         el, label = els[0], cmd.label or ""
@@ -1993,7 +1991,7 @@ class Brain:
         if name is None and label.strip() not in (str(n), el.get("id")):
             said, asked = (" " + " ".join(re.findall(r"\w+", t.casefold())) + " " for t in (label, self.task or ""))
             sells = any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values())
-            if tells(label) and (said in asked or not review) or (cmd.label and self._nameless and not (wants or review or sells)):
+            if tells(label) and (said in asked or not (review and MAY_ORDER.search(label))) or (cmd.label and self._nameless and not (wants or review or sells)):
                 name = label
         if name is not None:
             if cmd.verb != "el_type" and (keys or not usable_name(el)):
@@ -2005,14 +2003,15 @@ class Brain:
         return None, (NAME_REVIEW if review and tells(label) else NAME_IT).format(what=what, how=how)
 
     def _review(self) -> bool:
-        """The page says it takes a payment or shows an order for review: its title, address or a text on it."""
-        from ..skydive.act_first import REVIEW
+        """The page says it takes a payment or shows an order for review: its title, address or a heading, or a text that
+        can mean nothing else. "Payment methods" in a footer says nothing."""
+        from ..skydive.act_first import ORDER_REVIEW, REVIEW
 
         page = getattr(self.table, "page", None) or {}
         rows = self.table.elements.values() if self.table is not None else ()
         texts = [str(page.get("title") or ""), re.sub(r"[\W_]+", " ", str(page.get("url") or ""))]
-        texts += [f"{element_name(e)} {e.get('value') or ''}" for e in rows if e.get("role") in ("AXStaticText", "AXHeading")]
-        return any(map(REVIEW.search, texts))
+        said = lambda role: [f"{element_name(e)} {e.get('value') or ''}" for e in rows if e.get("role") == role]  # noqa: E731
+        return any(map(REVIEW.search, texts + said("AXHeading"))) or any(map(ORDER_REVIEW.search, said("AXStaticText")))
 
     def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
         """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
@@ -2054,14 +2053,19 @@ class Brain:
             self._page = (getattr(table, "app", None), page_key(page.get("url")), title)
 
     def _on_focus(self) -> list[dict]:
-        """Fork: the focused control, as `_as_named` gives it. The client's report has no place in it, and
-        may name a control after what is around it: the control the task last focused counts too when it has no
-        name and is of the same kind."""
+        """Fork: the focused control: as the client reports it, and as `_as_named` gives the one the task last focused."""
+        report, focus = self.client_focus(), self._in_focus()
+        if focus is report:
+            return [report] if report else []
+        named = self._as_named(focus)
+        return named if report is None else [report, *(e for e in named if e.get("said"))]
+
+    def _in_focus(self) -> dict | None:
+        """The control that has the focus. The client's report has no place in it: when neither has a name and they are of
+        one kind, it is the control the task last focused; also when there is no report."""
         focus, last = self.client_focus(), self.sends.field
-        if focus is None:
-            return self._as_named(last) if last else []
-        same = last and not usable_name(last) and focus.get("role") == last.get("role")
-        return [focus, *([e for e in self._as_named(last) if e.get("said")] if same else [])]
+        same = focus and last and not usable_name(focus) and not usable_name(last) and focus.get("role") == last.get("role")
+        return last if same or focus is None else focus
 
     def _names_secret(self, el: dict, label: str | None = None) -> bool:
         from ..skydive.act_first import names_credentials
@@ -2286,7 +2290,7 @@ class Brain:
         if (a := self.apps) is None or self._stopping() or (self.takeover is not None and self.takeover.moved()):
             return
         def covered(f):
-            return f is not None and (f.meta.get("app") or "").casefold() in PROMPTS
+            return f is not None and bool({(f.meta.get("app") or "").casefold(), (self.frontmost_app() or "").casefold()} & PROMPTS)
 
         names = [n for n in (self._last_own, *reversed(a.names)) if n and n.casefold() not in PROMPTS]
         if not names or not covered(a.raw.newest()):
@@ -2296,7 +2300,7 @@ class Brain:
         self._log("prompt_forward", app=names[0], error=res.error)
         if res.error is None:
             self._note_focus_moved()
-            await a.raw.wait_for(lambda f: f.seq > last and a.judged(f) and not covered(f), 2.0)
+            await a.raw.wait_for(lambda f: f.seq > last and a.judged(f) and not covered(f), 2.0, 0.05)
 
     async def _at_a_prompt(self, cmd: Command, timing: ActionTiming, frame: Frame, text: str, code: str) -> None:
         """Fork: the line would have answered a macOS prompt that is not this task's (or one opened while it ran).
@@ -3497,14 +3501,14 @@ class Brain:
             from ..skydive.task_apps import PROMPTS
 
             shown = f.meta.get("app") if f is not None else None
-            if shown and shown.casefold() in PROMPTS:
-                if len(strange := self._strange_prompts()) > 0 and not self._forwarded.issuperset(strange):
-                    self._forwarded.update(strange)  # once per prompt
-                    await self._task_app_forward(f)
-            elif shown:
+            if shown and shown.casefold() not in PROMPTS:
                 self._last_own = shown
                 if a.closed_t is not None and f.t > a.closed_t + 1.0:
                     a.closed_t = None
+            if {(shown or "").casefold(), (self.frontmost_app() or "").casefold()} & PROMPTS:
+                if len(strange := self._strange_prompts()) > 0 and not self._forwarded.issuperset(strange):
+                    self._forwarded.update(strange)  # once per prompt
+                    await self._task_app_forward(f)
             return None
         if self.takeover is not None and self.takeover.moved():
             return TAKEOVER

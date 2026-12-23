@@ -184,15 +184,17 @@ public final class ClientSession {
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
-    var lastFocus: (role: String, title: String, context: String)?
+    var lastFocus: AXSearch.Focus?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var lastRanAt = -1e6, lastRanOpens = false  // when, and whether it opened something
     var lastFocusSettled = false
-    /// Fork: an app has moved the focus this long after a key or click; one that was opened needs longer.
-    static func focusSettles(opens: Bool) -> Double { opens ? 1.2 : 0.3 }
+    var focusBefore: AXSearch.Focus??  // what had the focus before the last line that acts; nil: not known
+    /// Fork: an app has moved the focus this long after a key or click. When it is what it was before the line, or an
+    /// app was opened, the move may be still to come.
+    static func focusSettled(since: Double, opens: Bool, moved: Bool) -> Bool { since >= 1.2 || (since >= 0.3 && moved && !opens) }
     /// Replaceable in tests.
-    var readFocus: (() -> (role: String, title: String, context: String)?)?
+    var readFocus: (() -> AXSearch.Focus?)?
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
@@ -894,11 +896,13 @@ public final class ClientSession {
         readingFocus = true
         let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
         let read = readFocus ?? { AXSearch.focus(of: app) }
-        let after = lastRanCmd, settled = clock.now() - lastRanAt >= Self.focusSettles(opens: lastRanOpens)
+        let after = lastRanCmd, since = clock.now() - lastRanAt, opens = lastRanOpens, before = focusBefore
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let f = read()
             DispatchQueue.main.async {
                 guard let self else { return }
+                let moved = before.map { was in f.map { now in was.map { $0 != now } ?? true } ?? (was != nil) } ?? false
+                let settled = Self.focusSettled(since: since, opens: opens, moved: moved)
                 (self.lastFocus, self.lastFocusAfter, self.lastFocusSettled, self.readingFocus) = (f, after, settled, false)
                 then?()
             }
@@ -923,7 +927,7 @@ public final class ClientSession {
         refreshFocus()
         let focus = lastFocus
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
-                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
+                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context, focusAround: focus?.around,
                             focusAfterCmd: lastFocusAfter, focusSettled: lastFocusSettled)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
@@ -1425,13 +1429,18 @@ public final class ClientSession {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
         busy = !queue.isEmpty
+        if CommandParser.parse(cmd.line)?.command?.isMutating != false {
+            focusBefore = lastFocusSettled && lastFocusAfter == lastRanCmd ? .some(lastFocus) : nil
+            (lastRanAt, lastRanOpens) = (clock.now(), cmd.line.lowercased().hasPrefix("open"))
+        }
         lastRanCmd = cmd.cmd_id
-        (lastRanAt, lastRanOpens) = (clock.now(), cmd.line.lowercased().hasPrefix("open"))
         // Fork: the brain asks what has the focus before a Space or Return. The report used to go out before it could
         // be trusted, and never again while nothing changed: read once more as soon as the focus has settled.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.focusSettles(opens: lastRanOpens) + 0.01) { [weak self] in
-            guard let self, self.lastRanCmd == cmd.cmd_id, !self.lastFocusSettled || self.lastFocusAfter != cmd.cmd_id else { return }
-            self.refreshFocus { self.publishState(force: true) }
+        for wait in [0.31, 1.21] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, self.lastRanCmd == cmd.cmd_id, !self.lastFocusSettled || self.lastFocusAfter != cmd.cmd_id else { return }
+                self.refreshFocus { self.publishState(force: true) }
+            }
         }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.

@@ -24,6 +24,11 @@ public final class FrontScope: @unchecked Sendable {
     }
 
     var bundleID: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+    /// A macOS prompt owner, by its own name.
+    var isPrompt: (pid_t) -> Bool = {
+        let app = NSRunningApplication(processIdentifier: $0)
+        return [app?.localizedName, app?.executableURL?.lastPathComponent].contains { $0.map(DriveScope.systemPrompts.contains) ?? false }
+    }
     var isAlive: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false }
 
     /// A task starts: the app in front is its own.
@@ -47,9 +52,10 @@ public final class FrontScope: @unchecked Sendable {
     }
 
     /// The app Drive works in: the one in front, or, while Freefall itself is (its popover is open), the
-    /// last one that was. nil: not known yet.
+    /// last one that was. A macOS prompt in front lies over the app that is worked in. nil: not known yet.
     public func front() -> pid_t? {
-        let now = frontmost()
+        var now = frontmost()
+        if now.map(isPrompt) ?? true { now = DriveScope.worked(front: now, windows: rows(), own: own) }
         lock.lock(); defer { lock.unlock() }
         if let now, now != own {
             lastFront = now

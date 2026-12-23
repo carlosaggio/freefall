@@ -102,6 +102,13 @@ public enum DriveScope {
         windows.filter { systemPrompts.contains($0.owner) && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.layer >= 0 }
     }
 
+    /// The app that is worked in: the one in front, or under a macOS prompt that is, that of the top ordinary window.
+    public static func worked(front: Int32?, windows: [ScopeWindow], own: Int32) -> Int32? {
+        let prompts = prompts(windows)
+        guard front.map({ pid in prompts.contains { $0.pid == pid } }) ?? !prompts.isEmpty else { return front }
+        return windows.first { $0.layer == 0 && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.pid != own && !systemPrompts.contains($0.owner) }?.pid
+    }
+
     /// Where to click a control at `f`: its centre, or, when a prompt lies over that, the middle of the largest part
     /// no prompt covers. nil: they cover all of it.
     public static func freePoint(_ f: (x: Double, y: Double, w: Double, h: Double), prompts: [ScopeWindow]) -> (x: Double, y: Double)? {

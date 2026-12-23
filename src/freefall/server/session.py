@@ -281,6 +281,7 @@ class Session:
         self._last_note_id = 0
         self.serial = 0
         self.task_apps = None  # the last Drive task's TaskApps: what freefall_observe may show
+        self.cmd_id = None  # none yet: an `open` that runs before the first line takes a new one (dispatch.py)
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()

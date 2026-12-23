@@ -652,7 +652,7 @@ class SessionBrain(Brain):
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
             return None
-        role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
+        role, title, context, around = (_clean_text(f.get(k)) for k in ("role", "title", "context", "around"))
         if not role:
             return None
         el = {"role": role[:64]}
@@ -660,13 +660,15 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
+        if around and not title:
+            el["ancestor"] = around  # fork: where the nameless control is, as in the element table; no name of its own
         return el
 
     async def _start_in_app(self, task):
         """Fork, Drive with scoped pictures: a task that names an installed app starts there (a UI test on
         its web address), so the window that was in front before is never sent to the model."""
         from ..skydive import scope
-        from ..skydive.task_apps import same, same_site
+        from ..skydive.task_apps import PROMPTS, same, same_site
 
         s, apps = self.executor.s, self.apps
         url = scope.first_url(task) if self.ui_test is not None else None
@@ -677,8 +679,9 @@ class SessionBrain(Brain):
         frame = await apps.newest()
         shown = frame.meta.get("app")
         if what is None or (app and same(shown, app)):
-            # No name: the app in front is the task's.
-            apps.own(shown or (self.frontmost_app() if frame.meta.get("windows") == 0 else None))
+            # No name: the app in front is the task's. A macOS prompt lies over that app and is not it.
+            first = shown or (self.frontmost_app() if frame.meta.get("windows") == 0 else None)
+            apps.own(first if (first or "").casefold() not in PROMPTS else None)
             apps.start()
             return None
         self.task = task

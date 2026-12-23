@@ -36,6 +36,17 @@ import Testing
         #expect(plan([a, b], focus: focus(b, "Something else")).main == nil)  // cannot tell: nothing
     }
 
+    /// Live run on b297607: two prompts were on the screen when the job started, and it took one of them for its app.
+    @Test func aPromptInFrontIsNotTheAppOfTheJob() {
+        let ask = win(700, Self.prompt, "", layer: 8, 300, 200, 200, 100, owner: "UserNotificationCenter"), flat = win(701, 61, "", owner: "CoreServicesUIAgent")
+        let page = win(100, Self.chrome, "Cover test"), notes = win(300, Self.notes, "Secret"), mine = win(900, Self.me, "Freefall")
+        func front(_ pid: Int32?, _ ws: [ScopeWindow]) -> Int32? { DriveScope.worked(front: pid, windows: ws, own: Self.me) }
+        #expect(front(Self.prompt, [bar, dockWindow, ask, flat, mine, page, notes]) == Self.chrome)
+        #expect(front(61, [flat, notes, page]) == Self.notes && front(nil, [ask, page]) == Self.chrome)
+        #expect(front(Self.prompt, [ask]) == nil && front(nil, [page]) == nil)
+        #expect(front(Self.notes, [ask, page, notes]) == Self.notes)  // a prompt that did not come to the front
+    }
+
     /// Live run 20261223-131753: a prompt lay over the right part of a button, its centre included.
     @Test func aControlPartlyUnderAPromptIsClickedBesideIt() {
         func at(_ prompts: ScopeWindow...) -> [Double]? {

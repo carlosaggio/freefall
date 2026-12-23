@@ -44,7 +44,7 @@ def test_routine_steps_act(line, reason, task, target):
         ("press #9", "risk 0.9 >= 0.6", "buy the tickets", 'button "Buy now"'),  # the target names a payment
         ("press #9", 'target is button "Place order"', "get the groceries", 'button "Place order"'),
         ("press #9", 'target is button "Pay"', "settle the bill", 'button "Pay"'),
-        ('type "my password is hunter2"', "risk 1.00 >= 0.6", "fill the form", ""),  # the line names credentials
+        ('type "my password is x"', "risk 1.00 >= 0.6", "fill the form", ""),  # the line names credentials
         ("click 812 640", "risk 0.9 >= 0.6", "pay the electricity bill", ""),  # blind click, pay task
         ("press return", "the focused element is unknown", "checkout the cart", ""),  # blind, in a pay task
         ("press cmd+r", DEFENDER_REASON, "check the PC", ""),

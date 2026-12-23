@@ -63,6 +63,7 @@ class Run:
         handler="Google Chrome",
         says=True,
         at_end=None,
+        prompt=None,  # the text of a macOS prompt that is in front when the task starts
     ):
         as_brain_host(monkeypatch, "macos")
         monkeypatch.setattr(scope, "installed_apps", lambda: tuple(APPS))
@@ -106,6 +107,10 @@ class Run:
                 s.cfg.provider, s.cfg.drive_allowed = "openrouter:test/planner", True
                 self.session = s
                 await show(ws, start)
+                if prompt:
+                    kw = dict(frame_seq=self.seq, frame=[W, H], unchanged=True, prompts=[prompt])
+                    await send(ws, "ax.elements", table=f"t{self.seq}", **kw)
+                    await send(ws, "client.state", frontmost_app="UserNotificationCenter")
                 await asyncio.sleep(0.05)
                 extra = dict(job=job) if job else {}
                 d = await s.call("run_task", text=task, mode="drive", screenshots=str(tmp_path), **extra)
@@ -392,3 +397,26 @@ def test_a_prompt_of_another_program_is_left_and_the_tasks_app_comes_back(monkey
     r = Run(monkeypatch, tmp_path, "In TextEdit press both", turns, script, on_line=prompt)
     assert r.lines[:4] == ['open "TextEdit"', "press #1", 'open "TextEdit"', "press #2"]
     assert r.run["status"] == "done" and 'prompt from "python3.15" was left for you' in r.run["summary"]
+
+
+COVER = "On the Cover test page open in the front window, press the Submit button"
+
+
+def test_a_prompt_that_was_in_front_when_the_job_started(monkeypatch, tmp_path):
+    """Live run on b297607: the job took the prompt for its app, and its picture showed nothing else."""
+    asks = "\u201cMarkerApp\u201d would like to access files in your Documents folder."
+    turns = [["press #1"], ['done "ok"']]
+    r = Run(monkeypatch, tmp_path, COVER, turns, ["Google Chrome"] * 3, start="Google Chrome", prompt=asks)
+    assert r.lines[:2] == ['open "Google Chrome"', "press #1"] and r.run["status"] == "done", r.lines
+    assert 'prompt from "MarkerApp" was left for you' in r.run["summary"]
+
+
+def test_a_prompt_is_never_the_app_a_job_starts_in(monkeypatch, tmp_path):
+    monkeypatch.setitem(COLOURS, "UserNotificationCenter", (40, 90, 200))
+    kept = {}
+
+    async def apps(run, ws, s):
+        kept["names"] = list(s.task_apps.names)
+
+    Run(monkeypatch, tmp_path, COVER, [['done "ok"']], [], start="UserNotificationCenter", at_end=apps)
+    assert kept["names"] == []

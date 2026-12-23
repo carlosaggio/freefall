@@ -206,32 +206,42 @@ public enum AXSearch {
         ElementContext.dialogText(of: d, title: title, maxNodes: maxNodes)
     }
 
+    /// What has the focus. `title`: its own name only; `around`: when it has none, the nearest named part it is in.
+    typealias Focus = (role: String, title: String, context: String, around: String)
+
+    /// `parents`: from the control up. In Chrome every nameless button is inside a web area named like the page.
+    static func focusNames(own: String, parents: [(role: String, name: String)]) -> (title: String, around: String) {
+        guard own.isEmpty else { return (own, "") }
+        return ("", String((parents.first { $0.role != "AXWindow" && !$0.name.isEmpty }?.name ?? "").prefix(ElementContext.nameLimit)))
+    }
+
     /// The focused element of the app AX may read (`app(target:bound:)`):
-    /// its role, name (title, description, placeholder, help, else its
-    /// nearest named ancestor) and the dialog around it. Never a value.
+    /// its role, name (title, description, placeholder, help), what is
+    /// around it and the dialog it is in. Never a value.
     /// Call it off the main thread: an app that hangs answers late.
-    public static func focus(of a: NSRunningApplication?) -> (role: String, title: String, context: String)? {
+    static func focus(of a: NSRunningApplication?) -> Focus? {
         guard let a else { return nil }
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         guard let f = root.focused else { return nil }
         let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : reportedRole(role: f.role, subrole: f.subrole)
-        var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
-                                        help: f.string(kAXHelpAttribute) ?? "")
-        var context = ""
+        let name = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
+                                       help: f.string(kAXHelpAttribute) ?? "")
+        var context = "", parents: [(role: String, name: String)] = []
         var p = f.parent
         var depth = 0
         while let n = p, depth < 12, n.role != "AXApplication" {
             depth += 1
             let own = n.title.isEmpty ? n.label : n.title
-            if title.isEmpty, n.role != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
+            parents.append((n.role, own))
             if context.isEmpty, ElementContext.isDialog(role: n.role, subrole: n.subrole, title: own) {
                 context = dialogText(n, title: own)
             }
-            if !title.isEmpty && !context.isEmpty { break }
+            if !context.isEmpty && !(name + focusNames(own: name, parents: parents).around).isEmpty { break }
             p = n.parent
         }
-        return (role, title, context)
+        let names = focusNames(own: name, parents: parents)
+        return (role, names.title, context, names.around)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

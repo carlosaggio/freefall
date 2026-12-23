@@ -438,6 +438,7 @@ _ONE_WAY = re.compile(
 )
 _LISTED = {"AXLink": "link", "AXButton": "button", "AXMenuButton": "button", "AXPopUpButton": "button", "AXTab": "tab"}
 MAX_LISTED = 150  # per page
+MAX_KNOWN = 30  # pages a test counts; a site with more is not walked to its end
 NOT_PRESSED = "not pressed"
 FOR_A_PERSON = "not pressed: check by hand"
 
@@ -610,25 +611,23 @@ class UITest:
         return list(dict.fromkeys(named)) or [p.split("/")[0] for p in list(self.checklist.pages)[:1]]
 
     def missed(self) -> list[str]:
-        """Pages of a site's navigation (links two of its pages show, or the only one seen) that were neither
-        opened nor pressed, whatever the task says about pages."""
+        """The site's pages that a page of it links to and that were neither opened nor pressed, whatever the task says."""
         if self.retest_of is not None:
             return []
-        out = []
+        out: dict[str, str] = {}
         for site in self._sites():
-            shown: dict[str, list[Control]] = {}
             pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in self.checklist.pages]
-            for p in pages:
-                for link, c in {c.link: c for c in self._left(p) if c.link and c.enabled}.items():
-                    if link.split("/")[0] == site and not by_hand(c.name, c.url):
-                        shown.setdefault(link, []).append(c)
-            out += [c[0].name or link for link, c in shown.items() if len(c) >= min(2, len(pages))]
-        return out
+            links = [c for p in pages for c in self._left(p) if c.link and c.enabled and not by_hand(c.name, c.url)]
+            for c in links:
+                if c.link.split("/")[0] == site:
+                    out.setdefault(c.link, c.name or c.link)
+        return list(out.values())
 
     def coverage(self) -> str:
         """How much of the site this test saw: a fact for its report, never a guess at what the task meant."""
         opened, missed = sum(p.split("/")[0] in self._sites() for p in self.checklist.pages), self.missed()
-        return f"opened {opened} of {opened + len(missed)} pages" + (f"; not opened: {_names(missed)}" if missed else "")
+        known = opened + len(missed)
+        return f"opened {opened} of {known if known <= MAX_KNOWN else f'more than {MAX_KNOWN}'} pages" + (f"; not opened: {_names(missed)}" if missed else "")
 
     def _counts(self) -> str:
         n = {k: sum(f.status == k for f in self.findings) for k in (FIXED, PRESENT, UNCHECKED, OPEN)}
@@ -751,7 +750,7 @@ class UITest:
             counts={k: v for k, v in counts.items() if retest or k == OPEN},
             pages=pages,
             coverage=None if retest else self.coverage(),
-            pages_missed=self.missed(),
+            pages_missed=self.missed()[: MAX_KNOWN - 1],
             findings=[f.public(f.id in self._earlier) for f in self.findings],
             check_by_hand=self._for_a_person(pages),
         )
