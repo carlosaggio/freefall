@@ -601,7 +601,7 @@ def test_plain_question():
         TASK, ASK, PLAIN, "What is the lowest price?", "Which is the highest rated?", "Tell me the price of the cheapest blue mug",
         "What does the most expensive blue mug cost?", "In the test shop, which blue mug is the cheapest", "How many mugs are blue?",
         "Berapa harga mug biru termurah?", "Cari mug biru termurah di toko ini dan beri tahu saya harganya", "Kasih tahu saya harga mug termurah",
-        "Sebutkan mug termurah", "Qual \u00e9 o mais barato?", "Encontre a caneca azul mais barata e me diga o pre\u00e7o", "Diga me o menor pre\u00e7o",
+        "Sebutkan mug termurah", "Sebutkan harga mug termurah di toko ini", "Apakah ada yang biru di toko ini", "Find the cheapest mug in the test shop", "Qual \u00e9 o mais barato?", "Encontre a caneca azul mais barata e me diga o pre\u00e7o", "Diga me o menor pre\u00e7o",
     ):  # fmt: skip
         assert plain_question(t), t
     for t in (
@@ -617,6 +617,11 @@ def test_plain_question():
         "Open the shop and tell me the cheapest mug", "Can you tell me how many mugs there are?", "Compare the plans, which is the cheapest?",
         'Which article has "add to cart" in its title?', "Add the cheapest mug to the cart", "tell Ana what it costs", "Archive the mail",
         "List milk", "Do the dishes", "Tell me", "Find", "",
+        # Dictated, without punctuation: the work comes after the place, or a name after the question word.
+        "Cari mug biru termurah di toko ini beliin", "Cari mug biru termurah di toko ini pesenin dua", "Berapa harga mug di toko ini kabari Ana",
+        "Find the cheapest mug at the shop reserving two", "Encontre a caneca mais barata na loja compra duas",
+        "Ada yang bisa pesenin mug termurah?", "Siapa yang bisa pesenin mug termurah", "Sebutkan Ana harga mug termurah", "sebutkan ana mug termurah",
+        "Cari mug termurah dan sebutkan Ana harganya",
     ):  # fmt: skip
         assert not plain_question(t), t
     assert plain_question("Open the shop and tell me the cheapest mug", going=True) and not plain_question("Open the latest issue", going=True)
@@ -732,7 +737,30 @@ def test_an_ordinary_text_is_no_sign_of_more(texts):
     assert page_text.parse(dict(lines=[*WHOLE, line(*texts)])).cut is None
 
 
+NEXT, BRANDS = line(dict(role="button", text="Next")), line(dict(role="button", text="Show more brands"))
+DEALS = [line("Deal of the day $5.00"), line("Deal of the week $6.00")]
+
+
+@pytest.mark.parametrize("before,after,goes_on", [
+    ([*DEALS, NEXT], [], False),  # a carousel above the list
+    ([BRANDS], [], False),  # a filter beside it
+    ([], [NEXT], True), ([], [line(dict(role="link", text="Next"), kind="item")], True),
+    ([], [NEXT, line("You may also like", kind="heading"), *DEALS], True),  # another list below
+    ([*DEALS, NEXT], [NEXT], True), ([*DEALS, NEXT], [line("Page 1 of 5")], True), ([line("Loading...")], [], True),
+])  # fmt: skip
+def test_only_a_control_of_the_list_says_that_it_goes_on(before, after, goes_on):
+    assert page_text.parse(dict(lines=[*before, *WHOLE, *after])).more == goes_on
+
+
 # ------------------------------------------------------------------ the best price: only when it is certain
+def test_a_colour_is_the_same_in_every_language():
+    lines = page_text.parse(dict(lines=[item("Red mug", "$5.00"), item("Blue mug", "$9.00"), item("Blue mug tall", "$12.00")])).lines
+    for task in ("Cari mug biru termurah", "Find the cheapest blue mug"):
+        assert whole_page.pick(lines, task, "$9.00") is True and whole_page.pick(lines, task, "$12.00") == "$9.00"
+        assert whole_page.pick(lines, task, "$5.00") is False  # the red one
+    assert whole_page._names("caneca azul") == whole_page._names("caneca blue")
+
+
 @pytest.mark.parametrize("rows,best", [
     ([line("Blue mug, tiny", kind="heading"), line("$5.00")], False),  # the price on its own line
     ([line("Blue mug, tiny", "US$5.00", kind="item")], False),

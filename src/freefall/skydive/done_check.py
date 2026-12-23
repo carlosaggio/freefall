@@ -82,6 +82,11 @@ _SECOND = re.compile(
     re.I,
 )
 # Not needed for the form, only a second lock: words that are work.
+_CAN_YOU = re.compile(r"(?:yang )?(?:bisa|mau|dapat|boleh|sanggup|pode|podia|consegue)\b", re.I)  # "ada yang bisa pesenin ..."
+# "Sebutkan Ana harganya": to whom. Only what is asked for may follow, or a thing of one word: "sebutkan mug termurah".
+_SAYS_TO = re.compile(r"\bsebutkan (?!(?:harga|nama|jumlah|total|daftar|semua|berapa|apa|mana|siapa)(?:nya)?\b|[^\W_]+ (?:ter\w+|paling \w+)(?! ))", re.I)
+_THIS = re.compile(r"\b(?:ini|itu|tersebut)\b(?=.)", re.I)
+_ARTICLE = re.compile(r"^(?:the|this|that|an|my|o|a|os|as|um|uma) ", re.I)
 _WORK = re.compile(
     r"\b(?:add|book|buy|order|pay|reserve|cancel|delete|remove|clear|create|make|set|change|edit|update|switch|turn|save|move|send|submit|share|forward"
     r"|select|choose|pick|put|insert|replace|type|press|click|tap|write|message|email|call|get|purchase|checkout)\b",
@@ -115,7 +120,7 @@ def plain_question(task: str, going: bool = False) -> bool:
     if place := _PLACE.match(text):
         text = text[place.end() :]
     head = _ASKS.match(text) or _FINDS.match(text)
-    if head is None:
+    if head is None or _CAN_YOU.match(text[head.end() :]) or _SAYS_TO.search(text):
         return False
     what, *tail = _TELL.split(text[head.end() :])
     if len(tail) > 1 or (tail and len(tail[0].split()) > 5) or "," in what + "".join(tail):
@@ -125,6 +130,12 @@ def plain_question(task: str, going: bool = False) -> bool:
     noun, *place = re.split(rf" (?={_AT} )", what)
     if len(place) > 2 or any(len(p.split()) > 6 for p in place) or len(noun.split()) > 6:
         return False
+    for p in place:
+        # Nothing ends a place when the task was dictated: "di toko ini beliin", "at the shop reserving two".
+        at, _, where = p.casefold().partition(" ")
+        most = 6 if at in ("of", "de", "dari") else 3 if at in ("on", "in", "at", "from") else 2
+        if _THIS.search(where) or len(_ARTICLE.sub("", where, count=1).split()) > most or (most == 3 and re.search(r" \w+ing\b", where)):
+            return False
     for part in (noun, *place):
         if (best := _BEST.search(part)) and part[best.end() :].strip():
             return False

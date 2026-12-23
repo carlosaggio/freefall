@@ -1072,7 +1072,7 @@ public final class Executor {
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
-    public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
+    public lazy var performOpen: (OpenTarget, Bool) -> String? = { [unowned self] target, activate in
         let ws = NSWorkspace.shared
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = activate
@@ -1100,8 +1100,11 @@ public final class Executor {
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         if failed { return "open_failed" }
         guard activate else { return nil }
-        let behind = Executor.bringForward(target, opened)
-        // An address or a folder is open now whatever lies over it; asked for again it would be opened twice.
+        return Executor.answer(to: target, behind: Executor.bringForward(target, opened, stop: self.stopRequested))
+    }
+
+    /// An address or a folder is open now whatever lies over it; asked for again it would be opened twice.
+    static func answer(to target: OpenTarget, behind: String?) -> String? {
         if case .app = target { return behind }
         return nil
     }
@@ -1129,39 +1132,47 @@ public final class Executor {
     /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
     /// The app in front can still have its window under all others (WhatsApp, 24 Dec 2026): the window is raised too.
     /// Answers with the outcome's error when it stays there.
-    static func bringForward(_ target: OpenTarget, _ pid: pid_t?) -> String? {
+    /// One deadline for all of it: an app that does not answer lets every accessibility call wait.
+    static func bringForward(_ target: OpenTarget, _ pid: pid_t?, stop: @escaping () -> Bool = { false }) -> String? {
         guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return nil }
-        for _ in 0..<20 {  // up to 1 s for a launching app to appear
+        let start = uptimeNow(), end = start + 1.5
+        while uptimeNow() < start + 1, !stop() {  // up to 1 s for a launching app to appear
             if let pid = pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.processIdentifier {
-                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid) }
-                _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
-                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid) }
+                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid, until: end, stop: stop) }
+                let app = AXNode.application(pid: pid)
+                AXUIElementSetMessagingTimeout(app.element, 0.2)
+                _ = app.set(kAXFrontmostAttribute, kCFBooleanTrue)
+                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid, until: end, stop: stop) }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return nil
     }
 
+    static func uptimeNow() -> Double { ProcessInfo.processInfo.systemUptime }
+
     static let staysBehind = "open_failed: the app is in front, but its window stays behind the window of another app"
 
-    static func raiseWindow(_ pid: pid_t) -> String? {
+    static func raiseWindow(_ pid: pid_t, until end: Double, stop: @escaping () -> Bool) -> String? {
         let app = AXNode.application(pid: pid)
-        AXUIElementSetMessagingTimeout(app.element, 0.3)
-        return raiseWindow(covered: { DriveScope.isCovered(pid, windows: FrontScope.windowRows(), own: getpid()) }, raise: {
+        AXUIElementSetMessagingTimeout(app.element, 0.2)
+        return raiseWindow(until: end, goesOn: { !stop() && Apps.frontmost?.processIdentifier == pid }, covered: { DriveScope.isCovered(pid, windows: FrontScope.windowRows(), own: getpid()) }, raise: {
             guard let w = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) else { return }
-            AXUIElementSetMessagingTimeout(w.element, 0.3)
+            AXUIElementSetMessagingTimeout(w.element, 0.2)
             _ = w.perform(kAXRaiseAction)
         })
     }
 
-    /// Up to `tries` looks, 50 ms apart. An app without a window has nothing to raise.
-    static func raiseWindow(tries: Int = 20, pause: Double = 0.05, covered: () -> Bool, raise: () -> Void) -> String? {
-        for _ in 0..<tries {
-            if !covered() { return nil }
+    /// Looks every 50 ms. An app without a window has nothing to raise. `goesOn`: no Stop, and the app is still in front.
+    static func raiseWindow(until end: Double, now: () -> Double = uptimeNow, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) },
+                            goesOn: () -> Bool, covered: () -> Bool, raise: () -> Void) -> String? {
+        while goesOn(), covered() {
+            if now() >= end { return staysBehind }
+            guard goesOn() else { return nil }
             raise()
-            Thread.sleep(forTimeInterval: pause)
+            pause()
         }
-        return covered() ? staysBehind : nil
+        return nil
     }
 
     /// Fork: the running processes of an app bundle, e.g. a second Chrome with its own --user-data-dir.
