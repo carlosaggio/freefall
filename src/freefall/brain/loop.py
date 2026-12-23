@@ -654,6 +654,7 @@ class Brain:
         self.prompts_left: dict[str, None] = {}  # Fork: who asks in the macOS prompts that are not this task's
         self._prompt_tries = 0
         self._forwarded: set[str] = set()
+        self.boxes_cancelled: dict[str, None] = {}  # who asked in the password boxes this run cancelled
         self._prompts_seen: list[str] = []  # the texts of the macOS prompts on the screen when this turn was planned
         self._askers: set[str] = set()  # the programs whose prompts were on the screen in this run
         from ..skydive.done_check import Seen
@@ -1727,10 +1728,13 @@ class Brain:
                     return
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
-            cancels = prompts.cancels(asked, self.task)
-            may = prompts.cancel_only(cmd, element_name(target_el or {})) if cancels else prompts.ours(asked, self.task, self._own_apps())
+            box = prompts.password_box(asked)
+            may = prompts.cancel_only(cmd, element_name(target_el or {})) if box else prompts.ours(asked, self.task, self._own_apps())
             if may and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
+                if box and res.error is None and not self.cfg.dry_run:
+                    self.boxes_cancelled[prompts.who(asked)] = None
+                    self.prompts_left.pop(prompts.who(asked), None)
                 asked = prompts.text_of(res.error)
             if asked is not None:
                 await self._at_a_prompt(cmd, timing, frame, asked, res.error.partition(":")[0])
@@ -2275,15 +2279,14 @@ class Brain:
         """The apps this job works in."""
         return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
 
-    def _strange_prompts(self, at_end: bool = False) -> list[str]:
-        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py). At the end
-        also a password box it was to cancel: still there, so not cancelled."""
+    def _strange_prompts(self) -> list[str]:
+        """Fork: who asks in the macOS prompts on the screen now that this task may not answer (skydive/prompts.py). A password
+        box is always one: it may be cancelled, never answered."""
         from ..skydive import prompts
 
         shown = getattr(self.elements, "prompts", None) or []
         self._askers.update(filter(None, map(prompts.asker, shown)))
-        task = self.task or ""
-        out = [prompts.who(t) for t in shown if (at_end or not prompts.cancels(t, task)) and not prompts.ours(t, task, self._own_apps())]
+        out = [prompts.who(t) for t in shown if prompts.password_box(t) or not prompts.ours(t, self.task or "", self._own_apps())]
         self.prompts_left.update(dict.fromkeys(out))
         return out
 
@@ -2311,8 +2314,8 @@ class Brain:
         It did not; the planner works around it, and a second try in a row stops the run."""
         from ..skydive import prompts
 
-        cancels, covers = prompts.cancels(text, self.task), code == prompts.COVERS
-        mine = cancels or prompts.ours(text, self.task, self._own_apps())
+        box, covers = prompts.password_box(text), code == prompts.COVERS
+        mine = box or prompts.ours(text, self.task, self._own_apps())
         self._prompt_tries += 1
         if not mine:
             self.prompts_left[prompts.who(text)] = None
@@ -2321,7 +2324,7 @@ class Brain:
         elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
             # The job's own: the next turn has to see it.
             await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
-        told = prompts.COVERED if covers else prompts.CANCEL_ONLY if cancels and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
+        told = prompts.COVERED if covers else prompts.CANCEL_ONLY if box and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
         self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
         if self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
@@ -2751,15 +2754,14 @@ class Brain:
 
             context += "\n" + note(frame.meta)
         self._prompts_seen = [" ".join(t.split())[:100] for t in getattr(self.elements, "prompts", None) or []]
-        if strange := self._strange_prompts():
-            from ..skydive.prompts import TOLD
+        if strange := dict.fromkeys(self._strange_prompts()):
+            from ..skydive.prompts import BOX_TOLD, TOLD, password_box, who
 
-            context += "\n" + TOLD.format(who=" and ".join(dict.fromkeys(strange))) + "."
-        for t in getattr(self.elements, "prompts", None) or []:
-            from ..skydive.prompts import CANCEL_IT, cancels, who
-
-            if cancels(t, self.task or ""):
-                context += "\n" + CANCEL_IT.format(who=who(t)) + "."
+            boxes = dict.fromkeys(who(t) for t in self.elements.prompts if password_box(t))
+            if others := [n for n in strange if n not in boxes]:
+                context += "\n" + TOLD.format(who=" and ".join(others)) + "."
+            for n in boxes:
+                context += "\n" + BOX_TOLD.format(who=n) + "."
         if self.ui_test is not None:
             page = getattr(table, "page", None) or {}
             self.ui_test.checklist.see(page.get("url"), page.get("title"))
@@ -3415,11 +3417,15 @@ class Brain:
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
-                self._strange_prompts(at_end=True)
-                if left := [n for n in self.prompts_left if n not in (result.summary or "")]:
-                    from ..skydive.prompts import LEFT
+                self._strange_prompts()
+                from ..skydive.prompts import CANCELLED, LEFT, password_box, who
 
-                    where = "error" if result.error and not result.summary else "summary"
+                where = "error" if result.error and not result.summary else "summary"
+                if self.boxes_cancelled:
+                    setattr(result, where, sentences(getattr(result, where), *(CANCELLED.format(who=n) for n in self.boxes_cancelled)))
+                # A password box that is still up is reported whatever the planner says about it.
+                up = {who(t) for t in getattr(self.elements, "prompts", None) or [] if password_box(t)}
+                if left := [n for n in self.prompts_left if n in up or n not in (result.summary or "")]:
                     setattr(result, where, sentences(getattr(result, where), *(LEFT.format(who=n) for n in left)))
                 note = result.summary or result.error or ""
                 if result.status == "unverified" and result.summary and result.error:
