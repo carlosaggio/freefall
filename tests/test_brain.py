@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -331,10 +333,9 @@ def test_a_question_to_the_user_ends_the_run_instead_of_asking_again():
     question = 'say "Should I search YouTube or Google?"\n'
     brain, provider, backend, _ = make(question, max_turns=6, dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("search for news"))
-    # Fork: sent back once ("you can press everything yourself"); asked again with nothing done since, it stands.
-    assert result.status == "asked" and result.turns == 2
+    assert result.status == "asked" and result.turns == 1
     assert result.summary == "Should I search YouTube or Google?"
-    assert len(provider.calls) == 2 and "Do not hand a step back" in provider.calls[1]["messages"][-1].content
+    assert len(provider.calls) == 1
 
 
 def test_saying_while_acting_or_waiting_is_not_a_question():
@@ -369,7 +370,7 @@ def test_a_question_after_some_work_still_hands_over():
         app_response_timeout_s=0.01,
     )
     result = asyncio.run(brain.run("open the result"))
-    assert result.status == "asked" and result.turns == 3 and len(provider.calls) == 3
+    assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
 
 
 def test_a_step_handed_to_the_user_is_done_by_the_planner():
@@ -387,21 +388,38 @@ def test_a_step_handed_to_the_user_is_done_by_the_planner():
     assert result.status == "asked" and result.turns == 7
 
 
-def test_a_done_that_hands_the_job_back_is_a_question():
-    from freefall.skydive.done_check import handed_back
+STEPS = ["It shows no window. Please open its launcher.", "The test form isn't visible. Please bring the form to the front or share its URL.",
+         "I can\u2019t see the shop. Could you switch to its tab?", "Safari is not showing a window.", "Formulir tidak terlihat, tolong buka jendelanya",
+         "N\u00e3o vejo a janela. Por favor, abra o aplicativo", "Please scroll down so I can read the total"]
+QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "Ana Silva or Ana Souza?", "Which of the two windows do you want?",
+             "Please open the mail and send it yourself", "The page is not visible until you log in. Please log in", "Please click Delete if you are sure",
+             "Please press the pay button", "The document needs your signature, please open it", "Tolong buka dan masukkan kata sandi", "The total is 350"]
 
-    for text in ("I couldn't verify the price because the test shop wasn't visible. Please share its URL or bring its window to the front.",
-                 "The form isn\u2019t visible. Could you open it?", "I was unable to find the file, please tell me its name"):
-        assert handed_back(text), text
-    for text in ("Sent the reply: \"I can't come, please send the notes\"", "The page says members cannot enter", "Saved the note. Please check it",
-                 "The cheapest is $9.75; the red one is not shown", 'Set the title to "Please open me"'):
-        assert not handed_back(text), text
-    says = "I couldn't read the price because the shop wasn't visible. Please share its URL."
-    brain, *_ = make(["click 10 10\n", f'done "{says}"\n'], max_turns=4, decider=FakeDecider({"risk": 0, "step_done": 0.95}),
+
+def test_only_a_step_on_the_screen_is_sent_back():
+    from freefall.skydive.guard import hands_back_a_step
+
+    for said in STEPS:
+        assert hands_back_a_step(said, "read the price in the shop"), said
+        assert not hands_back_a_step(said, "Open the shop, but ask me first before you change anything"), said
+    for said in QUESTIONS:
+        assert not hands_back_a_step(said, "do it"), said
+
+
+def test_a_question_that_was_sent_back_is_not_lost():
+    asks = 'say "It shows no window. Please open its launcher."\n'
+    brain, *_ = make([asks, "click 10 10\n", "click 20 20\n"], max_turns=3, decider=FakeDecider({"risk": 0, "step_done": 0}),
                      dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
     _screen_moves_after_each_action(brain)
-    result = asyncio.run(brain.run("press the shop and read the price"))
-    assert (result.status, result.summary) == ("asked", says)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert (result.status, result.summary) == ("asked", "It shows no window. Please open its launcher.")
+
+
+@pytest.mark.parametrize("options", [{"dry_run": True}, {"dry_run": False, "background": True}, {"dry_run": False, "max_turns": 1}])
+def test_a_step_is_sent_back_only_in_drive_and_with_a_turn_left(options):
+    brain, provider, *_ = make('say "It shows no window. Please open its launcher."\n', app_response_timeout_s=0.01, **options)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert result.status == "asked" and len(provider.calls) == 1
 
 
 def _live(script, decider=None, **cfg):

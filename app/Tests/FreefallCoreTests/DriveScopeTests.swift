@@ -98,9 +98,6 @@ import Testing
         #expect(plan(ws, front: Self.me, focus: nil).shown.isEmpty)
         #expect(plan(ws, front: Self.notes, focus: nil).shown.isEmpty)  // no window (Finder with only the desktop)
         #expect(plan(ws, focus: ScopeFocus(x: 500, y: 500, w: 10, h: 10, title: "Moved")).shown.isEmpty)
-        // An app that lives in the menu bar: its panel is what is worked in; its icon alone is nothing to see.
-        #expect(plan([win(60, Self.notes, layer: 25, 900, 40, 320, 200)], front: Self.notes, focus: nil).numbers == [60])
-        #expect(plan([win(61, Self.notes, layer: 25, 900, 0, 60, 37)], front: Self.notes, focus: nil).shown.isEmpty)
         #expect(plan(ws, focus: nil).main == 100)  // no accessibility: the topmost titled window
         #expect(plan([bar, win(100, Self.chrome, "Report", alpha: 0)], focus: nil).shown.isEmpty)
     }

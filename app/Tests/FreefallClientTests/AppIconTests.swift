@@ -4,65 +4,82 @@ import Testing
 @testable import FreefallClient
 @testable import FreefallCore
 
-/// Fork: live runs 23 Dec 2026. `open "Skydive"` showed nothing (its window opens from its menu bar icon only), and
-/// `open "Safari"` showed nothing (its window was on the other desktop).
+/// Fork: live runs 23 Dec 2026, `open` of an app whose window was not on this desktop showed nothing.
 @Suite struct AppIconTests {
-    private let dock = AXNode.application(pid: 1), bar = AXNode.application(pid: 2)
+    private static let finder = "/System/Library/CoreServices/Finder.app"  // always running, so its name is known
 
-    /// `after`: the presses after which a window shows (0: at once; nil: never).
-    private func run(after: Int?, elsewhere: Bool, inDock: Bool = true, icons: Int = 0) -> (AppIcon.Place?, [String]) {
-        var pressed: [String] = []
-        let place = AppIcon.showWindow(wait: 0.06, visible: { after.map { pressed.count >= $0 } ?? false }, elsewhere: { elsewhere },
-                                       dock: { inDock ? dock : nil }, menuBar: { Array(repeating: bar, count: icons) },
-                                       press: { pressed.append(CFEqual($0.element, dock.element) ? "dock" : "bar") })
-        return (place, pressed)
+    /// `after`: the presses after which a window shows (nil: never). `late`: it comes by itself at this look.
+    private func run(after: Int?, elsewhere: Bool = true, inDock: Bool = true, late: Int? = nil, stopAt: Int? = nil) -> (Bool, Int) {
+        var pressed = 0, looks = 0, asked = 0
+        let shown = AppIcon.showWindow(settle: 0.15, appear: 0.15, stop: { asked += 1; return stopAt.map { asked >= $0 } ?? false },
+                                       visible: { looks += 1; return after.map { pressed >= $0 } ?? false || late.map { looks >= $0 } ?? false },
+                                       elsewhere: { elsewhere }, icon: { inDock ? AXNode.application(pid: 1) : nil }, press: { _ in pressed += 1 })
+        return (shown, pressed)
     }
 
-    @Test func aWindowOnAnotherDesktopComesFromTheDock() {
-        #expect(run(after: 0, elsewhere: true, icons: 1) == (nil, []))
-        #expect(run(after: 1, elsewhere: true, icons: 1) == (.dock, ["dock"]))
-        #expect(run(after: 2, elsewhere: true, icons: 1) == (.menuBar, ["dock", "bar"]))
-        #expect(run(after: nil, elsewhere: true) == (nil, ["dock"]))
+    @Test func aWindowElsewhereComesFromTheDock() {
+        #expect(run(after: 1) == (true, 1))
+        #expect(run(after: nil) == (false, 1))
+        #expect(run(after: 0) == (false, 0))
+        #expect(run(after: 1, elsewhere: false) == (false, 0))
+        #expect(run(after: 1, inDock: false) == (false, 0))
+        #expect(run(after: nil, late: 3) == (false, 0))  // it came by itself: a press could hide it
+        #expect(run(after: 1, stopAt: 1) == (false, 0))
     }
 
-    @Test func anAppInTheMenuBarOpensFromItsOneIcon() {
-        #expect(run(after: 1, elsewhere: false, icons: 1) == (.menuBar, ["bar"]))
-        #expect(run(after: 1, elsewhere: true, inDock: false, icons: 1) == (.menuBar, ["bar"]))
-        #expect(run(after: nil, elsewhere: false, icons: 2) == (nil, []))
-        #expect(run(after: nil, elsewhere: false) == (nil, []))
+    @Test func aHiddenHelperIsNoWindowElsewhere() {
+        let box = CGRect(x: 0, y: 33, width: 1481, height: 902)
+        func off(_ title: String, _ layer: Int = 0, _ box: CGRect) -> Bool { AppIcon.isWindow(layer: layer, alpha: 1, box: box, title: title, onScreen: false) }
+        #expect(off("Test shop", 0, box) && !off("", 0, box) && !off("Panel", 25, box))
+        #expect(!off("Small", 0, CGRect(x: 0, y: 482, width: 54, height: 54)))
+        #expect(AppIcon.isWindow(layer: 0, alpha: 1, box: box, title: "", onScreen: true) && !AppIcon.isWindow(layer: 0, alpha: 0, box: box, title: "", onScreen: true))
     }
 
-    @Test func theIconItselfIsNoWindow() {
-        #expect(!AppIcon.isWindow(layer: 25, alpha: 1, box: CGRect(x: 1200, y: 0, width: 60, height: 37)))
-        #expect(AppIcon.isWindow(layer: 25, alpha: 1, box: CGRect(x: 1200, y: 40, width: 320, height: 200)))
-        #expect(!AppIcon.isWindow(layer: 0, alpha: 0, box: CGRect(x: 0, y: 40, width: 600, height: 400)))
+    @Test func theIconOfTheAppIsPickedWhereverItIsInstalled() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = URL(fileURLWithPath: Self.finder), link = folder.appendingPathComponent("Finder.app")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let mail = URL(fileURLWithPath: "/System/Applications/Mail.app")
+        #expect(AppIcon.pick([(1, mail), (2, real)], link) == 2)
+        #expect(AppIcon.pick([(1, mail), (2, folder)], link) == nil)
+        #expect(AppIcon.pick([(1, real), (2, real)], link) == nil)
     }
 
-    @Test func onlyAnAppThatWasRunningIsLookedFor() throws {
-        let path = "/System/Library/CoreServices/Finder.app"  // always running, so its name is known
+    @Test func onlyTheOneCopyThatWasRunningIsLookedFor() throws {
         let finder = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first).processIdentifier
-        for (running, mode, expected) in [(true, InputMode.drive, 1), (false, .drive, 0), (true, .background, 0), (true, .dryRun, 0)] {
+        for (copies, mode, expected) in [([finder], InputMode.drive, 1), ([], .drive, 0), ([finder, 1], .drive, 0), ([finder], .background, 0), ([finder], .dryRun, 0)] {
             let e = Executor(mode: mode)
             var looks = 0, opened = false
-            e.resolveOpen = { _ in .app(path: path) }
+            e.resolveOpen = { _ in .app(path: Self.finder) }
             e.performOpen = { _, _ in opened = true; return nil }
-            e.runningPID = { _ in running || opened ? finder : nil }
-            e.showWindow = { _, _ in looks += 1; return .dock }
+            e.instances = { _ in opened && copies.isEmpty ? [finder] : copies }
+            e.preferredInstance = { _ in finder }
+            e.raiseInstance = { _ in true }
+            e.runningPID = { _ in nil }  // Safari: its path is not the one it was opened by
+            e.showWindow = { _, _, _ in looks += 1; return true }
             let out = e.execute(.open(target: "Finder"), mapping: nil)
             #expect(out.ok && looks == expected && (out.observed["window_from"] == "dock") == (expected == 1))
+            #expect(mode != .drive || out.observed["opened_app"] != nil)
         }
+    }
+
+    @Test func freefallNeverPressesItsOwnIcon() {
+        #expect(!AppIcon.showWindow(getpid(), bundle: URL(fileURLWithPath: Self.finder), stop: { false }))
     }
 
     @Test func anAppMacOSLostTrackOfIsSaidAtOnce() {
         for (mode, lost) in [(InputMode.drive, true), (.drive, false), (.background, true)] {
             let e = Executor(mode: mode)
-            e.resolveOpen = { _ in .app(path: "/System/Library/CoreServices/Finder.app") }
+            e.resolveOpen = { _ in .app(path: Self.finder) }
+            e.instances = { _ in [] }
             e.performOpen = { _, _ in nil }
-            e.showWindow = { _, _ in nil }
             e.lostApp = { _ in lost ? "Finder" : nil }
             let out = e.execute(.open(target: "Finder"), mapping: nil)
             #expect(out.ok == !(mode == .drive && lost) && (out.error?.hasPrefix("open_failed: macOS lost track of Finder") ?? false) == !out.ok)
         }
-        #expect(Executor(mode: .drive).lostApp(.app(path: "/System/Library/CoreServices/Finder.app")) == nil)
+        #expect(Executor(mode: .drive).lostApp(.app(path: Self.finder)) == nil)
+        #expect(Executor(mode: .drive).lostApp(.app(path: "/System/Applications/Chess.app")) == nil)  // not running: not lost
     }
 }

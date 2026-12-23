@@ -1213,8 +1213,8 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        var wasRunning = false
-        if mode == .drive, case .app(let path) = target { wasRunning = runningPID(path) != nil }
+        var before: [pid_t] = []
+        if mode == .drive, case .app(let path) = target { before = instances(path) }
         // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
         var chosen: pid_t?
         var pids: [pid_t] = []  // a web address: the browser's processes
@@ -1263,12 +1263,12 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path) ?? instances(path).first,
+           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL.map({ AppIcon.sameApp($0, URL(fileURLWithPath: path)) }) == true {
             observed["opened_app"] = app.localizedName
-            // Fork: an app that lives in the menu bar opens its window from its icon there.
-            // One whose windows are all on another desktop or minimised comes back from its Dock icon.
-            if wasRunning, let icon = showWindow(pid, path) { observed["window_from"] = icon.rawValue }
+            // Fork: one whose windows are all on another desktop or minimised comes back from its Dock icon. Of several copies
+            // of an app, whose icon it is would not be known.
+            if before == [pid], showWindow(pid, URL(fileURLWithPath: path), stopRequested) { observed["window_from"] = "dock" }
         } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
             // The brain counts this app as the task's own, so say who took the address, also a mail one.
             observed["opened_app"] = appName(app)
@@ -1289,7 +1289,7 @@ public final class Executor {
     }
 
     /// Replaceable in tests.
-    var showWindow: (pid_t, String) -> AppIcon.Place? = { AppIcon.showWindow($0, bundle: $1) }
+    var showWindow: (pid_t, URL, () -> Bool) -> Bool = { AppIcon.showWindow($0, bundle: $1, stop: $2) }
 
     /// What the frames will call the app at `url`. Replaceable in tests.
     var appName: (URL) -> String = { url in

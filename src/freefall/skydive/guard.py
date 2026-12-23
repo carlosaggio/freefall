@@ -18,6 +18,7 @@ and Opensky contributors: app/input-guard.js and app/controls/guard.js at
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -53,16 +54,33 @@ DRIVE_FORWARD = (
     'I brought "{app}" to the front myself (Drive mode). Carry on with the task. Never ask the user to bring an '
     'app or window forward: write open "{app}" (or the app you need) and it comes to the front.'
 )
-# Fork (23 Dec 2026): "Skydive isn't showing a window. Please open its text launcher" ended a run after one step, though the
-# launcher was one click away in the menu bar. A question ends a Drive run only once the planner has been told this.
+# Fork (23 Dec 2026): "The app isn't showing a window. Please open it" ended a run after one step, though nobody was at the
+# Mac and the planner can open windows itself. Such a line, a step on the screen handed to the user, is sent back; any other
+# question ends the run at once, as before.
 ACT_YOURSELF = (
-    "Nobody is at the Mac to do that, and you can press everything on it yourself. Do not hand a step back. An app that shows no window "
-    "opens one from its icon in the menu bar (top right) or in the Dock, from its own menus (New Window, Show ...), or with its shortcut; "
-    "something hidden, scrolled away or behind another window you can open, scroll to or bring forward. Look for it and go on with the task. "
-    "Ask again only if the task itself says to ask or wait, if it needs a password, a code or a payment, or if a choice is open that the "
-    "task and the screen do not settle and a wrong guess would matter: then write the same question again."
+    'Nobody is at the Mac to do that step, and you can do it yourself. Write open "<app>" for an app or window that does not show (it also '
+    "brings back a minimised window or one on another desktop); open what is closed, scroll to what is out of view, and go on with the task. "
+    "Only if it cannot be done that way, or it needs a password, a code, a payment or a signature, write the same line again."
 )
 MAX_ACT_YOURSELF = 3
+_NOT_SEEN = r"(?:(?:is|are|was|were)(?:n['\u2019]t| not)|(?:do|does|did|can|could)(?:n['\u2019]t| not)|can(?:not|['\u2019]t)|no|tidak|belum|n\u00e3o)"
+_STEP = re.compile(
+    r"\b(?:please|could you|can you|would you|tolong|mohon|silakan|por favor|pode),?\s+(?:\w+\s+)?(?:open|reopen|bring|show|switch|click|press|scroll|restore|unhide|unminimi[sz]e|"
+    r"maximi[sz]e|move|buka|tampilkan|klik|tekan|abr[ae]|abrir|mostr[ae]|cli(?:que|car))\b"
+    rf"|\b{_NOT_SEEN}\b[^.!?]{{0,60}}\b(?:visible|showing|shown|see|in front|on screen|window|terlihat|tampil|vis\u00edvel|aparece)\b", re.I)
+# What the user decides, or does alone. A line with one of these is never sent back.
+_USERS_OWN = re.compile(
+    r"\b(?:delet\w*|remov\w*|eras\w*|send|sent|sending|repl(?:y|ied)|post|publish|sign(?:ature)?|pay\w*|buy\w*|order\w*|purchas\w*|password|passcode|code|pin|card|log ?in|sign ?in|"
+    r"which|who|should i|do you want|hapus|kirim\w*|bayar|beli|sandi|masuk|yang mana|apag\w*|envi\w*|pag(?:ar|ue|amento)|senha|qual|quem)\b", re.I)
+_ASKS_FIRST = re.compile(
+    r"\b(?:ask|check with|confirm with|tell|wait for) me\b|\bbefore you\b|\b(?:ask|confirm) (?:first|before)\b|\bwait (?:for my|until i)\b|\btanya(?:kan)?\b|\bpergunt[ae]\b", re.I)
+
+
+def hands_back_a_step(said: str, task: str) -> bool:
+    """`said` hands the user a step on the screen that Drive can do itself, and nothing in it is the user's to decide."""
+    return bool(_STEP.search(said or "")) and not _USERS_OWN.search(said) and not _ASKS_FIRST.search(task or "")
+
+
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
 # password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
 # returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).
