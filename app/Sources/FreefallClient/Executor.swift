@@ -266,6 +266,7 @@ public final class Executor {
         // Only events that reach the Mac can reach a password field.
         if self.poster is CGEventPoster {
             textTarget = { [unowned self] in self.liveTextTarget() }
+            editedField = { [unowned self] in self.liveEditedField() }
             promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
             refusePrompt = { [unowned self] in SystemPrompt.refuse($0, goesOn: self.goesOn) }
             promptCloses = { [unowned self] in SystemPrompt.closes($0, goesOn: self.goesOn) }
@@ -442,6 +443,8 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
             }
             let typed = readBack(cmd)
+            // Fork: any other field too says what it holds before and after an edit.
+            let editing = offScope == nil ? nil : Self.edit(cmd, held: held).flatMap { e in editedField?().map { (e, $0, $0.text()) } }
             // The checks above can take a while: a Stop during them types nothing.
             if stopRequested() { return ExecOutcome(ok: false, error: Self.stoppedLine, via: "none", planned: planned, cursor: cursor) }
             let t = clock.now()
@@ -465,6 +468,7 @@ public final class Executor {
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
             var out = ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
             if let typed { confirm(typed, &out) }
+            if out.ok, let (edit, field, before) = editing { settle(edit, field, before: before, confirmed: typed != nil, &out) }
             switch cmd {
             case .click:
                 let p = planned.last { $0.x != nil && $0.y != nil }
@@ -552,15 +556,24 @@ public final class Executor {
     var pendingRead: ReadBack?
     /// Tests replace how the focused web field is found.
     lazy var webField: () -> AXNode? = { [unowned self] in
+        guard let node = self.focusedField(), let pid = Apps.frontmost?.processIdentifier else { return nil }
+        return Self.inWebPage(node, pid: pid) ? node : nil
+    }
+    /// The field an edit goes to, of any app. nil without a poster that reaches the Mac: a test must never read,
+    /// or select text in, the field that has the focus on this Mac. Tests set their own.
+    var editedField: (() -> EditedField?)?
+
+    /// The text field with the focus, once a click before it has moved the focus there.
+    func focusedField() -> AXNode? {
         // Right after a click the page still names the field that had the focus before.
         for i in 0..<15 {
-            if self.stopRequested() { return nil }
+            if stopRequested() { return nil }
             if let pid = Apps.frontmost?.processIdentifier, let node = AXNode.application(pid: pid).timed({ $0.focused }), node.timed({ $0.isText }),
-               self.clickedAt.map({ p in node.frame?.contains(p) ?? true }) ?? true || i == 14 {
-                if i == 14 { self.clickedAt = nil }  // asked long enough: the focused field it is
-                return Self.inWebPage(node, pid: pid) ? node : nil
+               clickedAt.map({ p in node.frame?.contains(p) ?? true }) ?? true || i == 14 {
+                if i == 14 { clickedAt = nil }  // asked long enough: the focused field it is
+                return node
             }
-            if self.clickedAt == nil || !self.goesOn() { return nil }
+            if clickedAt == nil || !goesOn() { return nil }
         }
         return nil
     }
@@ -1504,10 +1517,13 @@ public final class Executor {
                 if out.ok { out.cursor = center }
                 return out
             }
+            let before = mode == .drive && offScope != nil ? EditedField(node, pid: pid).text() : nil
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
                                       axInsert: { self.axType(text, app: app, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
+            // Set through accessibility: no keys were waited for.
+            if out.ok, mode == .drive, offScope != nil, out.observed["field"] == nil { report(EditedField(node, pid: pid), before: before, &out) }
             return out
         default:
             return fail("bad_command: not an element command")

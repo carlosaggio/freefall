@@ -446,6 +446,10 @@ class WireSink(Executor):
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             if display := app_name(observed.get("opened_app")):
                 result.opened_app = display
+        if s.mode == "drive" and isinstance(observed, dict) and isinstance(now := observed.get("field"), str):
+            was, chars = observed.get("field_before"), str(observed.get("field_chars"))
+            result.field, result.field_before = now[:4000], was[:4000] if isinstance(was, str) else None
+            result.field_chars = int(chars) if chars.isdecimal() and len(chars) < 12 else None
         return result
 
 
@@ -560,6 +564,8 @@ DRIVE_LOOK_HINTS = {
     "before the text is right.",
     "caret_unplaced": "the message holds only a signature and the caret could not be put above it, so nothing was "
     "typed. Click the empty line at the top of the message, then type the text once.",
+    "select_all_unverified": "nothing is selected in this field, so do not type or press backspace as if it were. To clear it: "
+    "press cmd+down, then press backspace once for every character it holds, all in one turn. Never press Return and send nothing.",
     "press_unverified": "the press may already have worked. Look at the screen first, and press again only if "
     "nothing happened. Never press Send again.",
 }
@@ -833,7 +839,9 @@ class SessionBrain(Brain):
                 # and let it replan.
                 self._element_recoveries += 1
                 code = error.split(":")[0]
-                ran = "ran but is not confirmed" if code.endswith(("_unverified", "_joined")) else "did not run"
+                if code == "select_all_unverified":
+                    code = _clean_text(error)
+                ran = "ran but is not confirmed" if error.split(":")[0].endswith(("_unverified", "_joined")) else "did not run"
                 self.feedback.append(f"{cmd.raw} {ran} ({code}): {element_hint}")
                 self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
                 if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):

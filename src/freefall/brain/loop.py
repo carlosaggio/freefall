@@ -671,8 +671,10 @@ class Brain:
         self._read_ready = ""  # read when a done was held: the next turn starts with it
         self._picked_again = False  # an answer was sent back once: the page shows a better price
         self._turn_text = ""  # what this turn started with: planned again after a model blip it gets it back
+        from ..skydive.field_now import FieldNow
         from ..skydive.whole_page import WholePage
 
+        self.field_now = FieldNow()  # what the text field holds after the last edit
         self.whole = WholePage()  # what was seen of the page in front, for a task that needs all of it
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
@@ -1798,6 +1800,7 @@ class Brain:
             self._ran.append(cmd)
             self.seen.line(cmd)
             self.whole.line(cmd)
+            self.field_now.line(cmd, res.field_before, res.field, res.field_chars)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
         if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
@@ -3554,6 +3557,11 @@ class Brain:
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
         self._verify_held = None
+        from ..skydive.field_now import LANDED_S
+
+        if self._drive() and self.field_now.edited and self._last_dispatch_t is not None:
+            # Fork: the first picture after an edit can show it half done, or not at all.
+            await asyncio.sleep(min(LANDED_S, max(0.0, self._last_dispatch_t + LANDED_S - self.clock.now())))
         if self._frames_held_now() and (why := await self._wait_frames()) is not None:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
@@ -3563,7 +3571,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame) + self._read_state(summary),
+            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame) + self._read_state(summary) + self.field_now.state(),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -3755,9 +3763,10 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
+        from ..skydive.field_now import FieldNow
         from ..skydive.whole_page import WholePage
 
-        self.task, self.whole = task, WholePage(task)
+        self.task, self.whole, self.field_now = task, WholePage(task), FieldNow()
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -3843,7 +3852,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not (self.whole.needed and self.whole.may_hold):
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not (self.whole.needed and self.whole.may_hold) and not self.field_now.wrong("", self.task):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -3978,6 +3987,13 @@ class Brain:
             if self._done_summary is not None and await self._hold_for_whole(turn):
                 self._done_summary = None
                 continue
+            if self._done_summary is not None and self._drive() and not self.field_now.held and turn < self.cfg.max_turns:
+                if (why := self.field_now.wrong(self._done_summary, self.task)) is not None:
+                    self.field_now.held, self._done_summary = True, None
+                    self.feedback.append(why)
+                    self._log("done_check", ok=False, reason="the text field says otherwise")
+                    self.print("done not confirmed: the text field says otherwise")
+                    continue
             if self._done_summary is not None:
                 if self.ui_test is not None and turn < self.cfg.max_turns and (left := self.ui_test.unfinished()):
                     self.feedback.append(left)

@@ -92,7 +92,7 @@ enum Probe {
                 continue
             }
             let out = exec.execute(cmd, mapping: mapping)
-            let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+            let obs = out.loggable.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
             print("  \(out.ok ? "ok  " : "FAIL") \(p.raw)  via=\(out.via)\(out.error.map { " error=\($0)" } ?? "")  \(obs)")
             if mode == .dryRun { for e in out.planned { print("        \(e.describe)") } }
             usleep(120_000)
@@ -138,7 +138,7 @@ enum Probe {
             guard let e = byN[n] else { print("  FAIL \(l): no element #\(n)"); continue }
             let t = Date()
             let out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: m)
-            let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+            let obs = out.loggable.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
             print(String(format: "  %@ %@  via=%@%@  %.0f ms  %@", out.ok ? "ok  " : "FAIL", l, out.via,
                          out.error.map { " error=\($0)" } ?? "", Date().timeIntervalSince(t) * 1000, obs))
             usleep(150_000)
