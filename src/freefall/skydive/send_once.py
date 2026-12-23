@@ -117,41 +117,33 @@ _GROUP = frozenset(
 )
 
 
-_TO = re.compile(r"\b(?:tell|send\b[^.!?]*?\bto|message(?: to)?|ke|kasih tahu)\s+", re.I)
-_AND = re.compile(r"\s*(?:,\s*(?:and|dan)\b|,|&|\band\b|\bdan\b)\s*", re.I)
+_JOIN = re.compile(r"(?:\s*(?:[,&]|\b(?:and|dan|sama|then|also|the same (?:to|for))\b))+\s*", re.I)
 
 
-def _recipients(task: str) -> set[str]:
-    """Whom the task writes to, in capitals or not: the names after "tell", "send ... to", "message", "ke" and
-    "kasih tahu", and before a colon, joined by "and", "dan", "&" or commas. A name has one or two words
-    before the next one; only its first word says that the last name of the row belongs to it."""
-    first = set()
-    for m in _TO.finditer(task):
-        for part in _AND.split(re.split(r"[.!?:;\n]", task[m.end() :])[0]):
-            words = re.findall(r"\w+", part.casefold())
-            first.update(words[:1])
-            if len(words) != 1 and len(words) != 2:
-                break
-    if (m := re.match(r"[^:.!?\n]+(?=:(?!\d|//))", task)) and len(parts := _AND.split(m[0])) > 1:
-        first.update(w for part in parts for w in re.findall(r"\w+", part.casefold())[-2:])
-    return first
+def _joined(task: str) -> set[str]:
+    """The words next to a word that joins names ("ana and budi", "ana, then budi", "pak budi and bu ana", "and the
+    same to budi"): two on either side, and the one after a "to" or "ke" that follows soon ("and send it to budi")."""
+    out = set()
+    for m in _JOIN.finditer(task):
+        before, after = (re.findall(r"\w+", t.casefold()) for t in (task[: m.start()], task[m.end() :]))
+        out.update(before[-2:], after[:2], *(after[i + 1 : i + 2] for i, w in enumerate(after[:4]) if w in ("to", "ke")))
+    return out
 
 
-def _meant(name: str, task: str, text: str) -> str | None:
-    """The words of `name` that the task uses as somebody's name: a recipient (`_recipients`) or written with a
-    capital inside a sentence, outside quotes, and not part of the message. None for a group, or when it is
-    not clear."""
+def _meant(name: str, task: str, text: str) -> tuple[str | None, bool]:
+    """(the words of `name` that stand in the task outside quotes and are not part of the message, the task names
+    that person as one of several: joined to another name in any case (`_joined`), or with a capital inside a
+    sentence). (None, False) for a group."""
     if _words(name) & (_NOBODY | _GROUP) or re.search(r"[&+/]", name):
-        return None
+        return None, False
     plain = re.sub(r"[\"\u201c].*?[\"\u201d]", " ", task or "", flags=re.S)
-    names = {
+    names = _joined(plain) | {
         m[0].casefold()
         for m in re.finditer(r"\w+", plain)
         if m[0][0].isupper() and (before := plain[: m.start()].rstrip()) and before[-1] not in ".!?"
     }
-    if _words(name) & _recipients(plain):
-        names |= _words(plain)  # and the rest of that name
-    return " ".join(sorted((_words(name) & names) - _words(text))) or None
+    said = (_words(name) & _words(plain)) - _words(text)
+    return " ".join(sorted(said)) or None, bool(said & names)
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -174,6 +166,7 @@ class SendOnce:
         self.searched: str | None = None  # what the search field holds, until something is chosen
         self._chosen: list[dict | str] = []  # rows and names chosen since text was last typed
         self.person: str | None = None  # who gets the message, None when it is not clear
+        self.named = False  # the task names that person as one of several
         self.sent_to: list[str | None] = []
         self.opened: str | None = None  # the conversation chosen last, as its row or the search calls it
         self._opening: dict | str | None = None  # the row or searched name it may be, until text goes in
@@ -278,18 +271,18 @@ class SendOnce:
         written = " ".join(self.typed) + " " + _letters(text)
         for one in self._chosen:
             if isinstance(one, str):  # the task's own word for somebody, and not a word of the message
-                who = _meant(one, task, text) or ""
-                self.person = who if _words(one) == _words(who) and _letters(one) not in written else None
+                who, self.named = _meant(one, task, text)
+                self.person = who if _words(one) == _words(who or "") and _letters(one) not in written else None
             elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
                 self.person = None
             elif one["x"] + one["w"] <= field["x"]:
                 name = _person(element_name(one)) or ""
                 if not _words(name) & _NOBODY:
-                    self.person = _meant(name, task, text)
+                    self.person, self.named = _meant(name, task, text)
         self._chosen = []
 
     def _somebody_new(self) -> bool:
-        return bool(self.person) and all(p and not _same_person(self.person, p) for p in self.sent_to)
+        return bool(self.person) and self.named and all(p and not _same_person(self.person, p) for p in self.sent_to)
 
     def _typed_before(self, said: str) -> bool:
         if len(said) >= _PART and said in "".join(self.typed):

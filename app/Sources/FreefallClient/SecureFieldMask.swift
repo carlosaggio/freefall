@@ -294,6 +294,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         var children: (E) -> AXRead<[E]>
         var search: (E) -> AXRead<[E]>  // text fields under a page; absent when the browser does not support it
         var now: () -> Double
+        /// Fork: a field's own title, description, placeholder and linked label.
+        var names: (E) -> AXRead<[String]> = { _ in .value([]) }
     }
 
     /// The focused field for `scope`. The whole screen asks the focused
@@ -581,7 +583,8 @@ public final class SecureFieldMask: @unchecked Sendable {
             return .value(arr)
         },
         search: { searchTextFields($0) },
-        now: { ProcessInfo.processInfo.systemUptime })
+        now: { ProcessInfo.processInfo.systemUptime },
+        names: { fieldNames($0) })
 
     // MARK: - One web page
 

@@ -281,7 +281,8 @@ public final class ClientSession {
         }
         if config.readsFrontElements { c.append("ax.elements.front") }
         if config.scopesToFront { c.append("capture.scoped") }
-        if config.mode == .drive { c.append("type.checked") }  // no text goes to a password field (TextTarget.swift)
+        // No text goes to a password field (TextTarget.swift), no line answers a macOS prompt unasked (SystemPrompt.swift).
+        if config.mode == .drive { c += ["type.checked", "prompts.checked"] }
         return c
     }
 
@@ -782,13 +783,15 @@ public final class ClientSession {
                 if app?.processIdentifier != AXSearch.scopedApp()?.processIdentifier { (entries, truncated, page) = ([], false, nil) }
             }
             let name = scoped ? app?.localizedName : nil
+            let prompts = scoped ? SystemPrompt.shown() : []
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, app: name, page: page)
+                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, app: name, page: page,
+                                  prompts: prompts.isEmpty ? nil : prompts)
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -801,18 +804,18 @@ public final class ClientSession {
     var lastPage: (app: String?, page: AXPage?)?
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool,
-                      app: String? = nil, page: AXPage? = nil) {
+                      app: String? = nil, page: AXPage? = nil, prompts: [String]? = nil) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, lastPage.map({ $0.app == app && $0.page == page }) ?? true, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true, prompts: prompts))
             return
         }
         let id = tables.add(entries)
         lastTable = (id, entries, size)
         lastPage = (app, page)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
-                                              truncated: truncated ? true : nil, app: app, page: page))
+                                              truncated: truncated ? true : nil, app: app, page: page, prompts: prompts))
     }
 
     /// The label the overlay shows for the brain's `label`. "Listening" is
@@ -1334,6 +1337,8 @@ public final class ClientSession {
             backend.seenWindows = seen
             backend.stopRequested = { self.generation != ticket }
             defer { backend.stopRequested = { false } }
+            backend.allowedPrompt = cmd.prompt
+            defer { backend.allowedPrompt = nil }
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
@@ -1363,6 +1368,8 @@ public final class ClientSession {
             backend.seenWindows = seen
             backend.stopRequested = { self.generation != ticket }
             defer { backend.stopRequested = { false } }
+            backend.allowedPrompt = cmd.prompt
+            defer { backend.allowedPrompt = nil }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {

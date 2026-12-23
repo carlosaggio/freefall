@@ -6,7 +6,7 @@ is away ends at its first question. In Drive, `acts_first` answers those
 questions with yes on the spot.
 
 Carlos's stop policy (22 Dec 2026, carlos/drive-10x): on his own Mac Drive
-does what Skydive does. It answers macOS permission and authentication prompts
+does what Skydive does. It answers the macOS prompts of its own task (prompts.py)
 and changes System Settings, signs in with saved sessions and AutoFill, sends
 email and messages, deletes. Only two things still stop:
 

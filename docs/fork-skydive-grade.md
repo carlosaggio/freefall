@@ -87,10 +87,17 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   the page or window has a password field, or cannot be checked (`: unchecked`; the planner then presses the field first, at most three times). A long text that
   meets a password field half-way stops there (`: partly`). The app announces this as `type.checked`. The task ends with "type the password
   yourself, then tell me to continue"; a UI test lists the field under check by hand and goes on. The brain only refuses `type #N` at a control named,
-  or labelled by the planner, as a password; after "Forgot password?" or "Show password" typing goes ahead. With an older Mac app the brain keeps its own rule: no
+  or labelled by the planner, as a password. A field whose title, description, placeholder or linked label is a password, code or card word
+  counts as one too (`: named`), in the Mac app and, from the reported focus, in the brain; both have the same word list. After "Forgot password?" or "Show password" typing goes ahead. With an older Mac app the brain keeps its own rule: no
   text after such a control until an ordinary, named field is reported with the focus. Not covered: a password shown as plain
-  text ("Show password" turns it into an ordinary field), Edit > Paste from the menu, Background mode. The Mac app never gets the label. `run.json`
+  text in a field without such a name, Edit > Paste from the menu, Background mode. The Mac app never gets the label. `run.json`
   (`written`, `label`) and `summary.md` show the line as written and whether its label was missing, matched, re-resolved or refused; nothing of that for password fields.
+- **macOS prompts** ("X would like to access ...") are answered, Allow or Don't Allow, only when the program that asks is named in the
+  task or the task's own words ask for the prompt; one that does not say who asks never is. The Mac app checks right before a click, a press, Return,
+  Escape, Space or any key a prompt would take (`SystemPrompt.swift`, capability `prompts.checked`) and answers `system_prompt: <its text>`;
+  the brain (`skydive/prompts.py`) sends the line again with that text when the prompt is the task's, and the app lets it answer that prompt only. Another
+  program's prompt stays: the task's app is brought back in front, a second try in a row ends the run with "a macOS prompt from X is waiting for you",
+  and the summary always names it.
 - **Login pages with nothing focused** are shown with every password field blacked out, once a complete check of the page found
   them all and each says where it is. Otherwise the picture is held as before, and the job ends after about 5 s with a plain message.
 - **Click targets are no apps**: "click on News", "scroll to Home".
@@ -99,8 +106,8 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
   search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: a row of the
-  conversation list, or a name looked up in the search field, that the task names: in capitals or not after "tell", "send ... to", "message", "ke" or
-  "kasih tahu" (joined by "and", "dan", "&" or commas) or before a colon, or written with a capital inside a sentence, outside quotes. Groups, "You" and names in
+  conversation list, or a name looked up in the search field, that the task names: next to a word that joins names ("and",
+  "dan", "&", a comma, "sama", "then", "also", "the same to"), or written with a capital inside a sentence, outside quotes. Groups, "You" and names in
   the message do not count. A run in which such a second message was refused ends as `unverified` and names who did not get it. When it is not clear who was chosen, the Send is
   refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
@@ -111,6 +118,9 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   unconfirmed text a Send is refused until the planner has seen a newer picture.
 - **UI tests.** `freefall ui-test --text "Test https://..."`, or MCP `freefall_run_task` with `job: "ui-test"`; retest with
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
+- **A UI test stays in its app and on its site.** `open` of an app the task does not name is refused. A run that wrote done but did not open
+  every page of the navigation (links on two or more pages it saw), or was on another site, ends as `incomplete` (`unverified` to the caller) and names
+  the pages (`pages_missed`); it is told once before. A task for "only the X page" is held to the pages it names.
 - **Refused controls in a UI test.** A payment, order or sign-in control the gate refuses is listed under "Check by hand"
   (`check_by_hand` in `feedback.json`) and the test goes on. Any later line that would reach it, by click, key,
   number or address, is refused before the gate, and so is Return or a typed line break in a field of that page (search fields and the

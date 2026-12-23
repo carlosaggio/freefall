@@ -153,6 +153,8 @@ public final class Executor {
     struct TargetLeftFront: Error {}
     /// Keys refused before they are posted; `message` is the outcome's error.
     struct RefusedKeys: Error { let message: String }
+    /// Fork: a macOS prompt came up while a line ran (`refusesPrompt`).
+    struct RefusedPrompt: Error { let message: String }
     /// Fork: the text would reach a password field (`refusesText`).
     struct RefusedText: Error { let message: String }
     func textRefused(_ why: String, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome {
@@ -231,6 +233,10 @@ public final class Executor {
     static let stoppedLine = "stopped"
     /// Fork: where text would go now (TextTarget.swift). nil: nothing here reaches the Mac. Replaceable in tests.
     var textTarget: (() -> SecureFieldMask.TextTarget)?
+    /// Fork: the macOS prompt a line would answer now (SystemPrompt.swift). nil: nothing here reaches the Mac.
+    var promptAt: ((_ planned: [OSEvent], _ held: [String], _ node: pid_t?) -> SystemPrompt?)?
+    /// The text of the one prompt the running line may answer.
+    var allowedPrompt: String?
     /// When something last ran that can move the focus.
     var focusMovedAt = -1e6
     var uptime: () -> Double = { ProcessInfo.processInfo.systemUptime }
@@ -250,7 +256,10 @@ public final class Executor {
         self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
         self.clock = clock
         // Only events that reach the Mac can reach a password field.
-        if self.poster is CGEventPoster { textTarget = { [unowned self] in self.liveTextTarget() } }
+        if self.poster is CGEventPoster {
+            textTarget = { [unowned self] in self.liveTextTarget() }
+            promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
+        }
     }
 
     public var inputBackend: String {
@@ -344,6 +353,9 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            if let prompt = refusesPrompt(planned) {
+                return ExecOutcome(ok: false, error: SystemPrompt.code + prompt.text, via: "none", planned: planned, cursor: cursor)
+            }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -413,6 +425,8 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
             } catch let refused as RefusedText {
                 return textRefused(refused.message, planned: planned, cursor: cursor)
+            } catch let refused as RefusedPrompt {
+                return ExecOutcome(ok: false, error: refused.message, via: "hid-events", planned: planned, cursor: cursor)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
@@ -666,6 +680,10 @@ public final class Executor {
                 }
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
+                }
+                // Fork: a prompt can come up between two pieces of text or before a click lands.
+                if e.kind == .keyDown || e.kind == .unicode || e.kind == .mouseDown, let prompt = refusesPrompt([e]) {
+                    throw RefusedPrompt(message: SystemPrompt.opened + prompt.text)
                 }
                 // Fork: asked again for every piece, last thing before it goes out.
                 if Self.entersText(e, held: held.keys) {
@@ -1335,6 +1353,7 @@ public final class Executor {
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: node.summary, cursor: center)
         }
+        if let prompt = refusesPrompt([], node: nodePid) { return fail(SystemPrompt.code + prompt.text) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -1381,6 +1400,9 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             if mode == .drive, node.isSecure { return fail(Self.passwordField) }
+            if mode == .drive, case .value(let names) = SecureFieldMask.fieldNames(node.element), SecureFieldMask.namesCredential(names) {
+                return fail(Self.passwordField + ": named")
+            }
             if mode == .drive, offScope != nil, Self.inWebPage(node, pid: pid) {
                 var out = typeIntoWebField(text, node: node, app: app, pid: pid, mapping: mapping, axOnly: axOnly, focus: focus,
                                            clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })

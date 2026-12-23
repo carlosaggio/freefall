@@ -25,6 +25,7 @@ import FreefallCore
         var children: [Int: Read<Int>] = [:]  // unset: one child
         var kids: [Int: Read<[Int]>] = [:]  // the page walk; unset: none
         var search: [Int: Read<[Int]>] = [:]  // unset: not supported
+        var names: [Int: Read<[String]>] = [:]
         var focusedApp: Read<Int> = .value(1)
         var topOwner: pid_t?  // the process whose window is on top (frontIsOnTop's answer)
         var secureInput = false
@@ -52,7 +53,8 @@ import FreefallCore
                 emptyPage: { self.log.append("emptyPage \($0)") },
                 children: { self.log.append("children \($0)"); return self.kids[$0] ?? .value([]) },
                 search: { self.log.append("search \($0)"); return self.search[$0] ?? .absent },
-                now: { self.clock += self.tick; return self.clock })
+                now: { self.clock += self.tick; return self.clock },
+                names: { self.names[$0] ?? .value([]) })
         }
 
         func field(_ id: Int, secure: Bool, at f: CGRect = CGRect(x: 5, y: 6, width: 70, height: 20)) {

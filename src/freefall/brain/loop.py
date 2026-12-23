@@ -622,6 +622,9 @@ class Brain:
         self.shots = None
         self._shot_tasks: list[asyncio.Task] = []
         self.ui_test = None  # Fork: skydive/ui_test.UITest of a ui-test job
+        self.prompts_left: dict[str, None] = {}  # Fork: who asks in the macOS prompts that are not this task's
+        self._prompt_tries = 0
+        self._forwarded: set[str] = set()
         from ..skydive.done_check import Seen
 
         self.seen = Seen()  # Drive: the numbers this task's apps showed
@@ -1604,8 +1607,14 @@ class Brain:
             if not (self.takeover is not None and self.takeover.moved()) and not await self._bring_back():
                 why = OTHER_APP
         why = why or (self._fork_refusal(cmd, verdict) if cmd.verb in MUTATING else None)
+        from ..skydive import prompts
+
         if why is None and self.ui_test is not None and self._drive():
-            why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
+            own = self.apps.names if self.apps is not None else [self._front_at_plan or ""]
+            if (app := prompts.opens_unnamed(cmd, self.task, own)) is not None:
+                why = prompts.NOT_NAMED.format(app=app)
+            else:
+                why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
             timing.extra["revisit"] = why is not None
         if why:
             if self.learning is not None:
@@ -1676,6 +1685,13 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        if (asked := prompts.text_of(res.error)) is not None:
+            if prompts.ours(asked, self.task) and res.error.startswith(prompts.CODE):
+                res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
+                asked = prompts.text_of(res.error)
+            if asked is not None:
+                await self._at_a_prompt(cmd, timing, frame, asked)
+                return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         timing.extra["changes0"] = changes0
         if self.cfg.dry_run:
@@ -1693,7 +1709,7 @@ class Brain:
                 self.sends.ran(send_el, res.error)
                 self._send_t = self.clock.now()
         if res.error is None and cmd.verb in MUTATING:
-            self._target_changes = 0
+            self._target_changes = self._prompt_tries = 0
         if self.ui_test is not None and res.error is None and cmd.verb in MUTATING:
             self.ui_test.refused.row = 0
         if self.ui_test is not None and res.error is None:
@@ -1925,6 +1941,7 @@ class Brain:
     def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
         """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
         from ..skydive import guard
+        from ..skydive.send_once import FIELD_ROLES
 
         if self.cfg.dry_run or cmd.verb not in MUTATING:
             return None
@@ -1936,6 +1953,8 @@ class Brain:
                 els.append(focus)
             if cmd.verb in ("type", "paste"):
                 els += [f for f in self._on_focus() if f.get("said")]
+        elif el is None and (focus := self.client_focus()) is not None and focus["role"] in {*FIELD_ROLES, "AXSecureTextField"}:
+            els.append(focus)  # the field the client says has the focus now; a link or button there takes no text
         return guard.hard_stop(cmd, self.frontmost_app(), els)
 
     async def _focus_recheck(self, cmd: Command, frame: Frame, v: Verdict, plan: dict | None) -> Verdict:
@@ -2068,6 +2087,49 @@ class Brain:
         self._refused_streak = 0  # this has its own bound
         if self.ui_test.refused.spent():
             self.killswitch.trigger(REFUSED_STOP)
+
+    def _strange_prompts(self) -> list[str]:
+        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py)."""
+        from ..skydive import prompts
+
+        shown = getattr(self.elements, "prompts", None) or []
+        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "")]
+        self.prompts_left.update(dict.fromkeys(out))
+        return out
+
+    async def _task_app_forward(self, frame: Frame | None) -> None:
+        """Fork: the task's own app in front again: a prompt that takes the front leaves the rest of the picture black."""
+        from ..skydive.task_apps import PROMPTS
+
+        if (a := self.apps) is None or self._stopping() or (self.takeover is not None and self.takeover.moved()):
+            return
+        def covered(f):
+            return f is not None and (f.meta.get("app") or "").casefold() in PROMPTS
+
+        names = [n for n in (self._last_own, *reversed(a.names)) if n and n.casefold() not in PROMPTS]
+        if not names or not covered(a.raw.newest()):
+            return
+        last = a.raw.seq
+        res = await self.executor.execute(parse_line(f"open {quote(names[0])}"), frame)
+        self._log("prompt_forward", app=names[0], error=res.error)
+        if res.error is None:
+            self._note_focus_moved()
+            await a.raw.wait_for(lambda f: f.seq > last and a.judged(f) and not covered(f), 2.0)
+
+    async def _at_a_prompt(self, cmd: Command, timing: ActionTiming, frame: Frame, text: str) -> None:
+        """Fork: the line would have answered a macOS prompt that is not this task's (or one opened while it ran).
+        It did not; the planner works around it, and a second try in a row stops the run."""
+        from ..skydive import prompts
+
+        mine = prompts.ours(text, self.task)
+        self._prompt_tries += 1
+        if not mine:
+            self.prompts_left[prompts.who(text)] = None
+            if self._prompt_tries < prompts.MAX_TRIES:
+                await self._task_app_forward(frame)
+        self._look_again(cmd, timing, prompts.LOOK if mine else prompts.TOLD.format(who=prompts.who(text)), "macOS prompt")
+        if self._prompt_tries >= prompts.MAX_TRIES:
+            self.killswitch.trigger(prompts.WAITING.format(who=prompts.who(text)))
 
     def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:
         """A line that never ran and does not end the task: the rest of the turn is dropped, the planner
@@ -2493,6 +2555,10 @@ class Brain:
             from ..skydive.scope import note
 
             context += "\n" + note(frame.meta)
+        if strange := self._strange_prompts():
+            from ..skydive.prompts import TOLD
+
+            context += "\n" + TOLD.format(who=" and ".join(dict.fromkeys(strange))) + "."
         if self.ui_test is not None:
             page = getattr(table, "page", None) or {}
             self.ui_test.checklist.see(page.get("url"), page.get("title"))
@@ -3142,10 +3208,17 @@ class Brain:
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
+                self._strange_prompts()
+                if left := [n for n in self.prompts_left if n not in (result.summary or "")]:
+                    from ..skydive.prompts import LEFT
+
+                    where = "error" if result.error and not result.summary else "summary"
+                    setattr(result, where, " ".join([getattr(result, where) or "", *(LEFT.format(who=n) for n in left)]).strip())
                 note = result.summary or result.error or ""
                 if result.status == "unverified" and result.summary and result.error:
                     note = f"{result.summary} (not verified: {result.error})"
-                await self._finish_shots(result.status, note)
+                missed = self.ui_test is not None and (result.error or "").startswith("incomplete")
+                await self._finish_shots("incomplete" if missed else result.status, note)
                 return result
             except BaseException:
                 for w in self._watchers:
@@ -3226,8 +3299,15 @@ class Brain:
             return None
         f = await a.newest()
         if f is None or a.belongs(f):
-            if f is not None and f.meta.get("app"):
-                self._last_own = f.meta["app"]
+            from ..skydive.task_apps import PROMPTS
+
+            shown = f.meta.get("app") if f is not None else None
+            if shown and shown.casefold() in PROMPTS:
+                if len(strange := self._strange_prompts()) > 0 and not self._forwarded.issuperset(strange):
+                    self._forwarded.update(strange)  # once per prompt
+                    await self._task_app_forward(f)
+            elif shown:
+                self._last_own = shown
                 if a.closed_t is not None and f.t > a.closed_t + 1.0:
                     a.closed_t = None
             return None
@@ -3562,6 +3642,8 @@ class Brain:
         if result.status == "done" and self.sends.unsent:
             # Fork: a second message was refused (skydive/send_once.py): not done, whatever the planner says.
             result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
+        if result.status == "done" and self.ui_test is not None and (left := self.ui_test.incomplete()):
+            result.status, result.error = "unverified", left
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

@@ -71,6 +71,44 @@ import Testing
         }
     }
 
+    @Test func aFieldNamedAsAPasswordOrCardFieldTakesNoText() {
+        for name in ["Verification code", "CVV", "Card number", "Password", "PIN", "Kata sandi", "Recovery key"] {
+            let t = login(focus: 10)
+            t.names[10] = .value(["", name])  // any of title, description, placeholder and label
+            #expect(ask(t) == .named, "\(name)")
+            let byPage = login(focus: nil)
+            byPage.focused[2] = .value(10)
+            byPage.names[10] = .value([name])
+            #expect(ask(byPage) == .named)
+            let byCaret = login(focus: nil)
+            byCaret.search[2] = .value([10])
+            byCaret.caret[2] = .value(20)
+            byCaret.role[20] = .value("AXStaticText")
+            byCaret.parent[20] = .value(10)
+            byCaret.names[10] = .value([name])
+            #expect(ask(byCaret) == .named)
+        }
+        for name in ["Email", "Message", "Shipping address", "Pinned notes"] {
+            let t = login(focus: 10)
+            t.names[10] = .value([name])
+            #expect(ask(t) == .ordinary, "\(name)")
+        }
+        let link = login(focus: 12)  // "Forgot password?" has the focus: no field
+        link.names[12] = .value(["Forgot password?"])
+        #expect(ask(link) == .ordinary)
+        let hung = login(focus: 10)
+        hung.names[10] = .failed(.cannotComplete)
+        #expect(ask(hung) == .unchecked)
+        hung.names[10] = .failed(.failure)  // an app that has no answer is not a hung one
+        #expect(ask(hung) == .ordinary)
+    }
+
+    @Test func aLookCutShortKnowsNothing() {
+        let t = Tree()
+        t.focused[1] = .absent
+        #expect(ask(t, scan: .init(rects: [], capped: true)) == .unchecked)
+    }
+
     @Test func aFocusThatCannotBeReadTakesNoText() {
         let t = Tree()
         t.focused[1] = .failed(.cannotComplete)
@@ -118,7 +156,7 @@ import Testing
     @Test func noTextKeyOrPasteGoesToAPasswordField() {
         for c in Self.texts {
             for (to, error) in [(Mask.TextTarget.password, "password_field"), (.secureInput, "password_field: secure_input"),
-                                (.otherApp(-5), "password_field: other_app"), (.unchecked, "password_field: unchecked")] {
+                                (.otherApp(-5), "password_field: other_app"), (.named, "password_field: named"), (.unchecked, "password_field: unchecked")] {
                 let (e, poster, w) = drive()
                 w.target = to
                 let out = e.execute(c, mapping: nil)
@@ -196,6 +234,48 @@ import Testing
             c.mode = mode
             #expect(ClientSession(config: c).capabilities.contains("type.checked") == says)
         }
+    }
+
+    // MARK: macOS prompts
+
+    @Test func aSystemPromptIsAnsweredOnlyWhenTheBrainNamesIt() {
+        let map = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        let click = Command.click(x: 5, y: 5, button: .left, count: 1)
+        let (e, poster, _) = drive()
+        var text = "\u{201c}python3.15\u{201d} would like to access files"
+        e.promptAt = { _, _, _ in SystemPrompt(pid: 9, text: text) }
+        for cmd in [click, .press(keys: ["return"]), .press(keys: ["escape"]), .press(keys: ["space"]), .type(text: "a")] {
+            let out = e.execute(cmd, mapping: map)
+            #expect(out.error == "system_prompt: " + text && poster.log.isEmpty)
+        }
+        e.allowedPrompt = text
+        #expect(e.execute(click, mapping: map).ok && !poster.log.isEmpty)
+        text = "\u{201c}python3.15\u{201d} would like to access Photos"  // the next one is another prompt
+        #expect(e.execute(click, mapping: map).error == "system_prompt: " + text)
+        (text, e.allowedPrompt) = ("", "")  // unreadable: never
+        #expect(e.execute(click, mapping: map).error == "system_prompt: ")
+        e.promptAt = { _, _, _ in nil }
+        #expect(e.execute(click, mapping: map).ok)
+        let (b, _, _) = drive(.background)
+        b.promptAt = e.promptAt
+        #expect(b.refusesPrompt([]) == nil)
+    }
+
+    @Test func aPromptThatOpensWhileTypingStopsTheRest() {
+        let (e, poster, _) = drive()
+        var asked = 0
+        e.promptAt = { _, _, _ in asked += 1; return asked > 2 ? SystemPrompt(pid: 9, text: "X") : nil }
+        let out = e.execute(.type(text: String(repeating: "word ", count: 30)), mapping: nil)
+        #expect(out.error == "prompt_opened: X" && poster.log.count == 1)
+    }
+
+    @Test func driveSaysItChecksPrompts() {
+        #expect(Executor(mode: .drive, poster: CGEventPoster()).promptAt != nil && Executor(mode: .drive, poster: RecordingPoster()).promptAt == nil)
+        var c = SessionConfig()
+        c.mode = .drive
+        #expect(ClientSession(config: c).capabilities.contains("prompts.checked"))
+        c.mode = .background
+        #expect(!ClientSession(config: c).capabilities.contains("prompts.checked"))
     }
 
     // MARK: pictures of a page with nothing focused

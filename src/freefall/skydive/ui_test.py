@@ -264,6 +264,8 @@ def load_feedback(spec) -> tuple[Path, list[Finding]]:
     return path, out
 
 
+# "only the Menu page", "just the first two pages": not "only pages of this site".
+_SOME_PAGES = re.compile(r"\b(?:only|just|hanya)\b(?:\W+\w+){1,4}?\W+(?:pages?|halaman)\b(?!\W+(?:on|of|in|from)\W+th(?:e|is)\W+(?:web ?)?site)|\bthis page\b", re.I)
 SIGN_IN = re.compile(r"\b(?:sign|log)[ -]?(?:in|up|on)\b|\blogin\b|\bmasuk\b|\bdaftar\b", re.I)
 _FINDING = re.compile(r"^\s*finding\s*:\s*(.+)$", re.I | re.S)
 _RETEST = re.compile(r"^\s*retest\s*:\s*#?(F\d{1,4})\s*[|:,-]\s*([a-z ]+?)\s*(?:[|:,-]\s*(.*))?$", re.I | re.S)
@@ -575,12 +577,47 @@ class UITest:
         return [f.id for f in self.findings if f.status == UNCHECKED]
 
     def unfinished(self) -> str | None:
-        """Said once when the planner writes done with earlier findings left unchecked."""
-        left = self.unchecked()
-        if not left or self._asked_unfinished:
+        """Said once when the planner writes done with earlier findings left unchecked, or pages not opened."""
+        left, pages = self.unchecked(), self.missed()
+        if not (left or pages) or self._asked_unfinished:
             return None
         self._asked_unfinished = True
+        if pages:
+            return f"You wrote done, but these pages were not opened: {', '.join(pages)}. Open them, then write done."
         return f"You wrote done, but {', '.join(left)} have no retest line yet. Check them, then write done."
+
+    def _site(self) -> str:
+        """The host and port under test: the task's address, else the first page's."""
+        from .scope import first_url
+
+        return (page_key(first_url(self.task)) or next(iter(self.checklist.pages), "")).split("/")[0]
+
+    def missed(self) -> list[str]:
+        """Pages of the site's navigation (links two of its pages show, or the only one seen) that were neither
+        opened nor pressed. When the task asks for some pages only: those it names."""
+        if self.retest_of is not None:
+            return []
+        site, seen = self._site(), self.checklist.pages
+        shown: dict[str, list[Control]] = {}
+        pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in seen]
+        for p in pages:
+            for link, c in {c.link: c for c in self._left(p) if c.link and c.enabled}.items():
+                if link.split("/")[0] == site and not by_hand(c.name, c.url):
+                    shown.setdefault(link, []).append(c)
+        some = _SOME_PAGES.search(self.task)
+        return [
+            c[0].name or link
+            for link, c in shown.items()
+            if len(c) >= min(2, len(pages)) and (not some or re.search(rf"\b{re.escape(c[0].name)}\b", self.task, re.I))
+        ][:20]
+
+    def incomplete(self) -> str | None:
+        """Why a test that wrote done did not do all of it."""
+        site = self._site()
+        away = list(dict.fromkeys(h for p in self.checklist.pages if (h := p.split("/")[0]) != site))
+        parts = [f"pages not opened: {', '.join(pages)}"] if (pages := self.missed()) else []
+        parts += [f"it left the site for {', '.join(away[:5])}"] if away else []
+        return "incomplete: " + "; ".join(parts) if parts else None
 
     def note(self, text: str, jpeg: bytes | None = None) -> None:
         """A note line that ran; `jpeg`: the picture the planner wrote it from."""
@@ -680,6 +717,7 @@ class UITest:
             retest_of=str(self.retest_of) if retest else None,
             counts={k: v for k, v in counts.items() if retest or k == OPEN},
             pages=pages,
+            pages_missed=self.missed(),
             findings=[f.public(f.id in self._earlier) for f in self.findings],
             check_by_hand=self._for_a_person(pages),
         )
@@ -701,6 +739,8 @@ class UITest:
             "- " + ", ".join(f"{v} {k}" for k, v in data["counts"].items()),
             f"- Pages seen: {len(data['pages'])}",
         ]
+        if data["pages_missed"]:
+            head.append(f"- Pages not opened: {', '.join(data['pages_missed'])}")
         if data["retest_of"]:
             head.append(f"- Retest of: {data['retest_of']}")
         head += [

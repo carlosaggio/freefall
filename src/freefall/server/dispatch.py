@@ -380,6 +380,8 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if cmd.args.get("prompt"):
+            item["prompt"] = cmd.args["prompt"]  # fork: this macOS prompt, and no other, may be answered
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.

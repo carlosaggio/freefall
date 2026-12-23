@@ -36,6 +36,32 @@ import Testing
         #expect(plan([a, b], focus: focus(b, "Something else")).main == nil)  // cannot tell: nothing
     }
 
+    @Test func aLineThatWouldAnswerASystemPromptIsSeen() {
+        let page = win(100, Self.chrome, "Report"), ask = win(700, Self.prompt, "", layer: 8, 300, 200, 200, 100, owner: "UserNotificationCenter")
+        func hit(_ ev: [OSEvent], held: [String] = [], node: Int32? = nil, keys: Set<Int32> = [Self.chrome], _ ws: [ScopeWindow]? = nil) -> Int? {
+            DriveScope.answered(by: ev, held: held, node: node, windows: ws ?? [ask, page], keysTo: keys, pointer: (400, 250))?.number
+        }
+        func click(_ x: Double, _ y: Double) -> [OSEvent] { [OSEvent(.mouseMove, x: x, y: y), OSEvent(.mouseDown, x: x, y: y), OSEvent(.mouseUp, x: x, y: y)] }
+        #expect(hit(click(350, 280)) == 700 && hit(click(100, 100)) == nil)
+        #expect(hit([OSEvent(.mouseDown)]) == 700)  // where the pointer is
+        #expect(hit([OSEvent(.mouseUp, x: 350, y: 280)]) == nil)  // letting go is never held back
+        for key in ["return", "enter", "escape", "esc", "space"] { #expect(hit([OSEvent(.keyDown, key: key)]) == 700, "\(key)") }
+        #expect(hit([OSEvent(.keyDown, key: ".", flags: Keys.modifierFlags["cmd"] ?? 0)]) == 700)
+        #expect(hit([OSEvent(.unicode, text: "a\n")]) == 700)
+        for key in ["tab", "a", "down"] { #expect(hit([OSEvent(.keyDown, key: key)]) == nil, "\(key)") }
+        #expect(hit([OSEvent(.unicode, text: "two words")]) == nil)  // the page has the keyboard
+        #expect(hit([OSEvent(.unicode, text: "two words")], keys: [Self.prompt]) == 700 && hit([OSEvent(.keyDown, key: "tab")], keys: [Self.prompt]) == 700)
+        #expect(hit([], node: Self.prompt) == 700 && hit([], node: Self.chrome) == nil)
+        #expect(hit([OSEvent(.scroll, x: 350, y: 280)]) == nil)
+        #expect(hit([OSEvent(.keyDown, key: "return")], [page]) == nil)
+        var hidden = ask
+        hidden.alpha = 0
+        #expect(hit(click(350, 280), [hidden, page]) == nil)
+        var other = ask
+        other.owner = "Some App"
+        #expect(hit(click(350, 280), [other, page]) == nil)
+    }
+
     @Test func unknownMeansNothing() {
         let ws = [bar, win(100, Self.chrome, "Report")]
         #expect(plan(ws, front: nil, focus: nil).shown.isEmpty && plan(ws, front: nil, focus: nil).menuBar == nil)

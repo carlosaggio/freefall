@@ -55,7 +55,7 @@ DRIVE_FORWARD = (
 )
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
 # password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
-# returns it (carlos/drive-10x: Drive answers macOS permission prompts, like Skydive).
+# returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).
 HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
 HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
 # The Mac app looks at the real focus right before it types (capability `type.checked`) and posts nothing that would
@@ -63,6 +63,8 @@ HARD_STOP_SECRET = "a password or credential field: Freefall never types credent
 _YOURS = "Type the password yourself, then tell me to continue"
 PASSWORD_REFUSED = {
     "": f"a password field has the focus, so nothing was typed. {_YOURS}",
+    "named": "the field with the focus is named as a password, code or card field, so nothing was typed. Fill it in yourself, "
+    "then tell me to continue",
     "partly": f"the focus moved to a password field while I was typing, so the rest was not typed. {_YOURS}",
     "secure_input": "the app in front has secure keyboard entry on (a password field, or a setting of that app), so nothing "
     f"was typed. {_YOURS}, or switch that setting off",

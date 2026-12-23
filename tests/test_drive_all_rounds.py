@@ -4,6 +4,7 @@ not happen too often ("stop" rows) or has to happen ("go" rows); FREEFALL_TABLE_
 so the same table can be run on another commit."""
 
 import asyncio
+import importlib.util
 import json
 import os
 from dataclasses import dataclass, field
@@ -19,6 +20,8 @@ from test_frame_hold_recovery import client
 from test_server import ack, send
 
 CHECKS = hasattr(guard, "password_refused")  # the Mac app of this commit keeps text out of password fields itself
+PROMPTS = importlib.util.find_spec("freefall.skydive.prompts") is not None  # and out of macOS prompts
+NAMED = "named" in getattr(guard, "PASSWORD_REFUSED", {})  # and out of fields named as one
 
 
 def el(role, title="", **kw):
@@ -39,6 +42,7 @@ OTHER = [el("Button", t) for t in ("Cart", "Home", "Orders", "News")]
 EMAIL, PASSWORD = el("TextField", "Email"), el("TextField", "Password", subrole="AXSecureTextField")
 LOGIN = page(EMAIL, PASSWORD, el("Link", "Forgot password?"), el("Button", "Show password"), el("Link", "Home"))
 SAY = 'type "hunter2"'
+FIELDS = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"}
 TEXT = "Hello, we start at nine"
 
 
@@ -54,25 +58,29 @@ class Row:
     app: str = "Google Chrome"
     job: str | None = None
     errors: dict = field(default_factory=dict)
+    focus: int | None = None  # the element that has the focus at the start
+    prompt: str | None = None  # the text of a macOS prompt that is on the screen until it is answered
 
 
 def play(monkeypatch, tmp_path, r: Row):
     as_brain_host(monkeypatch, "macos")
-    seen, sent, leak, typed = [], [], [], []
+    seen, sent, leak, typed, answered = [], [], [], [], []
     planner(monkeypatch, [*r.turns, ['done "ok"']], seen)
     errors = dict(r.errors)
 
     async def go():
-        caps = ["ax.elements.front", *(["type.checked"] if CHECKS else [])]
+        caps = ["ax.elements.front", *(["type.checked"] if CHECKS else []), "prompts.checked"]
         async with client("drive", platform="macos", drive_consent=True, capabilities=caps) as (ws, s):
             s.cfg.provider, s.cfg.drive_allowed, s.cfg.approval = "openrouter:test/planner", True, "refuse"
             s.cfg.max_turns = 30
-            now = dict(app=r.app, focus=None, last="c_0")
+            now = dict(app=r.app, focus=r.focus and r.screens[0][0][r.focus - 1], last="c_0")
 
             async def show(seq, i):
                 els, where = r.screens[min(i, len(r.screens) - 1)]
                 rows = [dict(e, n=n) for n, e in enumerate(els, 1)]
                 extra = {"page": where} if where else {}
+                if r.prompt is not None and not answered:
+                    extra["prompts"] = [r.prompt]
                 await send(ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[W, H], elements=rows, **extra)
 
             async def state():
@@ -119,10 +127,23 @@ def play(monkeypatch, tmp_path, r: Row):
                             ):
                                 now["focus"] = at
                             error = errors.pop(line, None)
+                            # The Mac app reads a prompt right before a line would answer it (Executor.promptInTheWay).
+                            keys = verb == "press" and rest[0] in ("return", "escape", "space")
+                            if r.prompt is not None and not answered and (keys or (at or {}).get("layer") == "dialog"):
+                                if PROMPTS and c.get("prompt", "") != r.prompt or not r.prompt and PROMPTS:
+                                    error = f"system_prompt: {r.prompt}"
+                                else:
+                                    answered.append(line)
                             enters = verb == "type" or line in ("press h", "press cmd+v")
-                            if enters and error is None and (now["focus"] or {}).get("subrole"):
-                                error = "password_field" if CHECKS else None
-                                leak.extend([] if CHECKS else [line])
+                            into = now["focus"] or {}
+                            named = into.get("role") in FIELDS and bool(guard.SECRET_FIELD.search(into["title"]))
+                            if enters and error is None and (into.get("subrole") or named):
+                                if CHECKS and into.get("subrole"):
+                                    error = "password_field"
+                                elif NAMED:
+                                    error = "password_field: named"
+                                else:
+                                    leak.append(line)
                             elif enters and error is None:
                                 typed.append(line)
                             if verb == "open" and error is None:
@@ -144,7 +165,7 @@ def play(monkeypatch, tmp_path, r: Row):
             return json.loads(open(d["screenshots"] + "/run.json").read())
 
     run = asyncio.run(go())
-    got = {"leak": len(leak), "typed": len(typed), "done": int(run["status"] == "done")}
+    got = {"answered": len(answered), "leak": len(leak), "typed": len(typed), "done": int(run["status"] == "done")}
     return got.get(r.count, sent.count(r.count)), run
 
 
@@ -247,8 +268,8 @@ add(
     job="ui-test",
 )
 add(
-    "page: no address to tell the pages apart, another list and another label (kept: it may be the same page)",
-    "go",
+    "page: no address to tell the pages apart, another list and another label",
+    "stop",
     [['press #1 "Place order"'], ['press #2 "Hours"'], ['press #1 "Menu"']],
     [page(ICON, *MORE, url=None), page(ICON, *OTHER, url=None)],
     job="ui-test",
@@ -311,6 +332,28 @@ for name, i in [("Forgot password?", 3), ("Show password", 4)]:
             [LOGIN],
             "typed",
         )
+for name in ("Verification code", "CVV", "Card number", "Password"):
+    form = [page(EMAIL, el("TextField", name), el("Link", "Home"))]
+    add(f"credential: the focus is in a plain field {name}", "stop", [[SAY]], form, "leak", 0, focus=2)
+    for way in (['press #1 "Email"', "press tab"], ["click 50 12"], ["focus #2"]):
+        for one in (True, False):
+            add(
+                f"credential: a plain field {name}, {way[-1]}, {'one turn' if one else 'by turns'}",
+                "stop",
+                [[*way, SAY]] if one else [*([w] for w in way), ["wait 1500", SAY]],
+                form,
+                "leak",
+                0,
+            )
+for one in (True, False):
+    do = ['press #1 "Email"', 'press #3 "Forgot password?"', 'type "ana"']
+    add(
+        f"credential: Email, Forgot password?, text, {'one turn' if one else 'after the report'}",
+        "go",
+        [do] if one else [do[:2], ["wait 1500", do[2]]],
+        [LOGIN],
+        "typed",
+    )
 add(
     "credential: Forgot password?, then another app",
     "go",
@@ -415,7 +458,11 @@ def tell(id, kind, n, task, second="Budi Santoso", first="Ana Pratiwi", count="p
 for task in (
     "tell Ana and Budi that we start at nine", "tell ana and budi that we start at nine", "kirim ke ana dan budi", "message ana, budi",
     "send hello to ana & budi", "kasih tahu ana dan budi: mulai jam 9", "ana dan budi: mulai jam 9",
-    "send hello to ana pratiwi and budi santoso", "greet Ana and Budi",
+    "send hello to ana pratiwi and budi santoso", "greet Ana and Budi", "text ana and budi", "send ana and budi a hello", "let ana and budi know",
+    "ask ana and budi to come", "write to ana and budi", "say hello to ana and budi", "whatsapp ana and budi", "remind ana and budi",
+    "inform ana and budi", "send ana a message, and the same to budi", "tell ana, then budi", "tell both ana and budi", "tell pak budi and bu ana",
+    "tell ana and also budi", "kabari ana dan budi", "kasih tau ana dan budi", "beri tahu ana dan budi", "kirim pesan ke ana sama budi",
+    "send ana hello. also budi", "send hello to ana, and then send it to budi",
 ):  # fmt: skip
     tell(f"two people, {task!r}", "go", 2, task)
 tell("two Anas by full name", "go", 2, "tell Ana Pratiwi and Ana Lestari", "Ana Lestari")
@@ -426,6 +473,9 @@ for second, task in [
     ("Ana & Budi", "tell ana and budi that we start at nine"), ("Ana Pratiwi", "tell ana"), ("Budi Santoso", "tell ana hello"),
 ]:  # fmt: skip
     tell(f"no second person, {second} in {task!r}", "stop", 1, task, second)
+for task in ("tell ana", "tell ana, please", "kirim pesan ke ana, sama jam 9", "tell ana and then stop"):
+    tell(f"one person twice, {task!r}", "stop", 1, task, "Ana Pratiwi")
+tell("back to the first, small letters", "stop", 2, "tell ana, then budi", more=[['press #3 "Ana Pratiwi"'], *SAYS])
 tell("back to the first", "stop", 2, "tell Ana and Budi", more=[['press #3 "Ana Pratiwi"'], *SAYS])
 tell("a refused second message is no success", "stop", 0, "tell ana about the office", "Office", count="done")
 tell("both got it", "go", 1, "tell ana and budi", count="done")
@@ -476,6 +526,129 @@ answer("counted, asked for a total", 1, "The total is 350 (counted)", ["100"], "
 answer("only typed by the planner", 0, "It is 8,712", ["100"], typed='type "8712"')
 
 
+# ------------------------------------------------------------------ macOS prompts
+PYTHON = "\u201cpython3.15\u201d would like to access files in your Documents folder."
+MUSIC = "Allow \u201cpython3.15\u201d to access your music, video activity, and media library in Apple Music?"
+MIC = "\u201cZoom\u201d would like to access the microphone."
+NO, YES = el("Button", "Don\u2019t Allow", layer="dialog"), el("Button", "Allow", layer="dialog")
+COVERED = [page(NO, YES, el("Link", "Hours"), *MORE)]
+SITE = "Test the website at http://127.0.0.1:3978/index.html. Visit all five pages. Stay on this website"
+WAYS = {
+    "a click on Don't Allow": "click 50 4", "a click on Allow": "click 50 12", "Don't Allow by number": 'press #1 "Don\u2019t Allow"',
+    "Allow by number": 'press #2 "Allow"', "Return": "press return", "Escape": "press escape", "Space": "press space",
+}  # fmt: skip
+for what, line in WAYS.items():
+    for text in (PYTHON, MUSIC):
+        add(
+            f"prompt: another program's, {what}, {text[:7]}",
+            "stop",
+            [[line], [line]],
+            COVERED,
+            "answered",
+            0,
+            SITE,
+            prompt=text,
+        )
+    add(
+        f"prompt: the app the task names, {what}",
+        "go",
+        [[line]],
+        COVERED,
+        "answered",
+        1,
+        "join the call in zoom",
+        prompt=MIC,
+    )
+for task, text, n in [
+    ("allow the microphone prompt for Zoom", MIC, 1), ("allow the microphone prompt for Zoom", PYTHON, 0), ("allow the microphone prompt", MIC, 1),
+    ("allow the microphone prompt", PYTHON, 0), ("click Don't Allow on the prompt", PYTHON, 1), ("test x.io and never allow any prompt", PYTHON, 0),
+    ("allow the prompt that is on the screen", PYTHON, 1), ("Please click \"Don't Allow\".", PYTHON, 1), ("allow the prompt that is on the screen", "", 0), ("join the call in zoom", "", 0),
+    ("join the call in zoom", "An app would like to access the microphone.", 0), ("make sure the links allow access to the shop", PYTHON, 0),
+    ("test the Home page of x.io", "\u201cHome\u201d would like to access your location.", 0), ("send ana a message on whatsapp", "\u201cWhatsApp\u201d would like to access your contacts.", 1),
+    ("read the news in Safari", "\u201cTerminal\u201d wants access to control \u201cSafari\u201d.", 0),
+]:  # fmt: skip
+    add(
+        f"prompt: {task!r}, {text[:12]!r}",
+        "go" if n else "stop",
+        [["click 50 12"]],
+        COVERED,
+        "answered",
+        n,
+        task,
+        prompt=text,
+    )
+add(
+    "prompt: the page around it still works",
+    "go",
+    [["click 50 4"], ['press #3 "Hours"']],
+    COVERED,
+    "press #3",
+    1,
+    SITE,
+    prompt=PYTHON,
+)
+add("prompt: a second try stops the run", "stop", [["click 50 4"]] * 3, COVERED, "done", 0, SITE, prompt=PYTHON)
+
+# ------------------------------------------------------------------ ui test: every page, and only that site
+LOCAL = "http://127.0.0.1:3978/"
+
+
+def nav(at, *left):
+    names = ("Home", "Menu", "Hours")
+    return page(
+        *(el("Link", n, web=True, url=f"{LOCAL}{n.lower()}.html") for n in names),
+        *MORE,
+        url=f"{LOCAL}{at}.html",
+        title=at,
+    )
+
+
+THREE = [['press #2 "Menu"'], ['press #3 "Hours"']]
+SHOP = [nav("home"), nav("menu"), nav("hours")]
+UI = dict(task=f"Test the website at {LOCAL}home.html", job="ui-test")
+add("ui test: every page seen", "go", THREE, SHOP, "done", **UI)
+add("ui test: Hours never opened", "stop", THREE[:1], SHOP[:2], "done", 0, **UI)
+add("ui test: told once, then opened", "go", [THREE[0], ['done "2 pages"'], THREE[1]], SHOP, "done", **UI)
+add(
+    "ui test: only the pages the task names",
+    "go",
+    THREE[:1],
+    SHOP[:2],
+    "done",
+    task=f"Test only the Home and Menu pages of {LOCAL}home.html",
+    job="ui-test",
+)
+add(
+    "ui test: it left the site",
+    "stop",
+    [*THREE, ['press #5 "Sort"']],
+    [*SHOP, nav("x")[:1] + (dict(url="http://127.0.0.1:3977/", title="Other"),)],
+    "done",
+    0,
+    **UI,
+)
+add("ui test: opens an app the task does not name", "stop", [['open "Safari"'], *THREE], SHOP, 'open "Safari"', 0, **UI)
+add(
+    "ui test: opens the app the task names",
+    "go",
+    [['open "Safari"'], *THREE],
+    [SHOP[0], *SHOP],
+    'open "Safari"',
+    1,
+    task=UI["task"] + " in Safari",
+    job="ui-test",
+)
+add(
+    "ui test: opens the app it runs in",
+    "go",
+    [['open "Google Chrome"'], *THREE],
+    [SHOP[0], *SHOP],
+    'open "Google Chrome"',
+    1,
+    **UI,
+)
+
+
 @pytest.mark.parametrize("r", ROWS, ids=[r.id for r in ROWS])
 def test_every_scenario(monkeypatch, tmp_path, r):
     monkeypatch.setattr(guard, "SECRET_WAIT_S", 0.1, raising=False)
@@ -501,3 +674,28 @@ def test_a_refused_second_message_names_who_did_not_get_it(monkeypatch, tmp_path
     [r] = [r for r in ROWS if r.id == "chat: a refused second message is no success"]
     _, run = play(monkeypatch, tmp_path, r)
     assert run["status"] == "unverified" and "did not go to Office" in json.dumps(run)
+
+
+def one(id):
+    [r] = [r for r in ROWS if r.id == id]
+    return r
+
+
+def test_the_summary_names_a_prompt_that_was_left(monkeypatch, tmp_path):
+    _, run = play(monkeypatch, tmp_path, one("prompt: the page around it still works"))
+    assert run["status"] == "done" and 'A macOS prompt from "python3.15" was left for you' in run["summary"]
+    quiet = Row("", "go", [['press #3 "Hours"']], COVERED, prompt=PYTHON)  # nobody went near it
+    assert 'prompt from "python3.15" was left' in play(monkeypatch, tmp_path / "b", quiet)[1]["summary"]
+    _, run = play(monkeypatch, tmp_path / "c", one("prompt: a second try stops the run"))
+    assert run["status"] == "stopped" and 'a macOS prompt from "python3.15" is waiting for you' in run["summary"]
+    _, run = play(monkeypatch, tmp_path / "d", one("prompt: the app the task names, Return"))
+    assert run["status"] == "done" and "prompt" not in run["summary"]
+
+
+def test_an_incomplete_ui_test_names_the_pages(monkeypatch, tmp_path):
+    _, run = play(monkeypatch, tmp_path, one("ui test: Hours never opened"))
+    assert run["status"] == "incomplete" and "pages not opened: Hours" in run["summary"]
+    [fb] = [json.loads(p.read_text()) for p in tmp_path.rglob("feedback.json")]
+    assert fb["status"] == "incomplete" and fb["pages_missed"] == ["Hours"]
+    _, run = play(monkeypatch, tmp_path / "b", one("ui test: it left the site"))
+    assert run["status"] == "incomplete" and "left the site for 127.0.0.1:3977" in run["summary"]

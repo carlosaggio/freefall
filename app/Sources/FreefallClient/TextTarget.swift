@@ -9,6 +9,7 @@ extension SecureFieldMask {
     public enum TextTarget: Equatable, Sendable {
         case ordinary
         case password  // a password field has the focus
+        case named  // a field named as a password, code or card field has it
         case secureInput  // the app in front takes secure input, or nobody says who does
         case otherApp(pid_t)  // another process takes secure input
         case unchecked  // the focus cannot be told and a password field may have it
@@ -16,17 +17,48 @@ extension SecureFieldMask {
 
     static let fieldRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
 
+    /// The brain's word list (skydive/guard.py SECRET_FIELD), word for word; a Python test compares them.
+    static let credentialWords = #"pass(?:word|code|phrase)|kata ?sandi|contrase|\bpin\b|one[- ]time|verification code|security code|\b2fa\b|\botp\b"#
+        + #"|\bcvv\b|\bcvc\b|card number|private key|seed phrase|recovery (?:key|phrase|code)"#
+
+    static func namesCredential(_ names: [String]) -> Bool {
+        names.contains { $0.range(of: credentialWords, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+
+    /// What a text field is called: its title, description and placeholder, and the text of its label.
+    static func fieldNames(_ el: AXUIElement) -> AXRead<[String]> {
+        var out: [String] = []
+        func read(_ e: AXUIElement, _ names: [String]) -> Bool {
+            for name in names {
+                switch string(e, name) {
+                case .value(let s): out.append(s)
+                case .failed(.cannotComplete): return false
+                default: break
+                }
+            }
+            return true
+        }
+        guard read(el, [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]) else { return .failed(.cannotComplete) }
+        var labels = elements(el, "AXLabelUIElements")
+        if case .value(let label) = element(el, kAXTitleUIElementAttribute) { labels.append(label) }
+        for label in labels.prefix(4) {
+            AXUIElementSetMessagingTimeout(label, messagingTimeout)
+            guard read(label, [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute]) else { return .failed(.cannotComplete) }
+        }
+        return .value(out)
+    }
+
     /// `scan`: a look through the app's windows now. `holder`: the process that takes secure input. `front`:
     /// the process in front.
     static func textTarget<E>(_ scope: Scope, _ ax: AXOps<E>, scan: () -> Scan, holder: () -> pid_t?, front: pid_t?) -> TextTarget {
-        var named = false  // the app named a focused element (a window is none)
+        var focus: E?  // the element the app says has the focus (a window is none)
         var page: E?  // a page whose focus was found by its caret only, or not at all
         var caret: E?
         var ops = ax
         ops.focused = { e in
             let r = ax.focused(e)
             if case .value(let f) = r {
-                if case .value(let role) = ax.role(f), ["AXWindow", "AXApplication"].contains(role) {} else { named = true }
+                if case .value(let role) = ax.role(f), ["AXWindow", "AXApplication"].contains(role) {} else { focus = f }
                 (page, caret) = (nil, nil)
             }
             return r
@@ -49,27 +81,36 @@ extension SecureFieldMask {
         switch field {
         case .secure, .noBounds: return .password
         case .unknown, .hiddenPage, .noAccess: return .unchecked
-        case .none where !named:  // nothing has the focus, as far as the app says
-            let found = scan()
-            return found.rects.isEmpty && !found.unplaced ? .ordinary : .unchecked
         case .none:
-            guard let page, let caret, !inField(caret, ax) else { return .ordinary }
+            guard let focus else {  // nothing has the focus, as far as the app says
+                let found = scan()
+                return found.rects.isEmpty && !found.unplaced && !found.capped ? .ordinary : .unchecked
+            }
+            // The field itself, or the one the caret (or a part of the field) sits in.
+            if let into = Self.field(of: caret ?? focus, ax) {
+                switch ax.names(into) {
+                case .value(let names): return namesCredential(names) ? .named : .ordinary
+                case .failed(.cannotComplete): return .unchecked
+                default: return .ordinary
+                }
+            }
+            guard let page, caret != nil else { return .ordinary }
             return checkPage(page, ax) == .clean ? .ordinary : .unchecked
         case .webArea:
             return page.map { checkPage($0, ax) } == .clean ? .ordinary : .unchecked
         }
     }
 
-    /// The caret sits in a text field (or in its text).
-    private static func inField<E>(_ e: E, _ ax: AXOps<E>) -> Bool {
+    /// The text field `e` is, or is a part of.
+    private static func field<E>(of e: E, _ ax: AXOps<E>) -> E? {
         var cur = e
         for _ in 0..<4 {
-            if case .value(let role) = ax.role(cur), fieldRoles.contains(role) { return true }
-            guard case .value(let up) = ax.parent(cur) else { return false }
+            if case .value(let role) = ax.role(cur), fieldRoles.contains(role) { return cur }
+            guard case .value(let up) = ax.parent(cur) else { return nil }
             ax.setTimeout(up)
             cur = up
         }
-        return false
+        return nil
     }
 
     /// Its own queue: the capture's checks never wait for it, nor it for them.
@@ -145,6 +186,7 @@ extension Executor {
         switch to {
         case .ordinary: return nil
         case .password: return Self.passwordField
+        case .named: return Self.passwordField + ": named"
         case .secureInput: return Self.passwordField + ": secure_input"
         case .unchecked: return Self.passwordField + ": unchecked"
         case .otherApp(let pid):

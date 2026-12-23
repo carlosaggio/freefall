@@ -72,6 +72,41 @@ public enum DriveScope {
         "SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "coreauthd", "LocalAuthenticationRemoteService",
         "universalAccessAuthWarn", "authorizationhost",
     ]
+
+    /// The system prompts on the screen, front to back.
+    public static func prompts(_ windows: [ScopeWindow]) -> [ScopeWindow] {
+        windows.filter { systemPrompts.contains($0.owner) && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.layer >= 0 }
+    }
+
+    /// The system prompt these events would answer: the mouse pressed over it, any key or text while it has the
+    /// keyboard (`keysTo`: the processes that may), and Return, Escape, Space or cmd+. wherever the keyboard is.
+    /// `node`: the process of an element that is to be pressed.
+    public static func answered(by planned: [OSEvent], held: [String], node: Int32?, windows: [ScopeWindow], keysTo: Set<Int32>,
+                                pointer: (x: Double, y: Double)) -> ScopeWindow? {
+        let prompts = prompts(windows)
+        guard let first = prompts.first else { return nil }
+        if let node, let its = prompts.first(where: { $0.pid == node }) { return its }
+        let typing = prompts.first { keysTo.contains($0.pid) }
+        var at = pointer
+        for e in planned {
+            if let x = e.x, let y = e.y { at = (x, y) }
+            switch e.kind {
+            case .mouseDown:  // letting go alone presses nothing, and is never held back
+                if let hit = prompts.first(where: { $0.contains(at.x, at.y) }) { return hit }
+            case .keyDown:
+                if let typing { return typing }
+                let key = e.key.map { Keys.normalize($0) ?? $0 } ?? ""
+                let cmd = e.flags & (Keys.modifierFlags["cmd"] ?? 0) != 0 || held.contains { ($0 as String).hasSuffix("cmd") }
+                if ["return", "escape", "space"].contains(key) || (cmd && key == ".") { return first }
+            case .unicode:
+                if let typing { return typing }
+                if e.text?.contains(where: \.isNewline) == true { return first }
+            default: break
+            }
+        }
+        return nil
+    }
+
     public static let browsers: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
         "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi",

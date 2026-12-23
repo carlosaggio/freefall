@@ -223,6 +223,7 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.prompts: list[str] = []  # fork: the text of each macOS prompt on the screen, "" when it cannot be read
         self.watchers: list = []  # fork: called with every new table (skydive/done_check.py)
 
     def put(self, table: ElementTable) -> None:
@@ -236,6 +237,8 @@ class ElementStore:
     def receive(self, data: dict) -> None:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
         the table it names still holds for a newer frame."""
+        shown = data.get("prompts")
+        self.prompts = [_clean_text(t) or "" for t in shown[:8]] if isinstance(shown, list) else []
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
             if (
@@ -252,6 +255,7 @@ class ElementStore:
 
     def clear(self) -> None:
         self.latest = None
+        self.prompts = []
 
     def for_frame(self, width: int, height: int) -> ElementTable | None:
         t = self.latest

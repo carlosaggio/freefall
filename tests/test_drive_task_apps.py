@@ -374,3 +374,21 @@ def test_quitting_the_tasks_app_shows_nothing_of_the_next_one_and_does_not_reope
     )
     assert r.lines.count('open "TextEdit"') == 1 and r.run["status"] == "done"
     r.nothing_red()
+
+
+# ---------------------------------------------------------------- macOS prompts
+def test_a_prompt_of_another_program_is_left_and_the_tasks_app_comes_back(monkeypatch, tmp_path):
+    """Run 20261223-065801: the prompt took the front, and the picture held nothing else."""
+    monkeypatch.setitem(COLOURS, "UserNotificationCenter", (40, 90, 200))
+    asks = "\u201cpython3.15\u201d would like to access files in your Documents folder."
+
+    async def prompt(run, ws, line):
+        if line == "press #1":
+            seq = run.seq
+            await send(ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[W, H], unchanged=True, prompts=[asks])
+
+    turns = [["press #1"], ["press #2"], ['done "ok"']]
+    script = ["TextEdit", "UserNotificationCenter", "TextEdit", "TextEdit"]
+    r = Run(monkeypatch, tmp_path, "In TextEdit press both", turns, script, on_line=prompt)
+    assert r.lines[:4] == ['open "TextEdit"', "press #1", 'open "TextEdit"', "press #2"]
+    assert r.run["status"] == "done" and 'prompt from "python3.15" was left for you' in r.run["summary"]

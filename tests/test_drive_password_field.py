@@ -3,7 +3,9 @@ right before it types. The brain guesses nothing then, and treats its `password_
 
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -22,7 +24,7 @@ WEB = "frame held: the focused field in a web page could not be checked"
 SAY = 'type "test-only-123"'
 
 
-def run(monkeypatch, tmp_path, turns, *, els=PAGE, job=None, caps=("type.checked",), held=None):
+def run(monkeypatch, tmp_path, turns, *, els=PAGE, job=None, caps=("type.checked",), held=None, reports=False):
     """A login page. The fake client knows which field has the focus and refuses text for the password field, as the
     Mac app does. `held`: line -> the error it returns instead."""
     as_brain_host(monkeypatch, "macos")
@@ -57,13 +59,17 @@ def run(monkeypatch, tmp_path, turns, *, els=PAGE, job=None, caps=("type.checked
                             focus = at[0] if at else None
                         elif verb in ("press", "focus") and rest[0][0] == "#":
                             i = int(rest[0][1:]) - 1
-                            focus = i if els[i]["role"] == "AXTextField" else focus
+                            focus = i if els[i]["role"] == "AXTextField" or verb == "focus" else focus
                         elif line == "press tab" and focus is not None:
                             focus += 1
                         elif verb == "type" and error is None:
                             error = "password_field" if focus is not None and els[focus].get("subrole") else None
                             if error is None:
                                 typed.append((els[focus]["title"] if focus is not None else None, line))
+                        if reports and line.startswith("wait") and focus is not None:
+                            at = dict(role=els[focus]["role"], title=els[focus]["title"], after_cmd=c["cmd_id"])
+                            await asyncio.sleep(1.4)
+                            await send(ws, "client.state", ax_focus=at)
                         await (refuse(ws, c, error) if error else ack(ws, c))
                         seq += 1
                         await ws.send(frame(seq, (seq * 37 % 255,) * 3))
@@ -152,6 +158,30 @@ def test_nor_for_an_unnamed_field_the_planner_called_password(monkeypatch, tmp_p
     els = [EMAIL, dict(role="AXTextField", x=10, y=30, w=60, h=9), HOME]
     _, _, sent, _, _ = run(monkeypatch, tmp_path, [['press #2 "Password"'], ['type #2 "test-only-123"']], els=els)
     assert "press #2" in sent and not any("test-only-123" in x for x in sent)
+
+
+@pytest.mark.parametrize("name", ["Verification code", "CVV", "Card number", "Password"])
+def test_the_reported_focus_is_judged_by_its_name(monkeypatch, tmp_path, name):
+    """Here the fake client looks at the role only: the brain has the name from the client's report."""
+    els = [EMAIL, dict(role="AXTextField", title=name, x=10, y=30, w=60, h=9), HOME]
+    _, _, sent, _, _ = run(
+        monkeypatch, tmp_path, [['press #1 "Email"', "press tab"], ["wait 1500", SAY]], els=els, reports=True
+    )
+    assert SAY not in sent
+
+
+def test_a_link_with_the_focus_is_no_password_field(monkeypatch, tmp_path):
+    turns = [['press #1 "Email"', 'focus #3 "Forgot password?"'], ["wait 1500", 'type "ana"']]
+    _, _, sent, _, _ = run(monkeypatch, tmp_path, turns, reports=True)
+    assert 'type "ana"' in sent
+
+
+def test_the_mac_app_has_the_brains_word_list():
+    from freefall.skydive.guard import SECRET_FIELD
+
+    swift = Path(__file__).parents[1] / "app/Sources/FreefallClient/TextTarget.swift"
+    parts = re.findall(r'#"(.*?)"#', swift.read_text().split("credentialWords")[1].split("\n\n")[0])
+    assert "".join(parts) == SECRET_FIELD.pattern
 
 
 def test_an_older_client_keeps_the_brains_own_rule(monkeypatch, tmp_path):

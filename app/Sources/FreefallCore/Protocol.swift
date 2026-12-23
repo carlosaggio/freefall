@@ -330,8 +330,11 @@ public struct AXElements: Codable, Equatable, Sendable {
     /// Fork: the app the elements are in and, when its window shows a web page, that page.
     public var app: String?
     public var page: AXPage?
+    /// Fork: the text of each macOS prompt on the screen, "" when it cannot be read; nil for none.
+    public var prompts: [String]?
     public init(table: String, frameSeq: UInt32, frame: [Int], elements: [AXElementInfo]?, truncated: Bool? = nil, unchanged: Bool? = nil,
-                app: String? = nil, page: AXPage? = nil) {
+                app: String? = nil, page: AXPage? = nil, prompts: [String]? = nil) {
+        self.prompts = prompts
         self.table = table
         frame_seq = frameSeq
         self.frame = frame
@@ -589,6 +592,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// refuse with `ax_focus_failed` rather than click or type at the
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
+    /// Fork: the text of the one macOS prompt this line may answer.
+    public var prompt: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID
