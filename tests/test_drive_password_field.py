@@ -39,7 +39,15 @@ def run(monkeypatch, tmp_path, turns, *, els=PAGE, job=None, caps=("type.checked
 
             async def show(n):
                 rows = [dict(e, n=i) for i, e in enumerate(els, 1)]
-                await send(ws, "ax.elements", table=f"t{n}", frame_seq=n, frame=[W, H], elements=rows)
+                await send(
+                    ws,
+                    "ax.elements",
+                    table=f"t{n}",
+                    frame_seq=n,
+                    frame=[W, H],
+                    elements=rows,
+                    page=dict(url="https://x.io/login", title="Login"),
+                )
 
             await show(seq)
             await asyncio.sleep(0.05)
@@ -121,14 +129,14 @@ def test_a_ui_test_lists_the_password_field_and_carries_on(monkeypatch, tmp_path
     turns = [["click 40 34", SAY], ['press #4 "Home"']]
     r, fb, sent, typed, told = run(monkeypatch, tmp_path, turns, job="ui-test")
     assert r["status"] == "done" and typed == [] and "press #4" in sent
-    [item] = fb["check_by_hand"]
-    assert item["control"] == "Password" and item["result"].startswith("not filled in")
+    item, *seen = fb["check_by_hand"]  # then the ones the page showed and nobody pressed
+    assert [i["control"] for i in seen] == ["Forgot password?"] and item["control"] == "Password" and item["result"].startswith("not filled in")
     assert "test-only-123" not in json.dumps(fb)
 
 
 def test_a_ui_test_ends_when_another_app_keeps_the_keyboard(monkeypatch, tmp_path):
     r, fb, *_ = run(monkeypatch, tmp_path, [[SAY]], job="ui-test", held={SAY: "password_field: other_app"})
-    assert r["status"] == "stopped" and not fb["check_by_hand"]
+    assert r["status"] == "stopped" and "Password" not in [i["control"] for i in fb["check_by_hand"]]
 
 
 # ----------------------------------------------------------------- the brain guesses nothing

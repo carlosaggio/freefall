@@ -13,6 +13,7 @@ import Testing
         e.axTypeSleep = { _ in }
         e.offScope = { _, _, _ in false }
         e.webField = { nil }
+        (e.instances, e.pageAddress) = ({ _ in [] }, { _ in nil })
         return (e, poster)
     }
 
@@ -283,6 +284,117 @@ import Testing
         e.instances = { _ in [11] }
         e.preferredInstance = { $0.first }
         #expect(e.execute(.open(target: "Google Chrome"), mapping: nil).ok && opened == 2 && raised == [22, 22])
+    }
+
+    /// Two Chromes with one bundle id, 22 in front with the address bar ready.
+    func twoChromes() -> (Executor, RecordingPoster) {
+        let (e, poster) = drive()
+        let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+        e.browserInFront = { _ in chrome }
+        e.appName = { _ in "Google Chrome" }
+        e.instances = { _ in [11, 22] }
+        e.frontmostPID = { 22 }
+        e.addressBar = { _ in .init(focused: true, text: poster.log.compactMap(\.0.text).joined()) }
+        return (e, poster)
+    }
+
+    /// 23 Dec 2026: a UI test in the second Chrome opened its address in the owner's own.
+    @Test func anAddressOpensInTheProcessInFront() {
+        let (e, poster) = twoChromes()
+        var opened = 0
+        e.performOpen = { _, _ in opened += 1; return nil }
+        let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+        #expect(out.ok && opened == 0 && out.observed["opened_app"] == "Google Chrome")
+        let keys = poster.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.key)
+        #expect(keys.contains("t") && keys.suffix(2) == ["forwarddelete", "return"])
+        #expect(poster.log.compactMap(\.0.text).joined() == "http://127.0.0.1:3978")
+        // Only one runs: macOS cannot pick the wrong one.
+        e.instances = { _ in [22] }
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok && opened == 1)
+    }
+
+    @Test func anAddressThatCannotOpenThereOpensNowhere() {
+        var opened = 0
+        func refused(_ change: (Executor, RecordingPoster) -> Void) -> [String] {
+            let (e, poster) = twoChromes()
+            e.performOpen = { _, _ in opened += 1; return nil }
+            change(e, poster)
+            let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+            #expect(!out.ok && out.error?.hasPrefix("open_failed") == true)
+            return poster.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.key)
+        }
+        // The address bar did not take the focus: nothing typed, no Return.
+        #expect(!refused { e, _ in e.addressBar = { _ in .init(focused: false, text: nil) } }.contains { ["forwarddelete", "return"].contains($0) })
+        // It holds something else (a completion): no Return.
+        #expect(!refused { e, _ in e.addressBar = { _ in .init(focused: true, text: "http://127.0.0.1:3978/mail") } }.contains("return"))
+        // The other one came to the front meanwhile.
+        #expect(!refused { e, p in e.frontmostPID = { p.log.count < 6 ? 22 : 11 } }.contains("return"))
+        #expect(opened == 0)
+    }
+
+    @Test func aPageThatIsAlreadyShownIsNotOpenedAgain() {
+        let (e, poster) = twoChromes()
+        var opened = 0
+        e.performOpen = { _, _ in opened += 1; return nil }
+        e.pageAddress = { $0 == 22 ? "http://127.0.0.1:3978/" : nil }
+        for pids: [pid_t] in [[11, 22], [22]] {
+            e.instances = { _ in pids }
+            let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+            #expect(out.ok && out.observed["opened_app"] == "Google Chrome")
+        }
+        #expect(poster.log.isEmpty && opened == 0)
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978/menu.html"), mapping: nil).ok && opened == 1)
+    }
+
+    /// Another program in front: the address goes to the instance the task used.
+    @Test func anAddressGoesBackToTheTasksInstance() {
+        let (e, _) = twoChromes()
+        var front: pid_t = 33, raised: [pid_t] = [], opened = 0
+        e.performOpen = { _, _ in opened += 1; return nil }
+        e.browserInFront = { _ in nil }
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Google Chrome.app") }
+        e.frontmostPID = { front }
+        e.preferredInstance = { _ in 22 }
+        e.raiseInstance = { raised.append($0); front = $0; return true }
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok && raised == [22] && opened == 0)
+    }
+
+    @Test func aTaskStaysInItsInstance() {
+        let scope = FrontScope()
+        var now: pid_t = 22, alive: Set<pid_t> = [11, 22, 33]
+        scope.frontmost = { now }
+        scope.bundleID = { $0 == 33 ? "com.apple.Notes" : "com.google.Chrome" }
+        scope.isAlive = { alive.contains($0) }
+        let page = { (n: Int, pid: pid_t) in ScopeWindow(number: n, pid: pid, layer: 0, x: 0, y: 0, w: 800, h: 600, title: "Page") }
+        scope.rows = { [page(1, 11), page(2, 22), page(3, 33)] }
+        scope.focus = { _ in nil }
+        #expect(!scope.strange(11))  // no task yet
+        scope.newTask()
+        #expect(scope.plan().plan.numbers == [2])
+        now = 11  // the owner's own Chrome comes to the front
+        #expect(scope.strange(11) && scope.plan().plan.numbers.isEmpty && scope.plan().plan.pid == nil)
+        #expect(scope.latest(of: [11, 22]) == 22)
+        now = 33
+        scope.used()
+        #expect(scope.plan().plan.numbers == [3])
+        alive = [11, 33]  // the task's Chrome was quit: the next one is the task's
+        now = 11
+        #expect(!scope.strange(11))
+        scope.used()
+        #expect(scope.latest(of: [11, 22]) == 11)
+        alive = [11, 22, 33]
+        #expect(scope.strange(22))
+        scope.endTask()
+        #expect(!scope.strange(22))
+    }
+
+    @Test func keysNeverGoToAnotherInstance() {
+        let (e, poster) = drive()
+        e.strangeFront = { true }
+        for c in [Command.press(keys: ["return"]), .type(text: "Hi")] {
+            #expect(e.execute(c, mapping: nil).error == Executor.hiddenWindow)
+        }
+        #expect(poster.log.isEmpty)
     }
 
     @Test func theLastInstanceInFrontIsTheTasks() {

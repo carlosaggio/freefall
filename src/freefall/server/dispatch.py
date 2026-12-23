@@ -13,12 +13,12 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, secure_element
 from ..clock import ActionTiming
-from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, command_element, describe_command, parse_line
+from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, command_element, describe_command, element_name, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
-from ..skydive.guard import FOCUS_FIRST, HARD_STOP_SECRET, PASSWORD_REFUSED, password_refused
+from ..skydive.guard import FOCUS_FIRST, HARD_STOP_SECRET, PASSWORD_REFUSED, SECRET_NAMED, password_refused
 from ..tasks.routines import Recording
 
 
@@ -688,7 +688,9 @@ class SessionBrain(Brain):
         if self.killswitch.stopped and not timing.extra.get("error"):
             return None  # the user's stop: _run ends before it looks at a picture
         if timing.extra.get("verdict") not in ("allow", "confirm") or timing.extra.get("error"):
-            return f"could not bring {what} to the front, so nothing on the screen was looked at"
+            code, _, detail = (timing.extra.get("error") or "").partition(": ")
+            detail = f" ({_clean_text(detail)})" if code == "open_failed" and detail else ""
+            return f"could not bring {what} to the front{detail}, so nothing on the screen was looked at"
         opened, elsewhere = self._opened, False
 
         def shows(f):
@@ -801,7 +803,7 @@ class SessionBrain(Brain):
                         return
             if element_hint is not None:
                 if self._element_recoveries >= MAX_ELEMENT_RECOVERIES:
-                    self.killswitch.trigger("command failed or denied")
+                    self.killswitch.trigger(self._did_not_run(cmd, timing))
                     return
                 # Nothing was posted: tell the planner, wait for a fresh frame (its table comes with it)
                 # and let it replan.
@@ -822,7 +824,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(self._did_not_run(cmd, timing))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -834,6 +836,30 @@ class SessionBrain(Brain):
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
 
+    def _control(self, cmd) -> str:
+        """The name of the control a line acts on, "" when it has none. Never the text a line types."""
+        el = command_element(cmd) or self._pays(cmd)
+        if el is None and cmd.verb in ("type", "paste", "press"):
+            el = self.client_focus()
+        elif el is None:
+            el = next(iter(self._elements_under(cmd)), None)
+        return (element_name(el) or cmd.label or "")[:80] if el else ""
+
+    def _did_not_run(self, cmd, timing) -> str:
+        """Fork: what the person is told when a refused or failed line ends the task: which control, and why."""
+        from ..skydive.act_first import PAY_REASON, payment_control
+
+        name, reason, error = self._control(cmd), timing.extra.get("reason") or "", timing.extra.get("error")
+        typing = cmd.verb in ("type", "el_type", "paste")
+        if HARD_STOP_SECRET in reason:
+            return SECRET_NAMED.format(field=f'the field "{name}"' if name else "that field")
+        els = [el for el in (self._pays(cmd), command_element(cmd)) if el]
+        if not error and not typing and (reason.startswith(PAY_REASON) or payment_control(els)):
+            return f'{quote(name) if name else "that control"} pays or orders, so it was not pressed. Press it yourself if you want that'
+        line = {"el_type": "typing", "type": "typing", "paste": "pasting"}.get(cmd.verb, cmd.verb.removeprefix("el_"))
+        what = f"{line} {'into ' if typing else ''}{quote(name)}" if name else line if typing else cmd.as_written[:80]
+        return f"{what.strip()} {'failed' if error else 'was refused'}: {_clean_text(str(error or reason)) or 'no reason given'}"
+
     def _password_field(self, cmd, frame, what):
         """Fork: the Mac app found a password field where the text would go. The task ends with a plain message; a
         UI test lists the field for a person and carries on, unless another app keeps the keyboard."""
@@ -843,7 +869,8 @@ class SessionBrain(Brain):
         self._refused_turn = True
         self.interrupt("command rejected")
         if self.ui_test is None or what in ("other_app", "unchecked"):
-            self.killswitch.trigger(PASSWORD_REFUSED[what])
+            name = self._control(cmd) if what == "named" else ""
+            self.killswitch.trigger(SECRET_NAMED.format(field=f'the field "{name}"') if name else PASSWORD_REFUSED[what])
             return
         el = command_element(cmd)
         if el is None:
@@ -880,7 +907,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger("the text is too long to type here in one piece")
         return True
 
     async def report(self, timing):

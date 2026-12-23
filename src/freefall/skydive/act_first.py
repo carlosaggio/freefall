@@ -26,7 +26,7 @@ import re
 
 from ..decide.local import drop_prohibitions, normalize
 from ..safety.gate import DEFENDER_REASON, ESCAPED_REASON, SYSTEM_REASON
-from .guard import HARD_STOP_SECRET, SECRET_FIELD
+from .guard import HARD_STOP_SECRET, SECRET_FIELD, SECRET_LINE
 
 PAY_REASON = "pays:"
 # Payment words, English and Bahasa Indonesia (Carlos's languages), plus the common European ones.
@@ -140,7 +140,7 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
     told = reason.removeprefix("target is ")
     if pays(line) or (target and pays_target(target)) or pays_target(told):
         return False
-    if line.lstrip().startswith(("type", "paste")) and names_credentials(line):
+    if line.lstrip().startswith(("type", "paste")) and SECRET_LINE.search(line):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only
     blind = not target or any(b in reason for b in BLIND)
     if blind and (pays(wanted := drop_prohibitions(f"Task: {task or ''}")) or ORDERS.search(wanted)):

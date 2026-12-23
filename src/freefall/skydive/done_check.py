@@ -134,6 +134,16 @@ def claims(summary: str, task: str) -> list[tuple[str, frozenset[str], int]]:
     return list(out.values())
 
 
+def unnamed(summary: str, programs) -> str:
+    """The answer without the names of the programs whose macOS prompts were on the screen: the 3.15 of "the
+    python3.15 prompt is still open" is no result. Written with a space or without; a 3.15 alone stays."""
+    for name in sorted(programs, key=len, reverse=True):
+        said = r"\s?".join(map(re.escape, re.findall(r"[^\W\d]+|\d+(?:[.,]\d+)*|[^\w\s]", name)))
+        if re.search(r"[^\W\d]", name) and said:
+            summary = re.sub(rf"(?<!\w){said}(?!\w)", " ", summary, flags=re.I)
+    return summary
+
+
 class Seen:
     """The numbers the task's apps showed in this run, and those its own lines entered."""
 

@@ -18,19 +18,22 @@ struct SystemPrompt: Equatable {
     static func live(_ planned: [OSEvent], held: [String], node: pid_t?, pointer: (x: Double, y: Double)) -> SystemPrompt? {
         let windows = FrontScope.shared.rows()
         guard !DriveScope.prompts(windows).isEmpty else { return nil }
-        return DriveScope.answered(by: planned, held: held, node: node, windows: windows, keysTo: keyboardOwners(), pointer: pointer).map(read)
+        let keys = keyboardOwners()
+        return DriveScope.answered(by: planned, held: held, node: node, windows: windows, keysTo: keys.pids, sure: keys.sure, pointer: pointer).map(read)
     }
 
-    /// The app in front and the one accessibility says has the keyboard: a prompt can take it without coming to the front.
-    static func keyboardOwners() -> Set<pid_t> {
-        var out = Set([Apps.frontmost?.processIdentifier].compactMap { $0 })
+    /// The app in front and the one accessibility says has the keyboard: a prompt can take it without coming to the
+    /// front. `sure`: accessibility answered, and both are the same.
+    static func keyboardOwners() -> (pids: Set<pid_t>, sure: Bool) {
+        let front = Apps.frontmost?.processIdentifier
+        var out = Set([front].compactMap { $0 }), focused: pid_t?
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.2)
         if case .value(let app) = SecureFieldMask.element(system, kAXFocusedApplicationAttribute) {
             var pid: pid_t = 0
-            if AXUIElementGetPid(app, &pid) == .success { out.insert(pid) }
+            if AXUIElementGetPid(app, &pid) == .success { (focused, _) = (pid, out.insert(pid)) }
         }
-        return out
+        return (out, front != nil && focused == front)
     }
 
     /// Its message as accessibility gives it, buttons left out.

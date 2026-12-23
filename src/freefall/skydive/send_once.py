@@ -6,9 +6,10 @@ task has typed, in a field that is no search or address field,
 
 - text it had not typed before: one changed word makes a new message. The same letters with other spaces,
   capitals or punctuation, or a part of what was typed, are the same text;
-- or any text to somebody this task has not written to (chat apps only): a conversation row in the list left
-  of the message field was chosen, or a name was looked up in the search field; the task says that name. Only the name
-  counts. When it is not clear who was chosen, it is nobody new.
+- or any text to somebody this task has not written to (chat apps only). Who that is, the opened conversation says:
+  the row chosen in the list left of the message field, or the name looked up in the search field. Its name stands in
+  the task and belongs to nobody a message went to (`_differs`). Name words next to each other in the task are one
+  person, unless the full names of both rows say otherwise. When it is not clear who was chosen, it is nobody new.
 
 When the first Send may not have worked, nothing typed before the planner has seen a newer picture counts.
 Everything else goes on, so the planner can look for the message in Sent instead of pressing Send again.
@@ -20,6 +21,7 @@ runs once, because it answers the first one rather than repeating it.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from ..commands import Command, element_name
 from .guard import SEND_APPS
@@ -117,33 +119,47 @@ _GROUP = frozenset(
 )
 
 
-_JOIN = re.compile(r"(?:\s*(?:[,&]|\b(?:and|dan|sama|then|also|the same (?:to|for))\b))+\s*", re.I)
+def _plain(task: str) -> str:
+    return re.sub(r"[\"\u201c].*?[\"\u201d]", " ", task or "", flags=re.S)
 
 
-def _joined(task: str) -> set[str]:
-    """The words next to a word that joins names ("ana and budi", "ana, then budi", "pak budi and bu ana", "and the
-    same to budi"): two on either side, and the one after a "to" or "ke" that follows soon ("and send it to budi")."""
-    out = set()
-    for m in _JOIN.finditer(task):
-        before, after = (re.findall(r"\w+", t.casefold()) for t in (task[: m.start()], task[m.end() :]))
-        out.update(before[-2:], after[:2], *(after[i + 1 : i + 2] for i, w in enumerate(after[:4]) if w in ("to", "ke")))
-    return out
-
-
-def _meant(name: str, task: str, text: str) -> tuple[str | None, bool]:
-    """(the words of `name` that stand in the task outside quotes and are not part of the message, the task names
-    that person as one of several: joined to another name in any case (`_joined`), or with a capital inside a
-    sentence). (None, False) for a group."""
+def _said(name: str, task: str) -> set[str]:
+    """The words of a conversation's name that stand in the task outside quotes; no words for a group."""
     if _words(name) & (_NOBODY | _GROUP) or re.search(r"[&+/]", name):
-        return None, False
-    plain = re.sub(r"[\"\u201c].*?[\"\u201d]", " ", task or "", flags=re.S)
-    names = _joined(plain) | {
-        m[0].casefold()
-        for m in re.finditer(r"\w+", plain)
-        if m[0][0].isupper() and (before := plain[: m.start()].rstrip()) and before[-1] not in ".!?"
-    }
-    said = (_words(name) & _words(plain)) - _words(text)
-    return " ".join(sorted(said)) or None, bool(said & names)
+        return set()
+    return _words(name) & _words(_plain(task))
+
+
+def _neighbours(a: set[str], b: set[str], task: str) -> bool:
+    """A word of `a` stands next to one of `b` in the task, or only capitalised words are between them: they may be
+    one person's name."""
+    text = _plain(task)
+    found = list(re.finditer(r"\w+", text))
+    for i, m in enumerate(found):
+        for before, n in zip(found[i:], found[i + 1 :]):
+            if not re.fullmatch(r"[ \t'\u2019-]+", text[before.end() : n.start()]):
+                break
+            x, y = m[0].casefold(), n[0].casefold()
+            if (x in a and y in b) or (x in b and y in a):
+                return True
+            if not n[0][0].isupper():
+                break
+    return False
+
+
+def _differs(new: Chat, old: Chat | None, task: str) -> bool:
+    """`new` is somebody else than `old`, as the task calls them. Not decided: False."""
+    if old is None or _same_person(new.name, old.name):
+        return False
+    a, b = _said(new.name, task), _said(old.name, task)
+    if not b:
+        return True  # the task calls that one otherwise ("my sister")
+    if a <= b or b <= a:
+        return False
+    if not _neighbours(a - b, b - a, task):
+        return True
+    # "ana budi": two rows with full names that share no word are two people.
+    return all(c.row and len(_words(c.name)) > 1 for c in (new, old)) and not _words(new.name) & _words(old.name)
 
 
 def _in_sheet(el: dict | None) -> bool:
@@ -152,6 +168,12 @@ def _in_sheet(el: dict | None) -> bool:
 
 def _keys(cmd: Command) -> set[str]:
     return {str(k).lower() for k in cmd.args.get("keys", [])}
+
+
+@dataclass(frozen=True)
+class Chat:
+    name: str
+    row: bool  # its row in the list was chosen, so this is its whole name; else what was looked up
 
 
 class SendOnce:
@@ -164,13 +186,9 @@ class SendOnce:
         self.answered = False  # the one follow-up dialog's Send ran
         self.field: dict | None = None  # the field the task last clicked, focused or typed in
         self.searched: str | None = None  # what the search field holds, until something is chosen
-        self._chosen: list[dict | str] = []  # rows and names chosen since text was last typed
-        self.person: str | None = None  # who gets the message, None when it is not clear
-        self.named = False  # the task names that person as one of several
-        self.sent_to: list[str | None] = []
-        self.opened: str | None = None  # the conversation chosen last, as its row or the search calls it
+        self.opened: Chat | None = None  # the conversation chosen last
         self._opening: dict | str | None = None  # the row or searched name it may be, until text goes in
-        self.reached: list[str] = []  # the conversations a message went to
+        self.sent_to: list[Chat | None] = []  # the conversations a message went to, None when it is not known
         self.unsent: list[str] = []  # those a refused Send was meant for
 
     def is_send(
@@ -201,13 +219,13 @@ class SendOnce:
         itself types before it sends."""
         if text and chat:
             self._open(el or self.field)
-            self._choose(el or self.field, text, task)
-        if not self.sent or self.new_text or (text and self._unlocks(text, el or self.field, chat)):
+        if not self.sent or self.new_text or (text and self._unlocks(text, el or self.field, chat, task)):
             return None
         if _in_sheet(el) and not self.first_in_sheet and not self.answered:
             return None
-        if self.opened and not any(_same_person(self.opened, n) for n in [*self.reached, *self.unsent]):
-            self.unsent.append(self.opened)
+        reached = [c.name for c in self.sent_to if c]
+        if self.opened and not any(_same_person(self.opened.name, n) for n in [*reached, *self.unsent]):
+            self.unsent.append(self.opened.name)
         return SENT_ALREADY
 
     def ran(self, el: dict | None, error: str | None) -> None:
@@ -219,10 +237,9 @@ class SendOnce:
         else:
             self.first_in_sheet, self.answered = _in_sheet(el), False
         self.sent, self.new_text, self.unsure = True, False, bool(error)
-        self.sent_to.append(self.person)
+        self.sent_to.append(self.opened)
         if self.opened:
-            self.reached.append(self.opened)
-            self.unsent = [n for n in self.unsent if n != self.opened]
+            self.unsent = [n for n in self.unsent if n != self.opened.name]
 
     def looked(self) -> None:
         """The planner has a picture taken after the last Send."""
@@ -244,45 +261,30 @@ class SendOnce:
                 return
             if el.get("role") in ("AXRow", "AXCell"):
                 self._opening = el
-            if not is_chat(app):
-                return
-            if el.get("role") in ("AXRow", "AXCell"):
-                self._chosen.append(el)
-            elif self.searched and _words(self.searched) <= _words(_person(element_name(el)) or ""):
+            elif is_chat(app) and self.searched and _words(self.searched) <= _words(_person(element_name(el)) or ""):
                 self._looked_up()
 
     def _looked_up(self) -> None:
         if self.searched:
-            self._chosen.append(self.searched)
             self._opening = self.searched
         self.field = self.searched = None
 
     def _open(self, field: dict | None) -> None:
         """Text goes into `field`: the row chosen left of it, or the name looked up, is the conversation."""
         one, self._opening = self._opening, None
-        if isinstance(one, dict):
+        row = isinstance(one, dict)
+        if row:
             left = field and {"x", "w"} <= one.keys() and "x" in field and one["x"] + one["w"] <= field["x"]
             one = _person(element_name(one)) if left else None
+        elif one and _letters(one) in " ".join(self.typed):
+            return  # the message was looked for, not a person
         if one and not _words(one) & _NOBODY:
-            self.opened = one
+            self.opened = Chat(one, row)
 
-    def _choose(self, field: dict | None, text: str, task: str) -> None:
-        """Who the text now typed into `field` is for."""
-        written = " ".join(self.typed) + " " + _letters(text)
-        for one in self._chosen:
-            if isinstance(one, str):  # the task's own word for somebody, and not a word of the message
-                who, self.named = _meant(one, task, text)
-                self.person = who if _words(one) == _words(who or "") and _letters(one) not in written else None
-            elif not field or not {"x", "w"} <= one.keys() or "x" not in field:
-                self.person = None
-            elif one["x"] + one["w"] <= field["x"]:
-                name = _person(element_name(one)) or ""
-                if not _words(name) & _NOBODY:
-                    self.person, self.named = _meant(name, task, text)
-        self._chosen = []
-
-    def _somebody_new(self) -> bool:
-        return bool(self.person) and self.named and all(p and not _same_person(self.person, p) for p in self.sent_to)
+    def _somebody_new(self, text: str, task: str) -> bool:
+        """The task names the opened conversation, not only the message, and nobody it wrote to is the same."""
+        new = self.opened
+        return bool(new and _said(new.name, task) - _words(text)) and all(_differs(new, c, task) for c in self.sent_to)
 
     def _typed_before(self, said: str) -> bool:
         if len(said) >= _PART and said in "".join(self.typed):
@@ -290,12 +292,12 @@ class SendOnce:
         n = len(self.typed)
         return any(said == "".join(self.typed[i:j]) for i in range(n) for j in range(i + 1, n + 1))
 
-    def _unlocks(self, text: str, field: dict | None, chat: bool) -> bool:
+    def _unlocks(self, text: str, field: dict | None, chat: bool, task: str) -> bool:
         """This text, typed into `field`, makes a new message."""
         said = _letters(text)
         if self.unsure or not said or is_search(field) or OPERATOR.match(text) or (field is None and not chat):
             return False
-        return (chat and self._somebody_new()) or not self._typed_before(said)
+        return (chat and self._somebody_new(text, task)) or not self._typed_before(said)
 
     def typed_text(
         self, text: str, field: dict | None = None, chat: bool = False, error: str | None = None, task: str = ""
@@ -314,9 +316,7 @@ class SendOnce:
         if not said or OPERATOR.match(text):
             return
         self._open(field)
-        if chat:
-            self._choose(field, text, task)
-        if self.sent and self._unlocks(text, field, chat):
+        if self.sent and self._unlocks(text, field, chat, task):
             self.new_text = True
         if self.unsure and not self._typed_before(said):
             return  # typed before the look: it does not count, so the same words typed after it still can

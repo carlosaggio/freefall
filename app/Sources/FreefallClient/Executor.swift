@@ -235,6 +235,8 @@ public final class Executor {
     var textTarget: (() -> SecureFieldMask.TextTarget)?
     /// Fork: the macOS prompt a line would answer now (SystemPrompt.swift). nil: nothing here reaches the Mac.
     var promptAt: ((_ planned: [OSEvent], _ held: [String], _ node: pid_t?) -> SystemPrompt?)?
+    /// Fork: the app in front is another copy of the app this task works in (FrontScope.strange). Set by the session.
+    var strangeFront: () -> Bool = { false }
     /// The text of the one prompt the running line may answer.
     var allowedPrompt: String?
     /// When something last ran that can move the focus.
@@ -402,6 +404,9 @@ public final class Executor {
                 }
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
+            }
+            if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), strangeFront() {
+                return ExecOutcome(ok: false, error: Self.hiddenWindow, via: "none", planned: planned, cursor: cursor)
             }
             // Fork: nothing of it goes out when a password field would take the text, not even a Shift.
             if planned.contains(where: { Self.entersText($0, held: held.keys) }), let why = refusesText() {
@@ -670,7 +675,7 @@ public final class Executor {
         var typed = false
         do {
             for e in evs {
-                if e.kind == .keyDown || e.kind == .unicode, stopRequested() || beforeKey?() == false { throw TargetLeftFront() }
+                if e.kind == .keyDown || e.kind == .unicode, stopRequested() || beforeKey?() == false || strangeFront() { throw TargetLeftFront() }
                 // Lock, log out and Force Quit chords reach loginwindow even when
                 // posted to one process: never, in any acting mode, however the
                 // keys were held. Nor system shortcuts where keys stay in the
@@ -1035,35 +1040,28 @@ public final class Executor {
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        var opened: pid_t?  // the process that took it: another copy of the same app stays where it is
+        func ended(_ app: NSRunningApplication?, _ e: Error?) {
+            (failed, opened) = (e != nil, app?.processIdentifier)
+            done.signal()
+        }
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open([url], withApplicationAt: browser, configuration: cfg) { ended($0, $1) }
             } else {
-                ws.open(url, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open(url, configuration: cfg) { ended($0, $1) }
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { ended($0, $1) }
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { ended($0, $1) }
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         if failed { return "open_failed" }
-        if activate { Executor.bringForward(target) }
+        if activate { Executor.bringForward(target, opened) }
         return nil
     }
 
@@ -1088,13 +1086,13 @@ public final class Executor {
     /// (a menu-bar app, the headless client), so the opened app stayed behind the terminal and Drive
     /// typed into the wrong app. Ask the app itself to come forward through accessibility
     /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
-    static func bringForward(_ target: OpenTarget) {
+    static func bringForward(_ target: OpenTarget, _ pid: pid_t?) {
         guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return }
         for _ in 0..<20 {  // up to 1 s for a launching app to appear
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
-                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
-                _ = AXNode.application(pid: app.processIdentifier).set(kAXFrontmostAttribute, kCFBooleanTrue)
-                if Apps.frontmost?.processIdentifier == app.processIdentifier { return }
+            if let pid = pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.processIdentifier {
+                if Apps.frontmost?.processIdentifier == pid { return }
+                _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+                if Apps.frontmost?.processIdentifier == pid { return }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
@@ -1104,9 +1102,14 @@ public final class Executor {
     /// Replaceable in tests.
     var instances: (String) -> [pid_t] = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.filter { $0.bundleURL?.standardizedFileURL == url && !$0.isTerminated }
+        let id = Bundle(url: url)?.bundleIdentifier
+        return NSWorkspace.shared.runningApplications
+            .filter { !$0.isTerminated && ($0.bundleURL?.standardizedFileURL == url || (id != nil && $0.bundleIdentifier == id)) }
             .map(\.processIdentifier)
     }
+    /// The address of the page a browser process shows, and its address field. Replaceable in tests.
+    var pageAddress: (pid_t) -> String? = { WebPage.current(pid: $0)?.url }
+    var addressBar: (pid_t) -> AddressBar = { Executor.liveAddressBar($0) }
     /// Which of several instances the task works in. Set by the session in Drive's scoped capture.
     var preferredInstance: ([pid_t]) -> pid_t? = { _ in nil }
     /// Bring one instance and its window forward; false when it did not come. Replaceable in tests.
@@ -1190,13 +1193,21 @@ public final class Executor {
         let t = clock.now()
         // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
         var chosen: pid_t?
+        var here: pid_t?, pids: [pid_t] = []  // a web address: the browser's processes, and the one it belongs in
         if mode == .drive, case .app(let path) = target {
             let pids = instances(path)
             if pids.count > 1 { chosen = preferredInstance(pids) }
+        } else if mode == .drive, targetApp == nil, kind == "url", case .link(_, let browser?) = target {
+            pids = instances(browser.path)
+            here = instance(of: pids)
         }
         if let chosen {
             // Never fall back to the other instance: its windows are not this task's.
             guard raiseInstance(chosen) else { return fail("open_failed") }
+        } else if let here, case .link(let url, _) = target, shows(url, here) {
+            // Nothing to open: the page is in front.
+        } else if let here, pids.count > 1, case .link(let url, _) = target {
+            if let why = openInTab(url, pid: here) { return fail(why) }
         } else if let err = performOpen(target, mode == .drive) {
             return fail(err)
         }

@@ -223,6 +223,7 @@ public final class ClientSession {
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         if config.scopesToFront {
             executor.preferredInstance = { FrontScope.shared.latest(of: $0) }
+            executor.strangeFront = { FrontScope.shared.front().map(FrontScope.shared.strange) ?? false }
             executor.offScope = { planned, seen, pointer in FrontScope.shared.offScope(planned, seen: seen, pointer: pointer) }
         }
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
@@ -480,6 +481,7 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
+    var scopedTask: String?  // the task FrontScope follows
     var appObservers: [NSObjectProtocol] = []
 
     /// Private mode: when the target app launches (or relaunches) after the
@@ -999,6 +1001,7 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if config.scopesToFront { followTask(t) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -1040,6 +1043,16 @@ public final class ClientSession {
             }
         default:
             events.log("unhandled event \(env.type)")
+        }
+    }
+
+    /// Fork: which process of each app Drive's pictures and lines stay in, from a task's start to its end.
+    func followTask(_ t: TaskUpdated) {
+        if ["done", "stopped"].contains(t.state) {
+            if scopedTask == t.task_id { FrontScope.shared.endTask() }
+        } else if t.state == "active", scopedTask != t.task_id {
+            scopedTask = t.task_id
+            FrontScope.shared.newTask()
         }
     }
 
@@ -1340,6 +1353,7 @@ public final class ClientSession {
             backend.allowedPrompt = cmd.prompt
             defer { backend.allowedPrompt = nil }
             let out = backend.execute(command, mapping: mapping)
+            if out.ok, command.isMutating, self.config.scopesToFront { FrontScope.shared.used() }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1372,6 +1386,7 @@ public final class ClientSession {
             defer { backend.allowedPrompt = nil }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            if out.ok, command.isMutating, self.config.scopesToFront { FrontScope.shared.used() }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {

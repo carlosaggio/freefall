@@ -625,6 +625,8 @@ class Brain:
         self.prompts_left: dict[str, None] = {}  # Fork: who asks in the macOS prompts that are not this task's
         self._prompt_tries = 0
         self._forwarded: set[str] = set()
+        self._prompts_seen: list[str] = []  # the texts of the macOS prompts on the screen when this turn was planned
+        self._askers: set[str] = set()  # the programs whose prompts were on the screen in this run
         from ..skydive.done_check import Seen
 
         self.seen = Seen()  # Drive: the numbers this task's apps showed
@@ -1567,6 +1569,7 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            timing.extra["reason"] = verdict.reason
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             if self.ui_test is not None and not self.cfg.dry_run:
@@ -1611,7 +1614,7 @@ class Brain:
 
         if why is None and self.ui_test is not None and self._drive():
             own = self.apps.names if self.apps is not None else [self._front_at_plan or ""]
-            if (app := prompts.opens_unnamed(cmd, self.task, own)) is not None:
+            if (app := prompts.opens_unnamed(cmd, self.task, own, bool(self.ui_test.checklist.pages))) is not None:
                 why = prompts.NOT_NAMED.format(app=app)
             else:
                 why = self.ui_test.checklist.refuses(cmd, self._target_element(cmd))
@@ -1686,7 +1689,8 @@ class Brain:
                     self._skip_stopped(cmd, timing, held)
                     return
         if (asked := prompts.text_of(res.error)) is not None:
-            if prompts.ours(asked, self.task) and res.error.startswith(prompts.CODE):
+            # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
+            if prompts.ours(asked, self.task) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 asked = prompts.text_of(res.error)
             if asked is not None:
@@ -2093,6 +2097,7 @@ class Brain:
         from ..skydive import prompts
 
         shown = getattr(self.elements, "prompts", None) or []
+        self._askers.update(filter(None, map(prompts.asker, shown)))
         out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "")]
         self.prompts_left.update(dict.fromkeys(out))
         return out
@@ -2127,6 +2132,9 @@ class Brain:
             self.prompts_left[prompts.who(text)] = None
             if self._prompt_tries < prompts.MAX_TRIES:
                 await self._task_app_forward(frame)
+        elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
+            # The job's own: the next turn has to see it.
+            await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
         self._look_again(cmd, timing, prompts.LOOK if mine else prompts.TOLD.format(who=prompts.who(text)), "macOS prompt")
         if self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger(prompts.WAITING.format(who=prompts.who(text)))
@@ -2555,6 +2563,7 @@ class Brain:
             from ..skydive.scope import note
 
             context += "\n" + note(frame.meta)
+        self._prompts_seen = [" ".join(t.split())[:100] for t in getattr(self.elements, "prompts", None) or []]
         if strange := self._strange_prompts():
             from ..skydive.prompts import TOLD
 
@@ -3134,12 +3143,13 @@ class Brain:
     async def _local_done(self, summary: str) -> tuple[bool, list[str], str | None]:
         """Fork (skydive/done_check.py), Drive only: (the app showed every number the done answer claims, the
         claimed ones it did not show, what to tell the planner). (False, [], None): nothing to check."""
-        from ..skydive.done_check import IN_THE_PICTURE, OWN_WORK, claims, not_shown, skipped
+        from ..skydive.done_check import IN_THE_PICTURE, OWN_WORK, claims, not_shown, skipped, unnamed
 
         if not self._drive() or self.cfg.dry_run or self.ui_test is not None:  # a UI test counts pages and findings
             return False, [], None
         if self._app_check():
             return False, [], None  # the usual check refuses it with its own reason
+        summary = unnamed(summary, self._askers)
         missing = self.seen.missing(summary, self.task)
         if self.elements is not None and (missing or self.seen.left_out(self.task)):
             self._see_table(self.elements.latest)

@@ -72,7 +72,9 @@ import Testing
     }
 
     @Test func aFieldNamedAsAPasswordOrCardFieldTakesNoText() {
-        for name in ["Verification code", "CVV", "Card number", "Password", "PIN", "Kata sandi", "Recovery key"] {
+        for name in ["Verification code", "CVV", "Card number", "Password", "PIN", "Kata sandi", "Recovery key", "Authentication code", "Enter the code",
+                     "Credit card no.", "Debit card", "Card no.", "CVV2", "Kode verifikasi", "Nomor kartu", "SMS code", "Two-factor code", "6-digit code", "Passwort",
+                     "Mot de passe", "Senha", "API key", "Enter\nPIN"] {
             let t = login(focus: 10)
             t.names[10] = .value(["", name])  // any of title, description, placeholder and label
             #expect(ask(t) == .named, "\(name)")
@@ -88,7 +90,7 @@ import Testing
             byCaret.names[10] = .value([name])
             #expect(ask(byCaret) == .named)
         }
-        for name in ["Email", "Message", "Shipping address", "Pinned notes"] {
+        for name in ["Email", "Message", "Shipping address", "Pinned notes", "Password hint", "Card number of guests", "Postal / PIN code", "Promo code"] {
             let t = login(focus: 10)
             t.names[10] = .value([name])
             #expect(ask(t) == .ordinary, "\(name)")

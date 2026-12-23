@@ -73,6 +73,7 @@ PASSWORD_REFUSED = {
     "unchecked": "the page has a password field and it could not be told which field has the focus, so nothing was typed. "
     "Click the field the text is for, then tell me to continue",
 }
+SECRET_NAMED = "{field} is a password, code or card field, so nothing was typed. Fill it in yourself, then tell me to continue"
 FOCUS_FIRST = (
     "the page has a password field and no field is known to have the focus, so nothing was typed. Press the field the "
     "text is for (press #N), then type. Never a password"
@@ -93,7 +94,17 @@ SYSTEM_PROMPT_APPS = frozenset(
     {"SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "coreautha", "loginwindow", "tccd", "universalAccessAuthWarn"}
 )
 _TYPING = frozenset({"type", "el_type", "paste"})
+# What a field is called that takes a credential. The Mac app has the same list (TextTarget.swift). Closed: a wrong
+# answer here only asks the person to type that field.
 SECRET_FIELD = __import__("re").compile(
+    r"pass(?:word|code|phrase)(?! ?hint)|passwort|mot de passe|\bsenha\b|kata ?sandi|contrase|^(?![\s\S]*\b(?:postal|zip)\b)[\s\S]*\bpin\b|one[- ]time"
+    r"|\b(?:authentication|sms|log ?in|confirmation|access|6[- ]digit|two[- ]factor) code|verification code|security code|enter the code|kode verifikasi"
+    r"|\b2fa\b|\botp\b|\bcvv2?\b|\bcvc\b|card number(?! of \w+s\b)|\bcard no\b|credit card|debit card|nomor kartu|\bapi key\b"
+    r"|private key|seed phrase|recovery (?:key|phrase|code)",
+    __import__("re").I,
+)
+# The same for a line that types: `type "my password is x"`. A message may speak of a confirmation code or a card.
+SECRET_LINE = __import__("re").compile(
     r"pass(?:word|code|phrase)|kata ?sandi|contrase|\bpin\b|one[- ]time|verification code|security code|\b2fa\b|\botp\b"
     r"|\bcvv\b|\bcvc\b|card number|private key|seed phrase|recovery (?:key|phrase|code)",
     __import__("re").I,

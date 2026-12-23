@@ -79,9 +79,10 @@ public enum DriveScope {
     }
 
     /// The system prompt these events would answer: the mouse pressed over it, any key or text while it has the
-    /// keyboard (`keysTo`: the processes that may), and Return, Escape, Space or cmd+. wherever the keyboard is.
+    /// keyboard (`keysTo`: the processes that may), and Return, Escape, Space or cmd+. unless it is `sure` that the
+    /// app in front has the keyboard.
     /// `node`: the process of an element that is to be pressed.
-    public static func answered(by planned: [OSEvent], held: [String], node: Int32?, windows: [ScopeWindow], keysTo: Set<Int32>,
+    public static func answered(by planned: [OSEvent], held: [String], node: Int32?, windows: [ScopeWindow], keysTo: Set<Int32>, sure: Bool,
                                 pointer: (x: Double, y: Double)) -> ScopeWindow? {
         let prompts = prompts(windows)
         guard let first = prompts.first else { return nil }
@@ -95,12 +96,13 @@ public enum DriveScope {
                 if let hit = prompts.first(where: { $0.contains(at.x, at.y) }) { return hit }
             case .keyDown:
                 if let typing { return typing }
+                if sure { continue }
                 let key = e.key.map { Keys.normalize($0) ?? $0 } ?? ""
                 let cmd = e.flags & (Keys.modifierFlags["cmd"] ?? 0) != 0 || held.contains { ($0 as String).hasSuffix("cmd") }
                 if ["return", "escape", "space"].contains(key) || (cmd && key == ".") { return first }
             case .unicode:
                 if let typing { return typing }
-                if e.text?.contains(where: \.isNewline) == true { return first }
+                if !sure, e.text?.contains(where: \.isNewline) == true { return first }
             default: break
             }
         }

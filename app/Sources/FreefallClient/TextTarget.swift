@@ -18,8 +18,10 @@ extension SecureFieldMask {
     static let fieldRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
 
     /// The brain's word list (skydive/guard.py SECRET_FIELD), word for word; a Python test compares them.
-    static let credentialWords = #"pass(?:word|code|phrase)|kata ?sandi|contrase|\bpin\b|one[- ]time|verification code|security code|\b2fa\b|\botp\b"#
-        + #"|\bcvv\b|\bcvc\b|card number|private key|seed phrase|recovery (?:key|phrase|code)"#
+    static let credentialWords = #"pass(?:word|code|phrase)(?! ?hint)|passwort|mot de passe|\bsenha\b|kata ?sandi|contrase|^(?![\s\S]*\b(?:postal|zip)\b)[\s\S]*\bpin\b|one[- ]time"#
+        + #"|\b(?:authentication|sms|log ?in|confirmation|access|6[- ]digit|two[- ]factor) code|verification code|security code|enter the code|kode verifikasi"#
+        + #"|\b2fa\b|\botp\b|\bcvv2?\b|\bcvc\b|card number(?! of \w+s\b)|\bcard no\b|credit card|debit card|nomor kartu|\bapi key\b"#
+        + #"|private key|seed phrase|recovery (?:key|phrase|code)"#
 
     static func namesCredential(_ names: [String]) -> Bool {
         names.contains { $0.range(of: credentialWords, options: [.regularExpression, .caseInsensitive]) != nil }

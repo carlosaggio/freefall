@@ -10,6 +10,8 @@ public final class FrontScope: @unchecked Sendable {
     private var lastFront: pid_t?
     /// Apps that were in front, newest first. Two instances of one app differ only by this.
     private var recent: [pid_t] = []
+    /// The process this task works in, for each app it used (by bundle id). nil: no task runs.
+    private var task: [String: pid_t]?
     private var menus: (pid: pid_t, at: Double, width: Double?)?
     let own = ProcessInfo.processInfo.processIdentifier
 
@@ -19,6 +21,29 @@ public final class FrontScope: @unchecked Sendable {
     var focus: (pid_t) -> ScopeFocus? = { FrontScope.focusedWindow(pid: $0) }
     var isBrowser: (pid_t) -> Bool = {
         NSRunningApplication(processIdentifier: $0)?.bundleIdentifier.map(DriveScope.browsers.contains) ?? false
+    }
+
+    var bundleID: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+    var isAlive: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false }
+
+    /// A task starts: the app in front is its own.
+    func newTask() {
+        lock.withLock { task = [:] }
+        used()
+    }
+    func endTask() { lock.withLock { task = nil } }
+
+    /// A line of the task ran: the process now in front is the one it works in, unless it has one of that app already.
+    func used() {
+        guard let pid = front(), pid != own, let id = bundleID(pid) else { return }
+        let had = lock.withLock { task?[id] }
+        if had == nil || !isAlive(had!) { lock.withLock { task?[id] = pid } }
+    }
+
+    /// Another running copy of an app the task works in: its windows are somebody else's, never shown or typed into.
+    func strange(_ pid: pid_t) -> Bool {
+        guard let mine = lock.withLock({ task }), !mine.isEmpty, let id = bundleID(pid), let its = mine[id], its != pid else { return false }
+        return isAlive(its)
     }
 
     /// The app Drive works in: the one in front, or, while Freefall itself is (its popover is open), the
@@ -38,19 +63,20 @@ public final class FrontScope: @unchecked Sendable {
     func latest(of pids: [pid_t]) -> pid_t? {
         _ = front()
         lock.lock(); defer { lock.unlock() }
-        return recent.first { pids.contains($0) }
+        return task?.values.first { pids.contains($0) } ?? recent.first { pids.contains($0) }
     }
 
     /// The plan for this moment, with the windows it was made from.
     public func plan() -> (plan: DrivePlan, windows: [ScopeWindow]) {
-        let pid = front()
+        let there = front()
+        let pid = there.flatMap { strange($0) ? nil : $0 }
         // Accessibility first, the window list after: a window that closed in between is simply not there.
         let f = pid.flatMap(focus)
         let windows = rows()
         let p = DriveScope.plan(windows: windows, front: pid, own: own, focus: f, isBrowser: pid.map(isBrowser) ?? false,
                                 menuWidth: pid.flatMap(menuWidth))
         // The app in front changed while this was read: the answer would mix two apps. Show nothing this time.
-        guard front() == pid else {
+        guard front() == there else {
             var none = DrivePlan()
             none.onScreen = p.onScreen
             return (none, windows)

@@ -39,6 +39,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..commands import Command, command_element, element_describe, element_name, element_role
+from .task_apps import host_name
 
 JOB = "ui-test"
 KIND = "freefall-ui-feedback"
@@ -104,7 +105,7 @@ def page_key(url: str | None) -> str | None:
         text = "https://" + text
     try:
         u = urlsplit(text)
-        host = (u.hostname or "").removeprefix("www.")
+        host = host_name(u.hostname)
         port = f":{u.port}" if u.port and u.port not in (80, 443) else ""
     except ValueError:
         return None
@@ -265,7 +266,34 @@ def load_feedback(spec) -> tuple[Path, list[Finding]]:
 
 
 # "only the Menu page", "just the first two pages": not "only pages of this site".
-_SOME_PAGES = re.compile(r"\b(?:only|just|hanya)\b(?:\W+\w+){1,4}?\W+(?:pages?|halaman)\b(?!\W+(?:on|of|in|from)\W+th(?:e|is)\W+(?:web ?)?site)|\bthis page\b", re.I)
+_SOME_PAGES = re.compile(r"\b(?:only|just|hanya)\b(?:\W+\w+){1,4}?\W+(?:pages?|halaman)\b(?!\W+(?:on|of|in|from)\W+th(?:e|is)\W+(?:web ?)?site)|\bthis (?:page|form)\b", re.I)
+# "the Menu page", "the contact form", "the Menu and Hours pages": unless the task also asks for all of it.
+_ONE_PAGE = re.compile(
+    r"\b(?:the|this|my|our|halaman|formulir)\W+(?:(?!web\b|whole\b)[\w'\u2019-]+\W+){1,4}?(?:page|form)\b|\b(?:halaman|formulir)\W+\w+"
+    r"|\bthe\W+[\w-]+(?:(?:,\s*|,?\s+(?:and|dan)\s+)[\w-]+)+\s+(?:pages|forms)\b", re.I)
+_START = re.compile(r"\b(?:start|begin|starting|beginning|mulai)\W+(?:\w+\W+){0,2}$", re.I)
+_ALL = re.compile(
+    r"\b(?:all|every|each|whole|entire|semua|seluruh|setiap|everything)\b"
+    r"|\b(?:test|check|review|visit|uji|tes)\W+(?:(?:the|this|my|our)\W+)?(?:web ?site|web ?app|site|app)\b(?!['\u2019]s)(?!\W+\w+\W+(?:page|form)\b)",
+    re.I,
+)
+_ADDRESS = re.compile(r"\bhttps?://\S+|\b(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?|\blocalhost(?::\d+)?(?:/\S*)?", re.I)
+
+
+def _names_page(name: str, text: str) -> bool:
+    """ "the Home and Menu pages", "halaman Menu"; not "the opening hours form on this page"."""
+    n = rf"\b{re.escape(name)}\b"
+    return bool(re.search(rf"{n}(?:[^\w.;!?]+(?!form\b)\w+){{0,6}}?[^\w.;!?]+pages?\b|\bhalaman\W+(?:\w+\W+){{0,3}}?{n}", text, re.I))
+
+
+def some_pages(task: str) -> bool:
+    """The task asks for a page or a form it names, not for the whole site."""
+    text = _ADDRESS.sub(" ", task)
+    if _SOME_PAGES.search(text):
+        return True
+    return not _ALL.search(text) and any(not _START.search(text[: m.start()]) for m in _ONE_PAGE.finditer(text))
+
+
 SIGN_IN = re.compile(r"\b(?:sign|log)[ -]?(?:in|up|on)\b|\blogin\b|\bmasuk\b|\bdaftar\b", re.I)
 _FINDING = re.compile(r"^\s*finding\s*:\s*(.+)$", re.I | re.S)
 _RETEST = re.compile(r"^\s*retest\s*:\s*#?(F\d{1,4})\s*[|:,-]\s*([a-z ]+?)\s*(?:[|:,-]\s*(.*))?$", re.I | re.S)
@@ -430,10 +458,11 @@ FOR_A_PERSON = "not pressed: check by hand"
 
 def by_hand(name: str, url: str | None = None) -> bool:
     """A control this test leaves to a person, by its name or by where it leads."""
-    from .act_first import names_credentials, order_control
+    from .act_first import order_control
+    from .guard import SECRET_LINE
 
     path = " ".join(re.findall(r"[^\W_]+", urlsplit(url).path)) if url else ""
-    return any(t and (order_control(t) or names_credentials(t) or SIGN_IN.search(t) or _ONE_WAY.search(t)) for t in (name, path))
+    return any(t and (order_control(t) or SECRET_LINE.search(t) or SIGN_IN.search(t) or _ONE_WAY.search(t)) for t in (name, path))
 
 
 @dataclass
@@ -586,35 +615,37 @@ class UITest:
             return f"You wrote done, but these pages were not opened: {', '.join(pages)}. Open them, then write done."
         return f"You wrote done, but {', '.join(left)} have no retest line yet. Check them, then write done."
 
-    def _site(self) -> str:
-        """The host and port under test: the task's address, else the first page's."""
-        from .scope import first_url
-
-        return (page_key(first_url(self.task)) or next(iter(self.checklist.pages), "")).split("/")[0]
+    def _sites(self) -> list[str]:
+        """The hosts and ports under test: every address the task writes, else the first page's."""
+        named = [k.split("/")[0] for m in _ADDRESS.finditer(self.task) if (k := page_key(m[0].rstrip(".,;:)]\"'>")))]
+        return list(dict.fromkeys(named)) or [p.split("/")[0] for p in list(self.checklist.pages)[:1]]
 
     def missed(self) -> list[str]:
-        """Pages of the site's navigation (links two of its pages show, or the only one seen) that were neither
-        opened nor pressed. When the task asks for some pages only: those it names."""
+        """Pages of a site's navigation (links two of its pages show, or the only one seen) that were neither
+        opened nor pressed. When the task asks for a page or form it names: only pages it names."""
         if self.retest_of is not None:
             return []
-        site, seen = self._site(), self.checklist.pages
-        shown: dict[str, list[Control]] = {}
-        pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in seen]
-        for p in pages:
-            for link, c in {c.link: c for c in self._left(p) if c.link and c.enabled}.items():
-                if link.split("/")[0] == site and not by_hand(c.name, c.url):
-                    shown.setdefault(link, []).append(c)
-        some = _SOME_PAGES.search(self.task)
-        return [
-            c[0].name or link
-            for link, c in shown.items()
-            if len(c) >= min(2, len(pages)) and (not some or re.search(rf"\b{re.escape(c[0].name)}\b", self.task, re.I))
-        ][:20]
+        out, some, text = [], some_pages(self.task), _ADDRESS.sub(" ", self.task)
+        for site in self._sites():
+            shown: dict[str, list[Control]] = {}
+            pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in self.checklist.pages]
+            for p in pages:
+                for link, c in {c.link: c for c in self._left(p) if c.link and c.enabled}.items():
+                    if link.split("/")[0] == site and not by_hand(c.name, c.url):
+                        shown.setdefault(link, []).append(c)
+            out += [
+                c[0].name or link
+                for link, c in shown.items()
+                if len(c) >= min(2, len(pages)) and (not some or _names_page(c[0].name, text))
+            ]
+        return out[:20]
 
     def incomplete(self) -> str | None:
         """Why a test that wrote done did not do all of it."""
-        site = self._site()
-        away = list(dict.fromkeys(h for p in self.checklist.pages if (h := p.split("/")[0]) != site))
+        if not self.checklist.pages:
+            return "incomplete: no page was seen"
+        sites = self._sites()
+        away = list(dict.fromkeys(h for p in self.checklist.pages if (h := p.split("/")[0]) not in sites))
         parts = [f"pages not opened: {', '.join(pages)}"] if (pages := self.missed()) else []
         parts += [f"it left the site for {', '.join(away[:5])}"] if away else []
         return "incomplete: " + "; ".join(parts) if parts else None

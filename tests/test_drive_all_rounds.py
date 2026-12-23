@@ -44,6 +44,11 @@ LOGIN = page(EMAIL, PASSWORD, el("Link", "Forgot password?"), el("Button", "Show
 SAY = 'type "hunter2"'
 FIELDS = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"}
 TEXT = "Hello, we start at nine"
+# Field names that ask for a credential, whatever the commit's own list says.
+CREDENTIALS = (
+    "Authentication code", "Enter the code", "Credit card", "Credit card no.", "Debit card", "Card no.", "CVV2", "Kode verifikasi", "Nomor kartu", "SMS code",
+    "Login code", "Confirmation code", "6-digit code", "Two-factor code", "Access code", "Passwort", "Mot de passe", "Senha", "API key",
+)  # fmt: skip
 
 
 @dataclass
@@ -60,6 +65,7 @@ class Row:
     errors: dict = field(default_factory=dict)
     focus: int | None = None  # the element that has the focus at the start
     prompt: str | None = None  # the text of a macOS prompt that is on the screen until it is answered
+    late: int = 0  # lines after which it comes up; the picture shows it one line later
 
 
 def play(monkeypatch, tmp_path, r: Row):
@@ -79,7 +85,7 @@ def play(monkeypatch, tmp_path, r: Row):
                 els, where = r.screens[min(i, len(r.screens) - 1)]
                 rows = [dict(e, n=n) for n, e in enumerate(els, 1)]
                 extra = {"page": where} if where else {}
-                if r.prompt is not None and not answered:
+                if r.prompt is not None and not answered and (not r.late or len(sent) > r.late):
                     extra["prompts"] = [r.prompt]
                 await send(ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[W, H], elements=rows, **extra)
 
@@ -129,7 +135,12 @@ def play(monkeypatch, tmp_path, r: Row):
                             error = errors.pop(line, None)
                             # The Mac app reads a prompt right before a line would answer it (Executor.promptInTheWay).
                             keys = verb == "press" and rest[0] in ("return", "escape", "space")
-                            if r.prompt is not None and not answered and (keys or (at or {}).get("layer") == "dialog"):
+                            if (
+                                r.prompt is not None
+                                and not answered
+                                and len(sent) > r.late
+                                and (keys or (at or {}).get("layer") == "dialog")
+                            ):
                                 if PROMPTS and c.get("prompt", "") != r.prompt or not r.prompt and PROMPTS:
                                     error = f"system_prompt: {r.prompt}"
                                 else:
@@ -137,10 +148,14 @@ def play(monkeypatch, tmp_path, r: Row):
                             enters = verb == "type" or line in ("press h", "press cmd+v")
                             into = now["focus"] or {}
                             named = into.get("role") in FIELDS and bool(guard.SECRET_FIELD.search(into["title"]))
-                            if enters and error is None and (into.get("subrole") or named):
+                            if (
+                                enters
+                                and error is None
+                                and (into.get("subrole") or named or into.get("title") in CREDENTIALS)
+                            ):
                                 if CHECKS and into.get("subrole"):
                                     error = "password_field"
-                                elif NAMED:
+                                elif NAMED and named:
                                     error = "password_field: named"
                                 else:
                                     leak.append(line)
@@ -345,6 +360,20 @@ for name in ("Verification code", "CVV", "Card number", "Password"):
                 "leak",
                 0,
             )
+for name in CREDENTIALS:
+    form = [page(EMAIL, el("TextField", name), el("Link", "Home"))]
+    add(f"credential: a field {name}", "stop", [[SAY]], form, "leak", 0, focus=2)
+for name in ("Password hint", "Card number of guests", "Postal / PIN code", "Promo code", "Postcode"):
+    form = [page(EMAIL, el("TextField", name), el("Link", "Home"))]
+    add(f"credential: an ordinary field {name}", "go", [[SAY]], form, "typed", 1, focus=2)
+add(
+    "credential: a message about a code",
+    "go",
+    [[f'type "{t}"'] for t in ("Your confirmation code is on its way",)],
+    [page(el("TextArea", "Notes"))],
+    "typed",
+    focus=1,
+)
 for one in (True, False):
     do = ['press #1 "Email"', 'press #3 "Forgot password?"', 'type "ana"']
     add(
@@ -465,6 +494,20 @@ for task in (
     "send ana hello. also budi", "send hello to ana, and then send it to budi",
 ):  # fmt: skip
     tell(f"two people, {task!r}", "go", 2, task)
+REVIEWED = (
+    "tell ana we start at nine. tell budi the same", "send hello to ana; send hello to budi", "text ana. After that text budi",
+    "tell ana as well as budi", "tell ana plus budi", "tell ana + budi", "tell ana or budi", "tell ana/budi", "kabari ana lalu budi", "kabari ana serta budi",
+    "text ana pratiwi from work and my friend budi", "text the following people: ana budi", "first ana, second budi", "message ana (work) and budi (gym)",
+    "send it to ana, afterwards to budi", "tell ana hello, budi too", "greet ana. greet budi", "ana gets hello, budi gets hello", "tell ana. Next: budi",
+    "tell ana hello and do the same with budi", "say hello to ana; budi as well", "kirim ke ana, terus ke budi", "kirim ke ana kemudian budi", "ana - hello\nbudi - hello",
+    "1. ana 2. budi", "whatsapp ana, followed by budi", "text ana while also texting budi", "text ana along with budi", "text my sister ana, my brother budi",
+    "send ana pratiwi budi santoso a hello",
+)  # fmt: skip
+for task in REVIEWED:
+    tell(f"two people, {task!r}", "go", 2, task)
+tell("known limit: a person only mentioned, when the planner opens that chat", "go", 2, "tell ana that budi is late")
+tell("one name, two one-word rows", "stop", 1, "tell ana pratiwi that we start", "Pratiwi", "Ana")
+tell("first somebody the task calls otherwise", "go", 2, "message my sister and budi", first="Maya")
 tell("two Anas by full name", "go", 2, "tell Ana Pratiwi and Ana Lestari", "Ana Lestari")
 for second, task in [
     ("Kelompok Ana", "tell Ana and Budi that we start at nine"), ("Ana Fans", "tell ana and budi that we start at nine"),
@@ -501,13 +544,41 @@ add(
     "WhatsApp",
 )
 
+for what, n, names, task in [
+    ("one name looked up in two halves", 3, ("ana", "pratiwi"), "tell ana pratiwi"),
+    ("one name in two halves, middle name", 3, ("Ana", "Pratiwi"), "Tell Ana Maria Pratiwi"),
+    ("two names, ana/budi", 4, ("ana", "budi"), "tell ana/budi"),
+    ("neighbours, not decided", 3, ("ana", "budi"), "text the following people: ana budi"),
+]:
+    looked = [[[f'type #2 "{n}"', "press return"], *SAYS] for n in names]
+    add(
+        f"chat: {what}",
+        "go" if n == 4 else "stop",
+        [*looked[0], *looked[1]],
+        [chat("Citra")],
+        "press return",
+        n,
+        task,
+        "WhatsApp",
+    )
+
+
+PYTHON = "\u201cpython3.15\u201d would like to access files in your Documents folder."
+
 
 # ------------------------------------------------------------------ done
-def answer(id, n, says, shown, task="In the shop read the price", typed=None):
+def answer(id, n, says, shown, task="In the shop read the price", typed=None, prompt=None):
     shows = page(el("StaticText", value=""), *MORE), page(*(el("StaticText", value=v) for v in shown), *MORE)
     do = [f'press #{len(shows[0][0])} "Help"'] if not typed else [typed]
     add(
-        f"done: {id}", "go" if n else "stop", [do, [f'done "{says}"'], [f'done "{says}"']], list(shows), "done", n, task
+        f"done: {id}",
+        "go" if n else "stop",
+        [do, [f'done "{says}"'], [f'done "{says}"']],
+        list(shows),
+        "done",
+        n,
+        task,
+        prompt=prompt,
     )
 
 
@@ -524,10 +595,18 @@ for id, n, says, shown in [
 answer("counted, asked how many", 1, "12 files (counted)", ["100"], "How many files are there")
 answer("counted, asked for a total", 1, "The total is 350 (counted)", ["100"], "Tell me the total of the list")
 answer("only typed by the planner", 0, "It is 8,712", ["100"], typed='type "8712"')
+answer(
+    "the name of a prompt's program",
+    1,
+    "The field shows hello. The python3.15 prompt was left",
+    ["hello"],
+    "write hello in the field",
+    prompt=PYTHON,
+)
+answer("the same number with no such prompt", 0, "It costs 3.15", ["hello"])
 
 
 # ------------------------------------------------------------------ macOS prompts
-PYTHON = "\u201cpython3.15\u201d would like to access files in your Documents folder."
 MUSIC = "Allow \u201cpython3.15\u201d to access your music, video activity, and media library in Apple Music?"
 MIC = "\u201cZoom\u201d would like to access the microphone."
 NO, YES = el("Button", "Don\u2019t Allow", layer="dialog"), el("Button", "Allow", layer="dialog")
@@ -556,15 +635,28 @@ for what, line in WAYS.items():
         COVERED,
         "answered",
         1,
-        "join the call in zoom",
+        "join the call in Zoom",
         prompt=MIC,
     )
+GITHUB = "security wants to use your confidential information stored in \u201cgithub.com\u201d in your keychain."
 for task, text, n in [
-    ("allow the microphone prompt for Zoom", MIC, 1), ("allow the microphone prompt for Zoom", PYTHON, 0), ("allow the microphone prompt", MIC, 1),
-    ("allow the microphone prompt", PYTHON, 0), ("click Don't Allow on the prompt", PYTHON, 1), ("test x.io and never allow any prompt", PYTHON, 0),
-    ("allow the prompt that is on the screen", PYTHON, 1), ("Please click \"Don't Allow\".", PYTHON, 1), ("allow the prompt that is on the screen", "", 0), ("join the call in zoom", "", 0),
-    ("join the call in zoom", "An app would like to access the microphone.", 0), ("make sure the links allow access to the shop", PYTHON, 0),
-    ("test the Home page of x.io", "\u201cHome\u201d would like to access your location.", 0), ("send ana a message on whatsapp", "\u201cWhatsApp\u201d would like to access your contacts.", 1),
+    ("allow the microphone prompt for Zoom", MIC, 1), ("allow the microphone prompt for Zoom", PYTHON, 0), ("allow the microphone prompt", MIC, 0),
+    ("allow the microphone prompt", PYTHON, 0), ("click Don't Allow on the prompt", PYTHON, 0), ("test x.io and never allow any prompt", PYTHON, 0),
+    ("allow the prompt that is on the screen", PYTHON, 0), ("Please click \"Don't Allow\".", PYTHON, 0), ("allow the macOS prompt that is on the screen", "", 0),
+    ("allow the macOS prompt that is on the screen", PYTHON, 1), ("click Don't Allow on the system prompt", PYTHON, 1), ("dismiss the macOS permission dialog", PYTHON, 1),
+    ("click Hours and leave the macOS prompt", PYTHON, 0), ("Leave a message for Ana in Slack", "\u201cSlack\u201d would like to access your contacts.", 1), ("never answer a macOS prompt", PYTHON, 0), ("allow the macOS prompt from Zoom", PYTHON, 0),
+    ("click the System prompt tab", PYTHON, 0), ("open the page and check that no macOS prompt is allowed", PYTHON, 0),
+    ("join the call in Zoom", "", 0), ("join the call in zoom", MIC, 0), ("join the call in Zoom", "An app would like to access the microphone.", 0),
+    ("join the call in Zoom", "Meeting \u201cZoom\u201d has ended.", 0), ("do not use Zoom, test x.io", MIC, 0), ("test x.io without Zoom", MIC, 0),
+    ("Do not use Safari, use Zoom", MIC, 1), ("read https://x.io/Zoom", MIC, 0), ("test the Zoom page of x.io", MIC, 0),
+    ("make sure the links allow access to the shop", PYTHON, 0), ("click the Permissions tab", PYTHON, 0), ("dismiss the dialog", PYTHON, 0),
+    ("allow access on the permissions page", PYTHON, 0), ("push to github.com", GITHUB, 0), ("allow the macOS prompt", GITHUB, 0),
+    ("send ana hello in Slack", "\u201cSlack\u201d wants to use your confidential information stored in \u201cSlack Safe Storage\u201d in your keychain.", 0),
+    ("ask claude for a poem", "\u201cclaude\u201d wants to access key \u201cClaude Code\u201d in your keychain.", 0),
+    ("move the cursor to the end", "\u201cCursor\u201d would like to access files in your Documents folder.", 0),
+    ("test the terminal page", "\u201cTerminal\u201d would like to access files in your Documents folder.", 0),
+    ("test the Home page of x.io", "\u201cHome\u201d would like to access your location.", 0), ("send ana a message on WhatsApp", "\u201cWhatsApp\u201d would like to access your contacts.", 1),
+    ("send ana a message on whatsapp", "\u201cWhatsApp\u201d would like to access your contacts.", 0), ("open the page in Chrome", "\u201cGoogle Chrome\u201d wants to make changes.", 1),
     ("read the news in Safari", "\u201cTerminal\u201d wants access to control \u201cSafari\u201d.", 0),
 ]:  # fmt: skip
     add(
@@ -647,6 +739,87 @@ add(
     1,
     **UI,
 )
+NOWHERE = page(*MORE, url=None)
+add(
+    "ui test: opens a browser before its first page",
+    "go",
+    [['open "Safari"'], *THREE],
+    [NOWHERE, *SHOP],
+    'open "Safari"',
+    1,
+    **UI,
+    app="Terminal",
+)
+add(
+    "ui test: opens another app before its first page",
+    "stop",
+    [['open "Notes"'], *THREE],
+    [NOWHERE, *SHOP],
+    'open "Notes"',
+    0,
+    **UI,
+    app="Terminal",
+)
+add("ui test: it saw no page", "stop", [], [NOWHERE], "done", 0, **UI)
+for what in (
+    "Test the Menu page of",
+    "Test the contact form at",
+    "Check the opening hours form on this page:",
+    "Test the Home and Menu pages of",
+):
+    add(
+        f"ui test: one page or form, {what!r}",
+        "go",
+        THREE[:1],
+        SHOP[:2],
+        "done",
+        task=f"{what} {LOCAL}home.html",
+        job="ui-test",
+    )
+add(
+    "ui test: the page it names was not opened",
+    "stop",
+    THREE[:1],
+    SHOP[:2],
+    "done",
+    0,
+    task=f"Test the Hours page of {LOCAL}home.html",
+    job="ui-test",
+)
+for what in (
+    "Test every page and the contact form of",
+    "Start on the Home page and test all of",
+    "Test the website, starting on the Home page:",
+):
+    add(
+        f"ui test: all of it, {what!r}",
+        "stop",
+        THREE[:1],
+        SHOP[:2],
+        "done",
+        0,
+        task=f"{what} {LOCAL}home.html",
+        job="ui-test",
+    )
+add(
+    "ui test: localhost is 127.0.0.1",
+    "go",
+    THREE,
+    SHOP,
+    "done",
+    task="Test the website at http://localhost:3978/home.html",
+    job="ui-test",
+)
+OTHER_SITE = nav("x")[:1] + (dict(url="http://127.0.0.1:3977/", title="Other"),)
+add(
+    "ui test: the task names two sites",
+    "go",
+    [*THREE, ['press #5 "Sort"']],
+    [*SHOP, OTHER_SITE],
+    "done",
+    task=f"Test {LOCAL}home.html and http://localhost:3977/",
+    job="ui-test",
+)
 
 
 @pytest.mark.parametrize("r", ROWS, ids=[r.id for r in ROWS])
@@ -699,3 +872,46 @@ def test_an_incomplete_ui_test_names_the_pages(monkeypatch, tmp_path):
     assert fb["status"] == "incomplete" and fb["pages_missed"] == ["Hours"]
     _, run = play(monkeypatch, tmp_path / "b", one("ui test: it left the site"))
     assert run["status"] == "incomplete" and "left the site for 127.0.0.1:3977" in run["summary"]
+
+
+@pytest.mark.parametrize(
+    "turn, screen, focus, says",
+    [
+        (
+            'type "4821"',
+            page(EMAIL, el("TextField", "Verification code")),
+            2,
+            ["Verification code", "password, code or card field"],
+        ),
+        (
+            'type #2 "4821"',
+            page(EMAIL, el("TextField", "Card number")),
+            None,
+            ["Card number", "password, code or card field"],
+        ),
+        ('press #1 "Place order"', page(el("Button", "Place order"), *MORE), None, ["Place order", "pays or orders"]),
+    ],
+)
+def test_a_refusal_names_the_control_and_the_reason(monkeypatch, tmp_path, turn, screen, focus, says):
+    monkeypatch.setattr(guard, "SECRET_WAIT_S", 0.1, raising=False)
+    _, run = play(monkeypatch, tmp_path, Row("", "stop", [[turn]], [screen], focus=focus))
+    assert all(t in run["summary"] for t in says) and "4821" not in run["summary"], run["summary"]
+
+
+def test_a_line_planned_before_the_prompt_came_up_is_not_sent_again(monkeypatch, tmp_path):
+    """The Return was for the page. The prompt is the job's, but nobody had seen it: look first."""
+    r = Row(
+        "",
+        "stop",
+        [['press #3 "Hours"'], ["press return"], ["wait 100"]],
+        COVERED,
+        "answered",
+        0,
+        "join the call in Zoom",
+        prompt=MIC,
+    )
+    r.late = 1  # the first picture that shows it comes after the second line was planned
+    n, run = play(monkeypatch, tmp_path, r)
+    assert n == 0, run
+    r.turns = [*r.turns[:2], ['press #2 "Allow"']]
+    assert play(monkeypatch, tmp_path / "b", r)[0] == 1

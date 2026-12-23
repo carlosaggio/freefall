@@ -38,8 +38,8 @@ import Testing
 
     @Test func aLineThatWouldAnswerASystemPromptIsSeen() {
         let page = win(100, Self.chrome, "Report"), ask = win(700, Self.prompt, "", layer: 8, 300, 200, 200, 100, owner: "UserNotificationCenter")
-        func hit(_ ev: [OSEvent], held: [String] = [], node: Int32? = nil, keys: Set<Int32> = [Self.chrome], _ ws: [ScopeWindow]? = nil) -> Int? {
-            DriveScope.answered(by: ev, held: held, node: node, windows: ws ?? [ask, page], keysTo: keys, pointer: (400, 250))?.number
+        func hit(_ ev: [OSEvent], held: [String] = [], node: Int32? = nil, keys: Set<Int32> = [Self.chrome], sure: Bool = false, _ ws: [ScopeWindow]? = nil) -> Int? {
+            DriveScope.answered(by: ev, held: held, node: node, windows: ws ?? [ask, page], keysTo: keys, sure: sure, pointer: (400, 250))?.number
         }
         func click(_ x: Double, _ y: Double) -> [OSEvent] { [OSEvent(.mouseMove, x: x, y: y), OSEvent(.mouseDown, x: x, y: y), OSEvent(.mouseUp, x: x, y: y)] }
         #expect(hit(click(350, 280)) == 700 && hit(click(100, 100)) == nil)
@@ -48,6 +48,12 @@ import Testing
         for key in ["return", "enter", "escape", "esc", "space"] { #expect(hit([OSEvent(.keyDown, key: key)]) == 700, "\(key)") }
         #expect(hit([OSEvent(.keyDown, key: ".", flags: Keys.modifierFlags["cmd"] ?? 0)]) == 700)
         #expect(hit([OSEvent(.unicode, text: "a\n")]) == 700)
+        // The page clearly has the keyboard: they are the page's. The prompt has it: never, whatever else is said.
+        for key in ["return", "escape", "space"] {
+            #expect(hit([OSEvent(.keyDown, key: key)], sure: true) == nil, "\(key)")
+            #expect(hit([OSEvent(.keyDown, key: key)], keys: [Self.chrome, Self.prompt], sure: true) == 700, "\(key)")
+        }
+        #expect(hit([OSEvent(.unicode, text: "a\n")], sure: true) == nil && hit(click(350, 280), sure: true) == 700)
         for key in ["tab", "a", "down"] { #expect(hit([OSEvent(.keyDown, key: key)]) == nil, "\(key)") }
         #expect(hit([OSEvent(.unicode, text: "two words")]) == nil)  // the page has the keyboard
         #expect(hit([OSEvent(.unicode, text: "two words")], keys: [Self.prompt]) == 700 && hit([OSEvent(.keyDown, key: "tab")], keys: [Self.prompt]) == 700)

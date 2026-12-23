@@ -172,14 +172,14 @@ def test_a_changed_text_is_a_new_message(monkeypatch, second, error):
 
 
 def test_after_an_unsure_send_nothing_unlocks_before_a_look():
-    from freefall.skydive.send_once import SendOnce
+    from freefall.skydive.send_once import Chat, SendOnce
 
     for person in (None, "Budi"):
         once, field = SendOnce(), dict(ELS[1])
-        once.person = "Ana"
+        once.opened = Chat("Ana", True)
         once.typed_text("See you Monday", field)
         once.ran(ELS[2], "no acknowledgement")
-        once.person = person or "Ana"
+        once.opened = Chat(person or "Ana", True)
         once.typed_text("See you Friday", field, chat=True)
         assert once.refuses(ELS[2])
         once.looked()

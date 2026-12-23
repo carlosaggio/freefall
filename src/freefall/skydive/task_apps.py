@@ -76,6 +76,12 @@ def same(shown: str | None, wanted: str | None) -> bool:
     return _name(shown) in {_name(n) for n in (wanted, *_bundle_names(wanted))}
 
 
+def host_name(host: str | None) -> str:
+    """One name for one host: without "www.", and this Mac is 127.0.0.1 however it is written."""
+    host = (host or "").casefold().removeprefix("www.")
+    return "127.0.0.1" if host in ("localhost", "::1") else host
+
+
 def same_site(a: str | None, b: str | None) -> bool:
     """Two web addresses of one site: the same host ("www." aside) on the same port. A subdomain is another
     site: mail.google.com is not what a test of google.com asked for."""
@@ -83,7 +89,7 @@ def same_site(a: str | None, b: str | None) -> bool:
     def host(url):
         try:
             u = urlsplit(url or "")
-            return (u.hostname or "").removeprefix("www."), u.port if u.port not in (80, 443) else None
+            return host_name(u.hostname), u.port if u.port not in (80, 443) else None
         except ValueError:
             return "", None
 
