@@ -1265,7 +1265,8 @@ public final class Executor {
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
             // Fork: an app that lives in the menu bar opens its window from its icon there.
-            if wasRunning, pressMenuBarIcon(pid) { observed["menu_bar_icon"] = "pressed" }
+            // One whose windows are all on another desktop or minimised comes back from its Dock icon.
+            if wasRunning, let icon = showWindow(pid, path) { observed["window_from"] = icon.rawValue }
         } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
             // The brain counts this app as the task's own, so say who took the address, also a mail one.
             observed["opened_app"] = appName(app)
@@ -1274,7 +1275,7 @@ public final class Executor {
     }
 
     /// Replaceable in tests.
-    var pressMenuBarIcon: (pid_t) -> Bool = { MenuBarIcon.openIfWindowless($0) }
+    var showWindow: (pid_t, String) -> AppIcon.Place? = { AppIcon.showWindow($0, bundle: $1) }
 
     /// What the frames will call the app at `url`. Replaceable in tests.
     var appName: (URL) -> String = { url in

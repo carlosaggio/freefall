@@ -3887,13 +3887,15 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
-        from ..skydive.done_check import nothing_done
+        from ..skydive.done_check import handed_back, nothing_done
 
         if result.status == "done" and self.sends.unsent:
             # Fork: a second message was refused (skydive/send_once.py): not done, whatever the planner says.
             result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
         if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
             result.status, result.error = "unverified", left
+        if result.status == "done" and self.ui_test is None and self._drive() and handed_back(result.summary):
+            result.status = "asked"  # Fork: what it did not do is no "completed"
         if result.status == "done" and self.ui_test is not None:
             if left := self.ui_test.incomplete():
                 result.status, result.error = "unverified", left

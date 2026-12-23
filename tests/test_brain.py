@@ -387,6 +387,23 @@ def test_a_step_handed_to_the_user_is_done_by_the_planner():
     assert result.status == "asked" and result.turns == 7
 
 
+def test_a_done_that_hands_the_job_back_is_a_question():
+    from freefall.skydive.done_check import handed_back
+
+    for text in ("I couldn't verify the price because the test shop wasn't visible. Please share its URL or bring its window to the front.",
+                 "The form isn\u2019t visible. Could you open it?", "I was unable to find the file, please tell me its name"):
+        assert handed_back(text), text
+    for text in ("Sent the reply: \"I can't come, please send the notes\"", "The page says members cannot enter", "Saved the note. Please check it",
+                 "The cheapest is $9.75; the red one is not shown", 'Set the title to "Please open me"'):
+        assert not handed_back(text), text
+    says = "I couldn't read the price because the shop wasn't visible. Please share its URL."
+    brain, *_ = make(["click 10 10\n", f'done "{says}"\n'], max_turns=4, decider=FakeDecider({"risk": 0, "step_done": 0.95}),
+                     dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("press the shop and read the price"))
+    assert (result.status, result.summary) == ("asked", says)
+
+
 def _live(script, decider=None, **cfg):
     return make(
         script,
