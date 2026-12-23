@@ -66,7 +66,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// Where the frame comes from.
     public enum Scope: Equatable, Sendable {
         case screen(front: pid_t?)  // the whole display; `front` is the app the scan covers
-        case window(front: pid_t?, plan: DrivePlan)  // Drive: of that app only what the plan shows
+        case window(front: pid_t?, plan: DrivePlan, live: Set<Int>)  // Drive: of that app only what the plan shows and the filter holds
         case app(pid_t)  // Private mode: the shared app only
     }
 
@@ -91,7 +91,7 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private let lock = NSLock()
     /// The last scan: its app, when, and the password fields found.
-    private var last: (pid: pid_t, at: Double, found: Scan)?
+    private var last: (pid: pid_t, at: Double, found: Scan, titles: [Int: String])?
     private var scanning = false
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
@@ -114,7 +114,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
         let pid: pid_t?
         switch scope {
-        case .screen(let front), .window(let front, _): pid = front
+        case .screen(let front), .window(let front, _, _): pid = front
         case .app(let p): pid = p
         }
         // A page that would not say where its focus is: only once a check of
@@ -123,15 +123,18 @@ public final class SecureFieldMask: @unchecked Sendable {
         out += inPage
         guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
         lock.lock()
-        let known = last?.pid == pid ? last?.found : nil
+        let (known, then) = last?.pid == pid ? (last?.found, last?.titles ?? [:]) : (nil, [:])
         let due = !scanning && (last?.pid != pid || now() - (last?.at ?? 0) >= ttl)
         if due { scanning = true }
         lock.unlock()
+        var plan: DrivePlan?, live: Set<Int> = []
+        if case .window(_, let shown, let held) = scope { (plan, live) = (shown, held) }
         if due {
+            let titles = plan?.titles ?? [:]
             let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
-                last = (pid, now(), found)
+                last = (pid, now(), found, titles)
                 scanning = false
                 let first = found.capped && cappedLogged.insert(pid).inserted
                 lock.unlock()
@@ -154,11 +157,9 @@ public final class SecureFieldMask: @unchecked Sendable {
         if let pageHold { return .hold(pageHold) }
         guard let known else { return .mask(out) }
         // The scan covers all windows of the app; those behind the shown one are not in Drive's picture.
-        var plan: DrivePlan?
-        if case .window(_, let shown) = scope { plan = shown }
         for (i, f) in known.rects.enumerated() {
             let owner = i < known.owners.count ? known.owners[i] : nil
-            if plan?.hides((Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)), in: owner) != true { out.append(f) }
+            if plan?.hides((Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)), in: owner, live: live, then: then) != true { out.append(f) }
         }
         return .mask(out)
     }
@@ -326,7 +327,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         var app: AXRead<E>
         var fallback = false
         switch scope {
-        case .screen(let front), .window(let front, _):
+        case .screen(let front), .window(let front, _, _):
             app = ax.focusedApp()
             if case .failed(.cannotComplete) = app, let front, ax.frontOnTop(front) {
                 app = .value(ax.app(front))
@@ -736,7 +737,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     static func probeFocused(_ scope: Scope) -> FocusedField {
         prober.run(limit: focusWait) {
             switch scope {
-            case .screen(let front), .window(let front, _): if let front { enableManualAccessibility(pid: front) }
+            case .screen(let front), .window(let front, _, _): if let front { enableManualAccessibility(pid: front) }
             case .app(let pid): enableManualAccessibility(pid: pid)
             }
             return focusedField(scope, liveAX)

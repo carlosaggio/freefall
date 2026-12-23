@@ -207,25 +207,36 @@ import Testing
         func plan(_ windows: [ScopeWindow]) -> DrivePlan {
             DriveScope.plan(windows: windows, front: 10, own: 1, focus: at("Bakery"), isBrowser: true, menuWidth: nil)
         }
+        /// By default the filter holds what is shown, and no title changed since the scan.
+        func hides(_ p: DrivePlan, _ owner: ScopeFocus?, _ field: (x: Double, y: Double, w: Double, h: Double), live: Set<Int>? = nil,
+                   then: [Int: String]? = nil) -> Bool {
+            p.hides(field, in: owner, live: live ?? p.numbers, then: then ?? p.titles)
+        }
         let p = plan([w(1, "Bakery"), w(2, "Login"), w(3, "Mail", x: 40), w(4, "Login", pid: 20, x: 80)])
         #expect(p.numbers == [1] && p.behind.map(\.number) == [2, 3])
-        #expect(p.hides(field, in: at("Login")) && p.hides(field, in: at("Mail", x: 40)))
-        #expect(p.hides(field, in: at("Login - Google Chrome")))  // accessibility adds the app's name
+        #expect(hides(p, at("Login"), field) && hides(p, at("Mail", x: 40), field))
+        #expect(hides(p, at("Login - Google Chrome"), field))  // accessibility adds the app's name
         // The window shown, by its own title or by one that may be its own.
-        #expect(!p.hides(field, in: at("Bakery")) && !p.hides(field, in: at("Bakery - Google Chrome")) && !p.hides(field, in: at("")))
+        #expect(!hides(p, at("Bakery"), field) && !hides(p, at("Bakery - Google Chrome"), field) && !hides(p, at(""), field))
         // Nobody knows whose it is: the mask stays.
-        #expect(!p.hides(field, in: nil) && !p.hides(field, in: at("Sign in")) && !p.hides(field, in: at("Login", h: 500)))
-        #expect(!p.hides(field, in: at("Login", x: 80)))  // another process's window says nothing
+        #expect(!hides(p, nil, field) && !hides(p, at("Sign in"), field) && !hides(p, at("Login", h: 500), field))
+        #expect(!hides(p, at("Login", x: 80), field))  // another process's window says nothing
         // Two windows no one can tell apart.
-        #expect(!plan([w(1, "Bakery"), w(2, "Bakery")]).hides(field, in: at("Bakery")))
+        #expect(!hides(plan([w(1, "Bakery"), w(2, "Bakery")]), at("Bakery"), field))
         // The shown one was just dragged off another with the same title: the scan still has its old place.
-        #expect(!plan([w(1, "Bakery", x: 0), w(2, "Shop", x: 300), w(3, "Bakery", x: 300)]).hides(field, in: at("Bakery", x: 300)))
+        #expect(!hides(plan([w(1, "Bakery", x: 0), w(2, "Shop", x: 300), w(3, "Bakery", x: 300)]), at("Bakery", x: 300), field))
         // A macOS prompt lies over the whole field; over a part of it the rest still shows.
         let prompt = w(9, "", pid: 30, h: 400, layer: 8, owner: "UserNotificationCenter")
-        #expect(plan([prompt, w(1, "Bakery")]).hides(field, in: at("Bakery")))
-        #expect(!plan([prompt, w(1, "Bakery")]).hides((x: 100.0, y: 390.0, w: 200.0, h: 30.0), in: at("Bakery")))
-        #expect(!plan([w(1, "Bakery"), prompt]).hides(field, in: at("Bakery")))  // behind the page
+        #expect(hides(plan([prompt, w(1, "Bakery")]), at("Bakery"), field))
+        #expect(!hides(plan([prompt, w(1, "Bakery")]), at("Bakery"), (x: 100.0, y: 390.0, w: 200.0, h: 30.0)))
+        #expect(!hides(plan([w(1, "Bakery"), prompt]), at("Bakery"), field))  // behind the page
         // Another program's window over the field is not in the picture, and hides nothing.
-        #expect(!plan([w(8, "Notes", pid: 40), w(1, "Bakery")]).hides(field, in: at("Bakery")))
+        #expect(!hides(plan([w(8, "Notes", pid: 40), w(1, "Bakery")]), at("Bakery"), field))
+        // The filter does not hold the prompt yet, or still holds the window behind.
+        #expect(!hides(plan([prompt, w(1, "Bakery")]), at("Bakery"), field, live: [1]))
+        #expect(!hides(p, at("Login"), field, live: [1, 2]))
+        // The shown window was called Login when the field was found, or is new since: it may be the field's own.
+        #expect(!hides(p, at("Login"), field, then: [1: "Login", 2: "Login", 3: "Mail"]))
+        #expect(!hides(p, at("Login"), field, then: [2: "Login", 3: "Mail"]))
     }
 }

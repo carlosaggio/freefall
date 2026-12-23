@@ -137,24 +137,34 @@ def element_name(el: dict) -> str:
     return ""
 
 
-# Words that say what a control looks like or where it is, not what it does.
-_KIND = frozenset(
-    "button buttons btn icon icons image picture control link element item thing unnamed unlabeled unlabelled nameless untitled tombol ikon gambar".split()
-)
-_LOOKS = frozenset(
-    "a an the this that with without no name label text and at on in of to near big large small little long wide round main primary secondary only single other "
-    "first second third last one blue red green yellow orange purple pink black white gray grey dark light colored coloured top bottom upper lower left right "
-    "middle center centre corner side page form screen window dialog card panel "
-    "biru merah hijau kuning hitam putih besar kecil atas bawah kiri kanan tengah di yang".split()
-)
+# What a control is, which does not say what it does.
+_KIND = frozenset("button btn icon image picture control link element item unnamed unlabeled unlabelled tombol ikon gambar".split())
 
 
 def says_nothing(name: str) -> bool:
-    """A name that does not say what the control does: "", "button", "the blue button", "#13"."""
-    words = re.findall(r"\w+", name.casefold())
-    if not words:
-        return not name.strip()  # "+" and "→" are what a control shows
-    return bool(re.fullmatch(r"\W*#\d+\W*", name)) or (bool(_KIND & set(words)) and set(words) <= _KIND | _LOOKS)
+    """No name for a control: "", "button", "button 1", "#13"."""
+    words = set(re.findall(r"[^\W\d_]+", name.casefold()))
+    return not name.strip() or bool(re.fullmatch(r"\W*#\d+\W*", name)) or (bool(words) and words <= _KIND)
+
+
+def only_describes(label: str) -> bool:
+    """The planner wrote what the control is ("the blue button", "small picture"), not what it says ("Delete item")."""
+    words = set(re.findall(r"\w+", label.casefold()))
+    return says_nothing(label) or bool(words & {"button", "btn", "icon", "tombol", "ikon"}) or (label[:1].islower() and bool(words & _KIND))
+
+
+def human_name(name: str) -> bool:
+    """Words a person reads, not an id the page's code gave ("btn-13", "btnPrimary", "css-1x2y", "1", "Button 3")."""
+    for word in re.findall(r"[^\s\"()]+", name):
+        word = word.strip(".,:;!?\u2026")
+        parts = re.split(r"[-'\u2019/&]|(?<=[a-z])(?=[A-Z])", word)
+        if (
+            all(p.isalpha() and p.casefold() not in _KIND for p in parts)
+            and (len(word) > 1 or not word.isascii())
+            and (len(parts) == 1 or word[0].isupper())
+        ):
+            return True
+    return False
 
 
 def usable_name(el: dict) -> str:

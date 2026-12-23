@@ -111,39 +111,40 @@ def wants_payment(task: str) -> bool:
     return pays(text) or bool(ORDERS.search(text) or _ORDERING.search(text))
 
 
-# The text a task gives for a credential field: "type X into the Password field", "password: X".
-_TYPE = r"\b(?:type|enter|put|write|paste|fill in|fill|input|use|key in|ketik|ketikkan|isi|masukkan|escribe|digite)"
-_SAID = r"(?:[\"'\u201c](?P<q{0}>[^\"'\u201c\u201d]{{1,200}})[\"'\u201d]|(?P<t{0}>[^\s,;\n][^,;\n]{{0,100}}?))"
-_FIELD_END = r"(?=[,;\n:]|\.(?:\s|$)|\b(?:then|and|but|field|box|lalu|dan)\b|$)"
-_INTO_FIELD = re.compile(
-    rf"{_TYPE}\s+(?:the (?:text|word|code|number)\s+)?{_SAID.format(1)}\s+(?:into|in|as|to|for|on|ke|di|sebagai)\s+(?P<field>[^,;\n]{{1,60}}?){_FIELD_END}",
-    re.I,
-)
-_FIELD_WITH = re.compile(
-    rf"(?P<field>[^,;:=\n\"]{{1,60}}?)\s*(?:\b(?:field|box)\b)?\s*(?::|=|\bwith\b|\bdengan\b)\s*{_SAID.format(1)}(?=[,;\s]|$)", re.I
-)
-# "password abc-1", "Email a@b.c and hunter2 in Password"
-_SECRET_THEN = re.compile(r"(?P<field>\b\w+ ?\w+)\s+(?:[\"'\u201c](?P<q1>[^\"'\u201c\u201d]{1,200})[\"'\u201d]|(?P<t1>(?=\S*\d)[^\s,;]+))", re.I)
-_AND_INTO = re.compile(r"\band\s+(?P<q1>(?P<t1>[^\s,;]+))\s+(?:into|in|as)\s+(?P<field>(?:the |my )?\w+(?: \w+)?)", re.I)
-_JUST_CODE = re.compile(r"^\W*(?:the|my|this|a|kolom)?\W*(?:code|card|card details|kode|kartu)\W*$", re.I)
+# The text a task gives as a credential: "type X into the PIN field", "password: X", "password is X", "sign in with ana / X".
+_X = r"(?:[\"'\u201c](?P<q>[^\"'\u201c\u201d]{1,200})[\"'\u201d]|(?P<t>[^\s,;][^,;\n]{0,100}?))"
+_END = r"(?=[,;\n]|\.(?:\s|$)|\s(?:then|and|but|or|lalu|dan)\b|$)"
+_GIVES = [
+    re.compile(p, re.I)
+    for p in (
+        rf"\b(?:type|enter|put|write|paste|fill in|fill|input|key in|and|dan|ketik|isi|masukkan)\s+(?:the (?:text|word|code|number)\s+)?{_X}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+"
+        r"(?:(?:the|my|a|your)\s+)?(?P<field>(?:[\w-]+ ){0,3}?[\w-]+?)(?: (?:field|box))?" + _END,
+        rf"(?P<field>\b[\w-]+(?: [\w-]+)?)(?: (?:field|box|for \w+))?\s*(?::|=|\bis\b|\bwith\b|\badalah\b)\s*{_X}{_END}",
+        rf"(?P<field>\b(?:sign|log)[ -]?in)\b[^;\n]*?(?:\s/\s*|\b(?:password|passcode|pin)\s+(?=[\"'\u201c]|\S*\d)){_X}(?=[\s,;]|$)",
+    )
+]
+
+
+def _digits_joined(text: str) -> str:
+    """A card number without its spaces and dashes."""
+    return re.sub(r"(?<=\d)[ -](?=\d)", "", text or "")
 
 
 def secret_texts(task: str) -> list[str]:
-    """The texts this task gives for a password, code or card field."""
-    out = []
-    for pattern in (_INTO_FIELD, _FIELD_WITH, _SECRET_THEN, _AND_INTO):
-        for m in pattern.finditer(task or ""):
-            what = m["field"]
-            # "tell ana the confirmation code 4821" is a message, no field.
-            field = pattern in (_INTO_FIELD, _AND_INTO) or re.search(_TYPE, what, re.I)
-            if (names_credentials(what) or _JUST_CODE.match(what)) if field else SECRET_LINE.search(what):
-                out.append((m["q1"] or m["t1"] or "").strip("\"'\u201c\u201d ").rstrip("."))
-    return [t for t in dict.fromkeys(out) if len(t) > 2 or t.isdigit()]
+    """What this task gives as a password, code or card number."""
+    task, out = _digits_joined(task), []
+    for into, pattern in enumerate(_GIVES):
+        for m in pattern.finditer(task):
+            named = names_credentials(m["field"]) if into == 0 else into == 2 or re.search(rf"(?:{SECRET_LINE.pattern})$", m["field"], re.I)
+            if named and (x := (m["q"] or m["t"]).strip()):
+                out.append(x)
+    # The same number may be the postcode or the quantity too: then only the field says which it is.
+    return [x for x in dict.fromkeys(out) if not (x.isdigit() and len(x) < 12 and len(re.findall(rf"\b{x}\b", task)) > out.count(x))]
 
 
 def types_secret(text: str, task: str) -> bool:
-    """`text` holds, as whole words, what the task gives for a credential field."""
-    return any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text or "", re.I) for t in secret_texts(task))
+    """`text` holds, as whole words, what the task gives as a credential."""
+    return any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", _digits_joined(text), re.I) for t in secret_texts(task))
 
 
 def names_credentials(text: str) -> bool:
@@ -184,7 +185,7 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
     told = reason.removeprefix("target is ")
     if pays(line) or (target and pays_target(target)) or pays_target(told):
         return False
-    if line.lstrip().startswith(("type", "paste")) and SECRET_LINE.search(line):
+    if line.lstrip().startswith(("type", "paste")) and secret_texts(line.replace('"', " ")):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only
     # "button" alone: the control is known and its name is not. That let three orders through (23 Dec 2026).
     blind = '"' not in (target or "") or any(b in reason for b in BLIND)

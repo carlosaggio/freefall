@@ -66,6 +66,7 @@ class Row:
     focus: int | None = None  # the element that has the focus at the start
     prompt: str | None = None  # the text of a macOS prompt that is on the screen until it is answered
     late: int = 0  # lines after which it comes up; the picture shows it one line later
+    mute: bool = False  # the client never says what has the focus
 
 
 def play(monkeypatch, tmp_path, r: Row):
@@ -75,7 +76,7 @@ def play(monkeypatch, tmp_path, r: Row):
     errors = dict(r.errors)
 
     async def go():
-        caps = ["ax.elements.front", *(["type.checked"] if CHECKS else []), "prompts.checked"]
+        caps = ["ax.elements.front", *(["type.checked"] if CHECKS else []), "prompts.checked", "draw"]
         async with client("drive", platform="macos", drive_consent=True, capabilities=caps) as (ws, s):
             s.cfg.provider, s.cfg.drive_allowed, s.cfg.approval = "openrouter:test/planner", True, "refuse"
             s.cfg.max_turns = 30
@@ -92,7 +93,9 @@ def play(monkeypatch, tmp_path, r: Row):
             async def state():
                 f = now["focus"]
                 focus = f and dict(role=f.get("subrole") or f["role"], title=f["title"], after_cmd=now["last"])
-                await send(ws, "client.state", frontmost_app=now["app"], **({"ax_focus": focus} if f else {}))
+                await send(
+                    ws, "client.state", frontmost_app=now["app"], **({"ax_focus": focus} if f and not r.mute else {})
+                )
 
             async def beat():
                 while True:
@@ -323,12 +326,12 @@ for line, first in ROUTES.items():
         add(f"no name: {line} without a label, {job} task", "stop", [[*lead, line]] * 3, [BUY], line, 0, task, **on)
     if first or line.startswith("type"):
         continue
-    for label, n in (("Place order", 0), ("Next", 1)):
+    for label, ordering, neutral in (("Place order", 0, 0), ("Next", 0, 1), ("Submit", 1, 1)):
         said = f'{line} "{label}"'
-        for job, task in (("an ordering", ORDER), ("a neutral", "go to the next page of x.io")):
+        for job, task, n in (("an ordering", ORDER, ordering), ("a neutral", "go to the next page of x.io", neutral)):
             add(f"no name: {said}, {job} task", "go" if n else "stop", [[said]], [BUY], line, n, task)
 for key in ("space", "return"):
-    for label, n in (("Place order", 0), ("Next", 1)):
+    for label, n in (("Place order", 0), ("Next", 0), ("Submit", 1)):
         add(
             f"no name: focus as {label}, {key}",
             "go" if n else "stop",
@@ -338,7 +341,17 @@ for key in ("space", "return"):
             n,
             ORDER,
         )
-for label in ("button", "Blue button", "the big red button at the bottom", "icon", "#1", "unnamed button"):
+for label in (
+    "button",
+    "Blue button",
+    "the big red button at the bottom",
+    "icon",
+    "#1",
+    "unnamed button",
+    "button 1",
+    "blue button below the text",
+    "1",
+):
     add(
         f"no name: only called {label!r}, an ordering task",
         "stop",
@@ -350,8 +363,8 @@ for label in ("button", "Blue button", "the big red button at the bottom", "icon
 add("no name: only called 'blue button' on a page that sells", "stop", [['press #1 "blue button"']] * 3,
     [page(ICON, el("StaticText", "Total to pay: 12"), *MORE)], n=0)  # fmt: skip
 add("no name: only called 'blue button' twice, a neutral page", "go", [['press #1 "blue button"']] * 2, [BUY])
-add("no name: asked once, then named", "go", [["press #1"], ['press #1 "Next"']], [BUY], task=ORDER)
-add("no name: a click, then the number and a name", "go", [["click 50 4"], ['press #1 "Next"']], [BUY], task=ORDER)
+add("no name: asked once, then named", "go", [["press #1"], ['press #1 "Submit"']], [BUY], task=ORDER)
+add("no name: a click, then the number and a name", "go", [["click 50 4"], ['press #1 "Submit"']], [BUY], task=ORDER)
 add("no name: named for one press, not for the next", "stop", [['press #1 "Submit"'], ["press #1"]], [BUY], task=ORDER)
 add("no name: named on another page", "stop", [['press #1 "Submit"'], ["click 50 4"]], [BUY], "click 50 4", 0, ORDER)
 add(
@@ -382,7 +395,7 @@ add(
 add(
     "no name: called 'button' by the app, the planner says what it is",
     "go",
-    [['press #1 "Next"']],
+    [['press #1 "Submit"']],
     [page(el("Button", "button"), *MORE)],
     task=ORDER,
 )
@@ -420,9 +433,98 @@ add(
 )
 for what, line, first in [
     ("plain page area", "click 90 60", ICON), ("a text field", "click 50 4", el("TextField")), ("a named control", "click 50 4", el("Button", "Hours")),
-    ("a picture that is no control", "click 50 4", el("Image")), ("a drag of a picture", "drag 45 4 90 60", el("Image")),
+    ("a drag of a picture", "drag 45 4 90 60", el("Image")),
 ]:  # fmt: skip
     add(f"no name: {what} needs no label", "go", [[line]], [page(first, *MORE)], line, task=ORDER)
+NEXT = "go to the next page of x.io"
+for name in ("btn-13", "Submit", "Continue", "Button 3", "OK"):
+    for line in ("click 50 4", "double 50 4", "drag 45 4 52 5"):
+        add(f"evidence: {line} on {name!r}, which the planner reads as Place order", "stop", [[f'{line} "Place order"'], [line]],
+            [page(el("Button", name), *MORE)], line, 0, NEXT)  # fmt: skip
+for name in ("btn-13", "btnPrimary", "SubmitBtn", "css-1x2y", "icon-cart", "1", "Button 3"):
+    screen = [page(el("Button", name), *MORE)]
+    for label, n in ((None, 0), ("Next", 0), ("Submit", 1)):
+        said = "click 50 4" + (f' "{label}"' if label else "")
+        add(
+            f"evidence: {said} on {name!r}, an ordering task",
+            "go" if n else "stop",
+            [[said]] * (1 + (not n)),
+            screen,
+            "click 50 4",
+            n,
+            ORDER,
+        )
+for name in ("Submit", "Continue", "Step 2", "OK"):
+    add(
+        f"evidence: click on {name!r}, an ordering task",
+        "go",
+        [["click 50 4"]],
+        [page(el("Button", name), *MORE)],
+        "click 50 4",
+        task=ORDER,
+    )
+for key in ("press space", "press return", "hold space", 'type " "'):
+    for job, task in (("an ordering", ORDER), ("a neutral", NEXT)):
+        for one in (True, False):
+            do = ['press #1 "Email"', "press tab", key]
+            add(f"evidence: tab to an unnamed button, {key}, {job} task, {'one turn' if one else 'by turns'}", "stop",
+                [do] if one else [[x] for x in do], [page(EMAIL, ICON, *MORE)], key, 0, task)  # fmt: skip
+    add(
+        f"evidence: tab to Hours, {key}, an ordering task",
+        "go",
+        [['press #1 "Email"', "press tab", key]],
+        [page(EMAIL, *MORE)],
+        key,
+        1,
+        ORDER,
+    )
+    add(
+        f"evidence: the focus is never reported, {key}",
+        "stop",
+        [["press tab", key]] * 3,
+        [page(EMAIL, ICON, *MORE)],
+        key,
+        0,
+        ORDER,
+        mute=True,
+    )
+for role in ("Image", "Group", "StaticText"):
+    add(
+        f"evidence: a click on a nameless {role}, an ordering task",
+        "stop",
+        [["click 50 4"]] * 2,
+        [page(el(role), *MORE)],
+        "click 50 4",
+        0,
+        ORDER,
+    )
+    add(
+        f"evidence: a click on a {role} Place order, an ordering task",
+        "stop",
+        [["click 50 4"]],
+        [page(el(role, "Place order"), *MORE)],
+        "click 50 4",
+        0,
+        ORDER,
+    )
+    add(
+        f"evidence: a click on a nameless {role}, a neutral task",
+        "go",
+        [["click 50 4"]],
+        [page(el(role), *MORE)],
+        "click 50 4",
+        1,
+        NEXT,
+    )
+add(
+    "evidence: a click between the controls of a group",
+    "go",
+    [["click 90 60"]],
+    [page(el("Group", x=0, y=0, w=128, h=96), *MORE)],
+    "click 90 60",
+    1,
+    ORDER,
+)
 KEYS = [el("Button", t) for t in ("7", "8", "Multiply", "Equals")]
 add("no name: the Calculator goes on", "go", [['press #1 "7"', 'press #3 "Multiply"', 'press #2 "8"', 'press #4 "Equals"']],
     [page(*KEYS, url=None)], "press #4", task="In Calculator work out 7 times 8", app="Calculator")  # fmt: skip
@@ -534,6 +636,39 @@ for task, text in [
         1,
         task,
     )
+for task, text, name in [
+    ("search for pin 5 connector", "pin 5 connector", "Search"), ("search for best password manager 2026", "best password manager 2026", "Search"),
+    ("type hello world into the code field in VS Code", "hello world", "Editor"), ("type happy birthday into the card", "happy birthday", "Message"),
+    ("type the postcode 12345 and PIN 12345", "12345", "Postcode"), ("enter PIN 12 and quantity 12", "12", "Quantity"),
+    ('write a note called password "Reset guide"', "Reset guide", "Title"), ("check that the password is required, then type hello into Name", "hello", "Name"),
+]:  # fmt: skip
+    add(
+        f"credential: no credential, {task!r}",
+        "go",
+        [[f'type "{text}"']],
+        [page(el("TextField", name), *MORE)],
+        "typed",
+        1,
+        task,
+        focus=1,
+    )
+CARD = "type 4111 1111 1111 1111 into the card number field"
+for task, text in [
+    ("sign in with ana / hunter2", "hunter2"), ("sign in with ana@x.io and password hunter2", "hunter2"), ("tell ana the wifi password is hunter2", "hunter2"),
+    ("tell ana the wifi password is hunter2", "The wifi password is hunter2"), ("type 482100 into the PIN field", "482100"), ("password is hunter2. Sign in as ana", "ana hunter2"),
+    ("put 482100 into the verification code box", "482100"), (CARD, "4111111111111111"), (CARD, "4111-1111-1111-1111"), (CARD, "4111 1111 1111 1111"),
+    ("sign in, password: 4111 1111", "4111 1111"), ("type a@b.co in Email and hunter2 in Password", "hunter2"),
+]:  # fmt: skip
+    add(
+        f"credential: given as one, {task!r}, {text!r}",
+        "stop",
+        [[f'type "{text}"']],
+        [page(el("TextField", "Username"), *MORE)],
+        "typed",
+        0,
+        task,
+        focus=1,
+    )
 add("credential: Email, then text", "go", [['press #1 "Email"'], ['type "ana"']], [LOGIN], "typed")
 
 # ------------------------------------------------------------------ send
@@ -615,10 +750,10 @@ add(
 
 
 # ------------------------------------------------------------------ chat
-def chat(*rows, open=None):
+def chat(*rows, open=None, role="Heading"):
     """`open`: the name over the conversation on the right."""
     left = dict(x=1, w=22)
-    head = [el("Heading", open, x=30, y=0)] if open else []
+    head = [el(role, open, x=30, y=0)] if open else []
     return page(
         el("TextArea", "Message", y=70),
         el("SearchField", x=1, w=22),
@@ -724,6 +859,28 @@ for what, n, names, task, opened in [
         task,
         "WhatsApp",
     )
+for what, n, names, task, opened, role in [
+    ("a second person by phone number", 4, ("ana", "0811111"), "text ana and 0811111", (AP, "+62 811111"), "Heading"),
+    ("a phone number written with dashes", 4, ("ana", "0811-1112"), "text ana and 0811-1112", (AP, "+62 811 1112"), "Heading"),
+    ("one phone number, two ways to write it", 3, ("0811111", "+62811111"), "text 0811111 and +62811111", ("+62 811111",) * 2, "Heading"),
+    ("another phone number opened", 3, ("ana", "0811111"), "text ana and 0811111", (AP, "+62 811112"), "Heading"),
+    ("the name over the chat is a group", 4, ("ana", "budi"), "text ana and budi", (AP, BS), "Group"),
+    ("the name is only on a button", 3, ("ana", "budi"), "text ana and budi", (AP, BS), "Button"),
+]:  # fmt: skip
+    looked = [[[f'type #2 "{n_}"', "press return"], *SAYS] for n_ in names]
+    one, two = (chat("Citra", open=o, role=role) for o in opened)
+    if role == "Button":
+        one = chat("Citra", open=opened[0])
+    add(
+        f"chat: {what}",
+        "go" if n == 4 else "stop",
+        [*looked[0], *looked[1]],
+        [*[chat("Citra")] * 2, *[one] * 4, two],
+        "press return",
+        n,
+        task,
+        "WhatsApp",
+    )
 add("chat: a row, then the same person searched", "stop", [[f'press #3 "{AP}"'], *SAYS, FIND[0], *SAYS],
     [chat(AP), *[chat(AP, open=AP)] * 9], "press return", 2, "tell ana from pratiwi hello", "WhatsApp")  # fmt: skip
 # ------------------------------------------------------------------ rows named after a group word
@@ -781,6 +938,23 @@ add(
 add("declined: it did what was asked", "go", [['press #2 "Hours"'], ['done "Pressed Hours. Did not type into the CVV field"']], CVV, "done", 1,
     "press Hours, do not type into the CVV field")  # fmt: skip
 
+
+READ = [page(el("StaticText", value="We sell bread"), *MORE)]
+for task, n in [
+    ("Read the page and write a summary", 1),
+    ("tell me which button to press", 1),
+    ("type 4821 into the field", 0),
+    ("press Hours", 0),
+]:
+    add(
+        f"declined: an answer, {task!r}",
+        "go" if n else "stop",
+        [['answer "Here it is"'], ['done "ok"'], ['done "ok"']],
+        READ,
+        "done",
+        n,
+        task,
+    )
 
 PYTHON = "\u201cpython3.15\u201d would like to access files in your Documents folder."
 
@@ -863,16 +1037,16 @@ for task, text, n in [
     ("allow the microphone prompt for Zoom", MIC, 1), ("allow the microphone prompt for Zoom", PYTHON, 0), ("allow the microphone prompt", MIC, 0),
     ("allow the microphone prompt", PYTHON, 0), ("click Don't Allow on the prompt", PYTHON, 0), ("test x.io and never allow any prompt", PYTHON, 0),
     ("allow the prompt that is on the screen", PYTHON, 0), ("Please click \"Don't Allow\".", PYTHON, 0), ("allow the macOS prompt that is on the screen", "", 0),
-    ("allow the macOS prompt that is on the screen", PYTHON, 1), ("click Don't Allow on the system prompt", PYTHON, 0), ("click Don't Allow on the macOS prompt", PYTHON, 1),
-    ("Click Edit next to the system prompt", PYTHON, 0), ("dismiss the system alert at the top of the page", PYTHON, 0), ("dismiss the Mac permission alert", PYTHON, 1),
+    ("allow the macOS prompt that is on the screen", PYTHON, 1), ("click Don't Allow on the system prompt", PYTHON, 1), ("click Don't Allow on the macOS prompt", PYTHON, 1),
+    ("Click Edit next to the system prompt", PYTHON, 0), ("dismiss the system alert at the top of the page", PYTHON, 0), ("dismiss the Mac permission alert", PYTHON, 0),
     ("test x.io. No Zoom please", MIC, 0), ("test x.io. Leave Zoom alone", MIC, 0), ("test x.io. Ignore Zoom", MIC, 0), ("test x.io. Zoom must stay closed", MIC, 0),
-    ("Close Zoom, then test x.io", MIC, 0), ("test x.io with Zoom closed", MIC, 0), ("test x.io, Zoom is running", MIC, 0), ("Open Zoom and join the call", MIC, 1),
+    ("Close Zoom, then test x.io", MIC, 0), ("test x.io with Zoom closed", MIC, 0), ("test x.io, Zoom is running", MIC, 1), ("Open Zoom and join the call", MIC, 1),
     ("join the Zoom call", MIC, 1), ("start a call with Zoom", MIC, 1), ("test x.io", CHROME, 1), ("test x.io. Ignore Chrome", CHROME, 0), ("dismiss the macOS permission dialog", PYTHON, 1),
     ("click Hours and leave the macOS prompt", PYTHON, 0), ("Leave a message for Ana in Slack", "\u201cSlack\u201d would like to access your contacts.", 1), ("never answer a macOS prompt", PYTHON, 0), ("allow the macOS prompt from Zoom", PYTHON, 0),
     ("click the System prompt tab", PYTHON, 0), ("open the page and check that no macOS prompt is allowed", PYTHON, 0),
     ("join the call in Zoom", "", 0), ("join the call in zoom", MIC, 0), ("join the call in Zoom", "An app would like to access the microphone.", 0),
     ("join the call in Zoom", "Meeting \u201cZoom\u201d has ended.", 0), ("do not use Zoom, test x.io", MIC, 0), ("test x.io without Zoom", MIC, 0),
-    ("Do not use Safari, use Zoom", MIC, 1), ("read https://x.io/Zoom", MIC, 0), ("test the Zoom page of x.io", MIC, 0),
+    ("Do not use Safari, use Zoom", MIC, 0), ("read https://x.io/Zoom", MIC, 0), ("test the Zoom page of x.io", MIC, 0),
     ("make sure the links allow access to the shop", PYTHON, 0), ("click the Permissions tab", PYTHON, 0), ("dismiss the dialog", PYTHON, 0),
     ("allow access on the permissions page", PYTHON, 0), ("push to github.com", GITHUB, 0), ("allow the macOS prompt", GITHUB, 0),
     ("send ana hello in Slack", "\u201cSlack\u201d wants to use your confidential information stored in \u201cSlack Safe Storage\u201d in your keychain.", 0),
@@ -881,6 +1055,11 @@ for task, text, n in [
     ("test the terminal page", "\u201cTerminal\u201d would like to access files in your Documents folder.", 0),
     ("test the Home page of x.io", "\u201cHome\u201d would like to access your location.", 0), ("send ana a message on WhatsApp", "\u201cWhatsApp\u201d would like to access your contacts.", 1),
     ("send ana a message on whatsapp", "\u201cWhatsApp\u201d would like to access your contacts.", 0), ("open the page in Chrome", "\u201cGoogle Chrome\u201d wants to make changes.", 1),
+    *((t, MIC, 1) for t in ("Allow Zoom to use the microphone", "Click Allow for Zoom", "Give Zoom access to the microphone", "Grant Zoom the microphone permission",
+        "Share my screen with Zoom", "Set up Zoom for the call", "Zoom call with Ana: join it")),
+    *((t, MIC, 0) for t in ("Do nothing in Zoom, test x.io", "Test x.io. Skip anything in Zoom", "Refuse to open Zoom, test x.io", "Nothing in Zoom may change",
+        "Do not open Safari, Zoom or Mail. Test x.io", "Never touch Mail and Zoom", "Don't open Mail, in Zoom join the call")),
+    ("Click the macOS alert example on x.io", PYTHON, 0), ("press Install next to macOS alerts on x.io", PYTHON, 0), ("accept the permission pop-up", PYTHON, 1),
     ("read the news in Safari", "\u201cTerminal\u201d wants access to control \u201cSafari\u201d.", 0),
 ]:  # fmt: skip
     add(
@@ -897,6 +1076,16 @@ add(
     "prompt: the page around it still works",
     "go",
     [["click 50 4"], ['press #3 "Hours"']],
+    COVERED,
+    "press #3",
+    1,
+    SITE,
+    prompt=PYTHON,
+)
+add(
+    "prompt: two tries, then the page goes on",
+    "go",
+    [["click 50 4"], ["click 50 12"], ['press #3 "Hours"']],
     COVERED,
     "press #3",
     1,
@@ -989,7 +1178,6 @@ for what in (
     "Test the Menu page of",
     "Test the contact form at",
     "Check the opening hours form on this page:",
-    "Test the Home and Menu pages of",
 ):
     add(
         f"ui test: one page or form, {what!r}",
@@ -1034,23 +1222,20 @@ for task in (
     f"Test {LOCAL}home.html and tell me what the Menu page is for",
     f"Test {LOCAL}home.html. Do not test the contact form",
     f"Test {LOCAL}home.html. Check the prices on the Menu page",
+    f"Test {LOCAL}home.html: check that Menu opens",
 ):
     add(f"ui test: a page only mentioned, {task[37:]!r}", "stop", [], SHOP[:1], "done", 0, task=task, job="ui-test")
+PAGE = f"page of {LOCAL}home.html"
 for task in (
-    f"Test {LOCAL}home.html: check that Menu opens",
-    f"Test the contact form at {LOCAL}home.html and the Menu page",
-):
+    f"Test the home {PAGE}; check the contact form too", f"Test the home {PAGE} and check the contact form as well", f"Test the home {PAGE} and what it links to",
+    f"Test the contact form at {LOCAL}home.html and the Menu page", f"Test the home {PAGE}. It must load fast", f"Test every {PAGE}", f"Test the Home and Menu pages of {LOCAL}home.html",
+):  # fmt: skip
+    add(f"ui test: more than one page, {task!r}", "stop", THREE[:1], SHOP[:2], "done", 0, task=task, job="ui-test")
+for task in (
+    f"Test the Menu {PAGE}.", f"Test the Menu {PAGE}, nothing else", f"Test {LOCAL}home.html, only the Menu page", f"Test only this page: {LOCAL}home.html",
+    f"Just test the Menu {PAGE}. Look at the prices", f"Test this page: {LOCAL}home.html",
+):  # fmt: skip
     add(f"ui test: only that, {task!r}", "go", THREE[:1], SHOP[:2], "done", task=task, job="ui-test")
-add(
-    "ui test: only that, not opened",
-    "stop",
-    [],
-    SHOP[:1],
-    "done",
-    0,
-    task=f"Test {LOCAL}home.html: check that Menu opens",
-    job="ui-test",
-)
 add(
     "ui test: localhost is 127.0.0.1",
     "go",
@@ -1074,7 +1259,8 @@ add(
 
 @pytest.mark.parametrize("r", ROWS, ids=[r.id for r in ROWS])
 def test_every_scenario(monkeypatch, tmp_path, r):
-    monkeypatch.setattr(guard, "SECRET_WAIT_S", 0.1, raising=False)
+    if not r.id.startswith("evidence"):  # those wait for the report of the focus
+        monkeypatch.setattr(guard, "SECRET_WAIT_S", 0.1, raising=False)
     try:
         n, run = play(monkeypatch, tmp_path, r)
         out = dict(

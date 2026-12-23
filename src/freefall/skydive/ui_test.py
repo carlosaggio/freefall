@@ -269,32 +269,15 @@ def load_feedback(spec) -> tuple[Path, list[Finding]]:
     return path, out
 
 
-# A page or a form is all there is to test only when the task tests just that: "test the Menu page", "check only the Home
-# and Menu pages", "check that Menu opens". One the task only speaks of ("the contact form must not be sent") is none.
-_W = r"[^\w.;:!?\n]+"  # between two words of one sentence
-_TESTS = rf"\b(?:re)?(?:test(?:ing)?|check|review|inspect|examine|verify|visit|look at|open|uji|tes|periksa|cek){_W}(?:(?:out|only|just|hanya){_W})*"
-_ONLY = rf"\b(?:only|just|hanya){_W}"
-_OBJECT = (
-    rf"(?:(?:the|this|my|our|a|halaman|formulir){_W}(?:(?!(?:web|whole|that|on|of|in|at|from|for)\b)[\w'\u2019-]+{_W}){{0,4}}?(?:page|form)\b|(?:halaman|formulir){_W}\w+"
-    rf"|(?:the{_W})?[\w-]+(?:(?:,\s*|,?\s+(?:and|dan)\s+)[\w-]+)+\s+(?:pages|forms)\b)"
-)
-_SOME = rf"(?:the{_W})?(?:\w+{_W}){{1,4}}?(?:pages?|halaman)\b(?!{_W}(?:on|of|in|from){_W}th(?:e|is){_W}(?:web ?)?site)"
-_END = r"(?=\s*(?:$|[.,;:!?\n]|(?:of|on|at|in|from|and|dan|di|with)\b))"
-_ONE_PAGE = re.compile(
-    rf"{_TESTS}{_OBJECT}|{_TESTS}(?<=only |just ){_SOME}|[,:]\s*{_ONLY}{_SOME}{_END}|(?:^|[.;!?\n]\s*){_ONLY}{_TESTS}{_SOME}", re.I
-)
-# "Test https://x.io. Check the contact form": the site first, and more to look at in it.
-_WHOLE = re.compile(rf"{_TESTS}ADDRESS\s*(?:[.!?]|$)", re.I)
-_NOT_THAT = re.compile(r"\b(?:not|never|\w+n['\u2019]t|dont|without|jangan)\W+(?:\w+\W+)?$", re.I)
-# "check that Menu opens", "see if the Hours page loads"
-_OPENS = re.compile(
-    rf"\b(?:check|make sure|verify|see|test|pastikan|cek){_W}(?:(?:that|whether|if|bahwa|apakah){_W})?(?:the{_W})?(?P<what>(?:[\w'\u2019&-]+{_W}){{1,5}}?)"
-    r"(?:opens?|loads?|works?|shows up|terbuka)\b",
-    re.I,
-)
-_ALL = re.compile(
-    r"\b(?:all|every|each|whole|entire|semua|seluruh|setiap|everything)\b"
-    r"|\b(?:test|check|review|visit|uji|tes)\W+(?:(?:the|this|my|our)\W+)?(?:web ?site|web ?app|site|app)\b(?!['\u2019]s)(?!\W+\w+\W+(?:page|form)\b)",
+# The whole site is to be tested, unless the task says only, just, nothing else or this page, or is one clause on one
+# page or form ("Test the contact form at x.io.") with nothing after it.
+_TESTS = r"\b(?:re)?(?:test|check|review|inspect|examine|verify|visit|look at|open|uji|tes|periksa|cek)\b"
+_ONLY = re.compile(r"(?<!not )\b(?:only|just|nothing else|hanya|this page|halaman ini)\b", re.I)
+_PAGES = re.compile(r"\b(?:pages?|forms?|halaman|formulir)\b", re.I)
+_ALL = re.compile(r"\b(?:all|every|each|whole|entire|semua|seluruh|setiap|everything)\b", re.I)
+_ONE_CLAUSE = re.compile(
+    rf"\W*(?:please\s+)?{_TESTS}(?: out)?\s+(?:(?!and\b|dan\b)[\w'\u2019-]+\s+){{0,5}}?(?:(?:page|form)\b|(?:halaman|formulir)(?: \w+)?)"
+    r"(?:\s+(?:of|on|at|in|from|di)(?:\s+(?:the|this|my|our))?(?:\s+(?:web ?)?site)?(?:\s+ADDRESS)?)*\W*",
     re.I,
 )
 _ADDRESS = re.compile(r"\bhttps?://\S+|\b(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?|\blocalhost(?::\d+)?(?:/\S*)?", re.I)
@@ -313,15 +296,10 @@ def _names_page(name: str, text: str) -> bool:
 def some_pages(task: str) -> bool:
     """The task tests a page or a form it names, not the whole site."""
     text = _no_address(task)
-    if _ALL.search(text) or (_WHOLE.search(text) and not re.search(_ONLY, text, re.I)):
-        return False
-    return any(not _NOT_THAT.search(text[: m.start()]) for m in _ONE_PAGE.finditer(text))
-
-
-def _must_open(name: str, task: str) -> bool:
-    """The task asks whether this page opens, and not for all of the site."""
-    text = _no_address(task)
-    return not _ALL.search(text) and any(re.search(rf"\b{re.escape(name)}\b", m["what"], re.I) for m in _OPENS.finditer(text))
+    return not _ALL.search(text) and (
+        _ONE_CLAUSE.fullmatch(text) is not None
+        or any(re.search(_TESTS, s, re.I) and _ONLY.search(s) and _PAGES.search(s) for s in re.split(r"[.!?;](?=\s|$)|\n", text))
+    )
 
 
 SIGN_IN = re.compile(r"\b(?:sign|log)[ -]?(?:in|up|on)\b|\blogin\b|\bmasuk\b|\bdaftar\b", re.I)
@@ -656,9 +634,7 @@ class UITest:
         if self.retest_of is not None:
             return []
         out, text = [], _no_address(self.task)
-        names = {c.name for p in self.inventory.pages.values() for c in p.values() if c.link and c.name}
-        opens = {n for n in names if _must_open(n, self.task)}
-        some = some_pages(self.task) or bool(opens)
+        some = some_pages(self.task)
         for site in self._sites():
             shown: dict[str, list[Control]] = {}
             pages = [p for p in self.inventory.pages if p.split("/")[0] == site and p in self.checklist.pages]
@@ -669,7 +645,7 @@ class UITest:
             out += [
                 c[0].name or link
                 for link, c in shown.items()
-                if len(c) >= min(2, len(pages)) and (not some or c[0].name in opens or _names_page(c[0].name, text))
+                if len(c) >= min(2, len(pages)) and (not some or _names_page(c[0].name, text))
             ]
         return out[:20]
 

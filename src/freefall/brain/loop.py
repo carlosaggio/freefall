@@ -43,6 +43,8 @@ from ..commands import (
     parse_line,
     quote,
     says_nothing,
+    only_describes,
+    human_name,
     usable_name,
 )
 from ..decide import base as dq
@@ -361,6 +363,15 @@ def guard_forward_turns():
     from ..skydive.guard import DRIVE_FORWARD_TURNS
 
     return DRIVE_FORWARD_TURNS
+
+
+def _inside(a: dict, b: dict) -> bool:
+    """`a`, by its middle, lies in `b`."""
+    return (
+        b["x"] <= a["x"] + a["w"] / 2 < b["x"] + b["w"]
+        and b["y"] <= a["y"] + a["h"] / 2 < b["y"] + b["h"]
+        and a["w"] * a["h"] <= b["w"] * b["h"]
+    )
 
 
 def _same_place(a: dict, b: dict) -> bool:
@@ -1509,15 +1520,6 @@ class Brain:
                 await self.gate.finalize(cmd, Verdict("deny", "refused earlier in this UI test"))
                 self._carry_on_refused(cmd, timing, self.ui_test.refused_again(known))
                 return
-        if (nameless := self._nameless_control(cmd)) is not None:
-            told, stop = nameless
-            if assessment is not None:
-                assessment.cancel()
-            await self.gate.finalize(cmd, Verdict("deny", "a control without a name"))
-            self._look_again(cmd, timing, told, "a control without a name")
-            if stop:
-                self.killswitch.trigger(stop)
-            return
         if await self._after_secret(cmd) and self._hard_stop(cmd, plan) is None:
             from ..skydive.guard import SECRET_BEFORE
 
@@ -1559,7 +1561,7 @@ class Brain:
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
-        hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
+        hold_at = self._hold_points.get(id(cmd)) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
         if mouse and cmd.verb == "hold" and hold_at is None:
             # With no known point, a refused release could not move back to
@@ -1576,13 +1578,22 @@ class Brain:
             elif why:
                 checked = Verdict("deny", why)
                 self.feedback.append(f"{cmd.as_written} did not run: {why}. Leave it for Carlos and carry on, or write done.")
-            elif checked.action != "deny" and (pay := self._pays(cmd)) is not None:
-                from ..skydive.act_first import PAY_REASON
+            elif checked.action != "deny":
+                pay, told, stop = await self._presses(cmd)
+                if pay is not None:
+                    from ..skydive.act_first import PAY_REASON
 
-                # Fork: an ordering or paying control always asks in Drive, however harmless it was scored.
-                checked = Verdict("confirm", f"{PAY_REASON} {element_describe(pay)}", checked.risk, checked.decision_ms, checked.backend)
-            self.gate.lands_on = self._lands_on(cmd)
+                    # Fork: an ordering or paying control always asks in Drive, however harmless it was scored.
+                    checked = Verdict("confirm", f"{PAY_REASON} {element_describe(pay)}", checked.risk, checked.decision_ms, checked.backend)
+                elif told:
+                    self._hold_points.pop(id(cmd), None)
+                    await self.gate.finalize(cmd, Verdict("deny", "a control without a name"))
+                    self._look_again(cmd, timing, told, "a control without a name")
+                    if stop:
+                        self.killswitch.trigger(stop)
+                    return
             verdict = await self._finalize(cmd, checked)
+        self._hold_points.pop(id(cmd), None)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1868,21 +1879,27 @@ class Brain:
         return guard.app_of(self._opened) or self._front_at_plan
 
     def _pays(self, cmd: Command) -> dict | None:
-        """Fork (Drive): the ordering or paying button or link this line presses, or None."""
-        from ..skydive.act_first import order_control, payment_control
+        """Fork (Drive): what says that this line orders or pays, or None: any name of the control it presses, the
+        words written in it or, in a job that orders, on what lies at the point, and what the planner called it."""
+        from ..elements import ACTIONABLE
+        from ..skydive.act_first import CONTROL_ROLES, order_control, payment_control, wants_payment
+        from ..skydive.send_once import FIELD_ROLES
 
         if not self._drive():
             return None
-        els = []
+        pressed = self._pressed(cmd, wants_payment(self.task or ""))
+        els = [n for e in pressed for n in self._as_named(e, cmd.label)]
         if cmd.verb in ("click", "double", "el_press", "el_focus", "el_type"):
-            els = self._elements_under(cmd)
-        elif cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
-            els = [n for e in self._pressed(cmd) for n in self._as_named(e, cmd.label)]
+            els += self._elements_under(cmd)
         elif self._keys_press(cmd):
-            els = self._on_focus()
-        if cmd.label and cmd.verb in ("click", "double", "drag") and not self._pressed(cmd):
-            els = [*els, {"role": "AXButton", "title": cmd.label, "label": cmd.label, "said": True}]  # the list has nothing there
-        return payment_control(els) or next((el for el in els if el.get("said") and order_control(el["label"])), None)
+            els += self._on_focus()
+        words = [e["label"] for e in els if e.get("said")]
+        # Not a row of a list ("Pay the bill" in Reminders), nor a box to tick.
+        words += [t for e in pressed if e["role"] in CONTROL_ROLES or e["role"] not in ACTIONABLE for t in [*element_names(e), *self._written_in(e)]]
+        if cmd.label and not pressed and not any(e.get("role") in FIELD_ROLES for e in els[:1]):
+            words.append(cmd.label)  # the list has nothing there
+        word = next((w for w in words if order_control(w)), None)
+        return payment_control(els) or (word and {"role": "AXButton", **(pressed[0] if pressed else {}), "title": word, "label": word})
 
     @staticmethod
     def _keys_press(cmd: Command) -> bool:
@@ -1893,8 +1910,9 @@ class Brain:
             return bool(keys & {"return", "enter", "space"}) and not keys & {"cmd", "ctrl", "control"}
         return cmd.verb == "type" and any(c in str(a.get("text") or "") for c in " \n\r")
 
-    def _pressed(self, cmd: Command) -> list[dict]:
+    def _pressed(self, cmd: Command, anything: bool = False) -> list[dict]:
         """Fork: the control of the Elements list this line would press, as the app gives it (none or one).
+        `anything`: a picture, a text or a group will do when no control is there, but not one around controls.
         `focus #N` and `type #N` are in it: the client clicks a control that does not take the focus."""
         from ..elements import ACTIONABLE
         from ..skydive.send_once import FIELD_ROLES
@@ -1918,8 +1936,10 @@ class Brain:
                 return []
             rows = self.table.elements.values() if self.table is not None else ()
             over = [e for e in rows if all(e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"] for x, y in points)]
-            found = sorted((e for e in over if e.get("role") in ACTIONABLE), key=lambda e: e["w"] * e["h"])[:1]
-        return [e for e in found if e.get("role") in ACTIONABLE - FIELD_ROLES]
+            controls = [r for r in rows if r.get("role") in ACTIONABLE]
+            found = [e for e in over if e.get("role") in ACTIONABLE or (anything and not any(_inside(r, e) for r in controls))]
+            found = sorted(found, key=lambda e: (e.get("role") not in ACTIONABLE, e["w"] * e["h"]))[:1]
+        return [e for e in found if e.get("role") not in FIELD_ROLES and (anything or e.get("role") in ACTIONABLE)]
 
     def _written_in(self, el: dict) -> list[str]:
         """The words the Elements list shows inside this control."""
@@ -1928,68 +1948,67 @@ class Brain:
         inside = [
             e
             for e in self.table.elements.values()
-            if e.get("role") in ("AXStaticText", "AXHeading", "AXImage")
-            and el["x"] <= e["x"] + e["w"] / 2 < el["x"] + el["w"]
-            and el["y"] <= e["y"] + e["h"] / 2 < el["y"] + el["h"]
-            and e["w"] * e["h"] <= el["w"] * el["h"]
+            if e.get("role") in ("AXStaticText", "AXHeading", "AXImage") and _inside(e, el)
         ]
         return [t for e in inside if (t := usable_name(e) or str(e.get("value") or "").strip()) and not says_nothing(t)]
 
-    def _label_for(self, cmd: Command, el: dict) -> str:
-        """What the planner wrote on this line for a control without a name, or on the `focus` line before this key."""
-        label = cmd.label or ""
-        if not label and self._called is not None and self._keys_press(cmd) and _same_place(self._called[0], el):
-            label = self._called[1]
-        own = {str(el.get(k) or "").strip().casefold() for k in ("id", "title", "label")}
-        return "" if label.strip().casefold() in own else label
+    async def _presses(self, cmd: Command) -> tuple[dict | None, str | None, str | None]:
+        """Fork (Drive): asked right before a line goes out, on everything known about the control it would press:
+        (what orders or pays, else None; what the planner is told when the line must not run; why the run stops).
 
-    def _lands_on(self, cmd: Command) -> str | None:
-        """The named control this line presses, for the gate's answer in Drive; None: as the app gives it."""
-        if not self._drive() or cmd.verb == "el_type" or not (els := self._pressed(cmd)):
-            return None
-        el = els[0]
-        if not usable_name(el) and (label := self._label_for(cmd, el) or " ".join(self._written_in(el))):
-            return element_describe({"role": el.get("role"), "title": label})
-        return element_describe(el) if usable_name(el) and self._keys_press(cmd) else None
-
-    def _nameless_control(self, cmd: Command) -> tuple[str, str | None] | None:
-        """Fork (Drive): the line would press a control the app gives no usable name for and the planner did not
-        say what it is: (what the planner is told, why the run stops or None). None: the line may go on.
-
-        A name that says nothing ("the blue button") is asked about once more; the second one will do, unless the
-        job orders or pays, or the page speaks of it."""
+        A control without a name needs what the planner reads on it. In a job that orders or pays an id is no name
+        ("btn-13"), and only a name that stands in the task will do. Elsewhere "the blue button" is asked about once
+        more, and every time while the page speaks of paying."""
         from ..skydive.act_first import pays, wants_payment
-        from ..skydive.guard import NAME_IT, NO_NAME_STOP
+        from ..skydive.guard import NAME_IT, NO_NAME_STOP, SECRET_WAIT_S
 
-        if not self._drive() or self.cfg.dry_run or self._releasing or not (els := self._pressed(cmd)):
-            return None
-        el = els[0]
-        if usable_name(el) or self._written_in(el):
-            return None
-        label = self._label_for(cmd, el)
-        if label and not says_nothing(label):
-            return None
-        wants = wants_payment(self.task or "")
+        self.gate.lands_on = None
+        if not self._drive():
+            return None, None, None
+        wants, keys = wants_payment(self.task or ""), self._keys_press(cmd)
+        end = asyncio.get_running_loop().time() + SECRET_WAIT_S
+        last = next((c.args for c in reversed(self._ran) if c.verb in MUTATING), {})
+        tabbed = "tab" in last.get("keys", ()) or "\t" in str(last.get("text") or "")
+        unknown = lambda: keys and (wants or tabbed) and self.client_focus() is None and self.sends.field is None  # noqa: E731
+        while unknown() and asyncio.get_running_loop().time() < end and not self._stopping():
+            await asyncio.sleep(0.05)
+        if (pay := self._pays(cmd)) is not None or self._releasing:
+            return pay, None, None
+        els = self._pressed(cmd, wants)
+        if wants and unknown():
+            els = [{"role": "AXControl"}]
+        if not els:
+            return None, None, None
+        el, label = els[0], cmd.label or ""
+        if not label and keys and self._called is not None and _same_place(self._called[0], el):
+            label = self._called[1]
+        names = [str(el[k]).strip() for k in ("title", "label", "placeholder", "help", "value") if el.get(k) and (k != "value" or wants)]
+        name = next((n for n in [*names, *self._written_in(el)] if (human_name(n) if wants else not says_nothing(n))), None)
         rows = self.table.elements if self.table is not None else {}
+        if name is None and label.strip().casefold() not in {str(el.get(k) or "").strip().casefold() for k in ("id", "title", "label")}:
+            said = " ".join(re.findall(r"\w+", label.casefold()))
+            asked = " ".join(re.findall(r"\w+", (self.task or "").casefold()))
+            if human_name(label) and f" {said} " in f" {asked} " if wants else not only_describes(label):
+                name = label
+            elif cmd.label and self._nameless and not wants and not any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values()):
+                name = label
+        if name is not None:
+            if cmd.verb != "el_type" and (keys or not usable_name(el)):
+                self.gate.lands_on = element_describe({"role": el.get("role"), "title": name})
+            return None, None, None
         self._nameless += 1
-        if self._nameless > 1 and cmd.label and not wants and not any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values()):
-            return None
         n = next((k for k, e in rows.items() if _same_place(e, el)), None)
-        verb = "focus" if self._keys_press(cmd) or cmd.verb == "el_focus" else "press"
         what = f"{element_role(el)} #{n}" if n else f"the {element_role(el)} that has the focus"
-        told = NAME_IT.format(what=what, how=f'{verb} #{n or "N"} "what it says"')
-        stop = NO_NAME_STOP.format(what=what) if self._nameless > 1 and wants and self.ui_test is None else None
-        return told, stop
+        told = NAME_IT.format(what=what, how=f'{"focus" if keys or cmd.verb == "el_focus" else "press"} #{n or "N"} "what it says"')
+        return None, told, NO_NAME_STOP.format(what=what) if self._nameless > 1 and wants and self.ui_test is None else None
 
     def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
         """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
-        and on earlier ones. A rule refuses when any of them says so. Only for rules that refuse: the safety gate
+        and on earlier ones; one with a name, and once more for a label that orders or pays. A rule refuses when any of them says so. Only for rules that refuse: the safety gate
         judges the control as the app gives it. A text field takes only a credential label."""
-        from ..skydive.act_first import names_credentials
+        from ..skydive.act_first import names_credentials, order_control
         from ..skydive.send_once import FIELD_ROLES
 
-        if usable_name(el):
-            return [el]
         box = tuple(el.get(k) or 0 for k in ("x", "y", "w", "h"))
         said = [e for e in self._said if all(abs(a - b) <= SAME_PLACE_PX for a, b in zip(e[1], box))]
         if label and not any(e[0] == self._page and e[2] == label for e in said):
@@ -2006,9 +2025,12 @@ class Brain:
             if not (other(e[0], self._page) and any(n[2] != e[2] and other(e[0], n[0]) for n in said[i + 1 :]))
         ]
         names = [e[2] for e in said if el.get("role") not in FIELD_ROLES or names_credentials(e[2])]
-        if el.get("role") not in {*FIELD_ROLES, "AXRow", "AXCell"}:
-            names += self._written_in(el)
-        return [{**el, "title": t, "label": t, "said": True} for t in dict.fromkeys(names)] or [el]
+        if usable_name(el):
+            own = {n.casefold() for n in element_names(el)}
+            named, names = [el], [t for t in names if order_control(t) and t.casefold() not in own]
+        else:
+            named, names = [], names + (self._written_in(el) if el.get("role") not in {*FIELD_ROLES, "AXRow", "AXCell"} else [])
+        return [*named, *({**el, "title": t, "label": t, "said": True} for t in dict.fromkeys(names))] or [el]
 
     def _turn_page(self, table) -> None:
         """Fork: the app, address and title this turn's table shows (`_as_named`)."""

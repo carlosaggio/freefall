@@ -41,6 +41,12 @@ extension Executor {
         return false
     }
 
+    /// An address as a bar may show it: without `http://`, or with a slash at its end.
+    static func plain(_ address: String) -> String {
+        let bare = address.hasPrefix("http://") ? String(address.dropFirst(7)) : address
+        return bare.hasSuffix("/") && !bare.contains("?") && !bare.contains("#") ? String(bare.dropLast()) : bare
+    }
+
     /// Opens `url` in `pid` and nowhere else. nil: done; else the outcome's error.
     func openInTab(_ url: URL, pid: pid_t) -> String? {
         func fail(_ why: String) -> String { "open_failed: \(why), so the address was not opened" }
@@ -74,7 +80,7 @@ extension Executor {
         if let why = post(.type(text: text)) { return why }
         // Takes away what the browser completed by itself.
         if let why = post(.press(keys: ["forwarddelete"])) { return why }
-        guard bar({ $0.focused && $0.text == text }) else { return fail("the browser's address bar shows something else") }
+        guard bar({ $0.focused && $0.text.map(Self.plain) == Self.plain(text) }) else { return fail("the browser's address bar shows something else") }
         return post(.press(keys: ["return"]))
     }
 }

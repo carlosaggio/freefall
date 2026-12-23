@@ -61,8 +61,10 @@ def nothing_done(task: str, ran: list) -> str | None:
     """Why a job that wrote done did nothing of what it was told to do: every line for it was refused, or the
     planner declined ("Did not type into the CVV field"). `ran`: the commands that ran. None: no such job."""
     text = _QUOTED_TEXT.sub(" ", task or "")
-    types, presses = _TYPES.search(text), _PRESSES.search(text)
     did = {c.verb for c in ran}
+    if did & {"answer", "el_answer"}:  # "write a summary", "which button to press": the answer is what was asked for
+        text = re.sub(r"\bwrite\b|\bto \w+", " ", text)
+    types, presses = _TYPES.search(text), _PRESSES.search(text)
     acts = did & {"click", "double", "drag", "press", "hold", "open", "copy", "el_press"}
     if (types or presses) and not (did & {"type", "el_type", "paste"} or (acts and presses) or any(c.args.get("keys") == ["cmd", "v"] for c in ran)):
         return "nothing was typed" if types and not presses else "nothing the task asks for was done"

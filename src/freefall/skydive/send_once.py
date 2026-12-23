@@ -95,13 +95,24 @@ def _letters(text: str) -> str:
     return "".join(c for c in (text or "").casefold() if c.isalnum())
 
 
+_PHONE = re.compile(r"\+?\d(?:[\s().-]{0,2}\d){5,}")
+
+
+def _phone(m: re.Match) -> str:
+    """The end of a phone number: "0811-1112" and "+62 811 1112" are one."""
+    return re.sub(r"\D", "", m[0])[-6:]
+
+
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.casefold()))
+    return set(re.findall(r"\w+", _PHONE.sub(lambda m: f" {_phone(m)} ", text.casefold())))
 
 
 def _person(name: str) -> str | None:
     """The name in a conversation row ("Ana Pratiwi, see you at nine, 10:24"), or None."""
-    return re.split(r"[,\n\d]|\bunread\b", re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", name))[0].strip() or None
+    name = re.sub(r"[\u200b-\u200f\u202a-\u202e]", "", name).strip()
+    if m := _PHONE.match(name):
+        return _phone(m)
+    return re.split(r"[,\n\d]|\bunread\b", name)[0].strip() or None
 
 
 def _same_person(a: str, b: str) -> bool:
@@ -190,7 +201,7 @@ def _over(looked_up: str, field: dict | None, shown: list[dict]) -> str | None:
     above = [
         (e["y"], name)
         for e in shown
-        if e.get("role") in ("AXStaticText", "AXHeading", "AXButton", "AXLink")
+        if e.get("role") in ("AXStaticText", "AXHeading", "AXGroup", "AXLink")
         and e["x"] + e["w"] / 2 >= field["x"]
         and e["y"] + e["h"] <= field["y"]
         and (name := element_name(e) or str(e.get("value") or "").strip())

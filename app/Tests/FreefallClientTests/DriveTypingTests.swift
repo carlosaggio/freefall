@@ -353,6 +353,18 @@ import Testing
         #expect(!poster.log.contains { $0.0.key == "return" })
     }
 
+    @Test func anAddressBarMayLeaveOutHttpOrAddASlash() {
+        func opens(_ shown: String, _ address: String = "http://127.0.0.1:3978/menu") -> Bool {
+            let (e, _) = twoChromes()
+            e.performOpen = { _, _ in Issue.record("opened somewhere"); return nil }
+            e.addressBar = { _ in .init(focused: true, text: shown) }
+            return e.execute(.open(target: address), mapping: nil).ok
+        }
+        #expect(opens("127.0.0.1:3978/menu") && opens("http://127.0.0.1:3978/menu/") && opens("127.0.0.1:3978/", "http://127.0.0.1:3978"))
+        #expect(!opens("127.0.0.1:3979/menu") && !opens("127.0.0.1/menu") && !opens("127.0.0.1:3978") && !opens("127.0.0.1:3978/menu/x"))
+        #expect(!opens("https://127.0.0.1:3978/menu") && !opens("localhost:3978/menu") && !opens("127.0.0.1:3978/menu?a=1"))
+    }
+
     /// Two copies, another program in front, and none of them used by the task: macOS would pick one.
     @Test func anAddressWithNoKnownCopyOpensNowhere() {
         let (e, poster) = twoChromes()
@@ -520,6 +532,27 @@ import Testing
         c.secureFields = { mask.verdict($0) }
         for _ in 0..<2 { c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area) }  // the first one starts the scan
         #expect(luma(sent().last!.jpeg, 70, 30) > 0.9 && luma(sent().last!.jpeg, 70, 210) < 0.05)
+    }
+
+    /// A macOS prompt over a field hides it only once the capture filter holds the prompt.
+    @Test func aPromptTheFilterDoesNotHoldYetHidesNoField() {
+        let front = ScopeFocus(x: 0, y: 0, w: 400, h: 300, title: "Bakery")
+        let plan = DriveScope.plan(windows: [ScopeWindow(number: 9, pid: 30, layer: 8, x: 0, y: 0, w: 400, h: 100, owner: "UserNotificationCenter"),
+                                             ScopeWindow(number: 100, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300, title: "Bakery")],
+                                   front: 10, own: 1, focus: front, isBrowser: true, menuWidth: nil)
+        func shows(live: Set<Int>) -> Float {
+            let mask = SecureFieldMask()
+            mask.trusted = { true }
+            mask.focused = { _ in .none }
+            mask.background = { $0() }
+            mask.scan = { _ in .init(rects: [CGRect(x: 20, y: 20, width: 100, height: 20)], owners: [front]) }
+            let (c, sent) = capturer({ plan }, live: live)
+            c.secureFields = { mask.verdict($0) }
+            let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+            for _ in 0..<2 { c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area) }
+            return Float(luma(sent().last!.jpeg, 70, 30))
+        }
+        #expect(shows(live: [9, 100]) > 0.9 && shows(live: [100]) < 0.05)
     }
 
     @Test func noFrameWhileASwitchMayAlreadyShowAnotherWindow() {

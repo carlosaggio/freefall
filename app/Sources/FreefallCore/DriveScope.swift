@@ -67,12 +67,16 @@ public struct DrivePlan: Equatable, Sendable {
     /// The filter `live` still holds a window that must not be seen any more: such a picture is dropped.
     public func overshows(live: Set<Int>) -> Bool { !live.intersection(onScreen).isSubset(of: numbers) }
 
+    /// What the windows of the app in front are called now.
+    public var titles: [Int: String] { Dictionary((shown + behind).map { ($0.number, $0.title) }) { a, _ in a } }
+
     /// The picture certainly does not show this field of the app in front (Quartz points): its window (`owner`, as
-    /// accessibility gives it) is one of those `behind`, or a macOS prompt lies over all of it. When its window cannot
-    /// be told from a shown one, or is not known, the answer is no.
-    public func hides(_ field: (x: Double, y: Double, w: Double, h: Double), in owner: ScopeFocus?) -> Bool {
+    /// accessibility gave it) is one of those `behind`, or a macOS prompt lies over all of it. `live`: the windows the
+    /// capture filter holds; only a prompt in it covers, and a window in it is shown. `then`: `titles` as the search for
+    /// fields began; one that is another now may be the owner. When the owner cannot be told, the answer is no.
+    public func hides(_ field: (x: Double, y: Double, w: Double, h: Double), in owner: ScopeFocus?, live: Set<Int>, then: [Int: String]) -> Bool {
         let covered = shown.first { w in
-            DriveScope.systemPrompts.contains(w.owner) && w.alpha >= 1 && w.x <= field.x && w.y <= field.y
+            live.contains(w.number) && DriveScope.systemPrompts.contains(w.owner) && w.alpha >= 1 && w.x <= field.x && w.y <= field.y
                 && w.x + w.w >= field.x + field.w && w.y + w.h >= field.y + field.h
         }
         guard let main = shown.firstIndex(where: { $0.number == main }) else { return covered != nil }
@@ -81,8 +85,8 @@ public struct DrivePlan: Equatable, Sendable {
         func near(_ w: ScopeWindow) -> Bool {
             abs(w.x - owner.x) <= 3 && abs(w.y - owner.y) <= 3 && abs(w.w - owner.w) <= 3 && abs(w.h - owner.h) <= 3
         }
-        return behind.contains { near($0) && !$0.title.isEmpty && DriveScope.sameTitle($0.title, owner.title) }
-            && !shown.contains { $0.title.isEmpty ? near($0) : DriveScope.sameTitle($0.title, owner.title) }
+        return behind.contains { near($0) && !live.contains($0.number) && !$0.title.isEmpty && DriveScope.sameTitle($0.title, owner.title) }
+            && !shown.contains { $0.title != then[$0.number] ?? "" || $0.title.isEmpty ? near($0) : DriveScope.sameTitle($0.title, owner.title) }
     }
 }
 
