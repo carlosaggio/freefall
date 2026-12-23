@@ -154,7 +154,7 @@ DRIVE_HINT = (
     'write wait after it. When the Elements list shows what you need, use press #N "label" (the label is required) or type #N for every step '
     "you can see in it, all in this turn. Read results from the list (an element's value) or the screenshot; "
     "use inspect only when neither shows it. A result counts only once the app has shown it, and "
-    "every part of the task has to be carried out: never answer a part you did not do. When your steps this turn "
+    "every part of the task has to be carried out: never answer a part you did not do, and never write done for a task you could not do: write say with what is missing. When your steps this turn "
     'finish all of it and you know what the app will show, end the same turn with done "<the result>": '
     "Freefall checks that the app showed it and gives you another turn if it did not. Otherwise write "
     "done with the answer as soon as the result is visible. After a number you counted because the task asks how "

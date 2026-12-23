@@ -87,17 +87,6 @@ def only_asks(task: str) -> bool:
     return bool(text.strip()) and not any(r.search(text) for r in (_TYPES, _PRESSES, _CHANGES))
 
 
-_FAILED = re.compile(r"\b(?:could(?:n['\u2019]t| not)|can(?:['\u2019]t|not| not)|unable to|(?:was|were|is|are)(?:n['\u2019]t| not) (?:able|visible|shown|open)|tidak (?:bisa|dapat|terlihat))\b", re.I)
-_ASKS_USER = re.compile(r"(?:^|[.!;,]\s*(?:so )?)(?:please|could you|can you|would you|tolong|mohon)\s+(?:\w+ )?(?:open|share|bring|show|send|tell|give|provide|click|log|sign|switch|select|choose|buka|kirim|beri)", re.I)
-
-
-def handed_back(summary: str) -> bool:
-    """A done that says it failed and what the user should do for it: "I couldn't verify the price because the test shop
-    wasn't visible. Please share its URL" (23 Dec 2026) was reported as completed."""
-    text = _QUOTED_TEXT.sub(" ", summary or "")
-    return bool(_FAILED.search(text) and _ASKS_USER.search(text))
-
-
 def _number(token: str) -> list[str]:
     """What a written number may be: "1,234.50" is 1234.5; "1.234" is 1234, so never 1.2."""
     parts = re.split(r"[.,]", re.sub(r"[^\d.,]", "", token))
