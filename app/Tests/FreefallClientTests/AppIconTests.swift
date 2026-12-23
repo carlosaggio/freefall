@@ -45,6 +45,13 @@ import Testing
         #expect(AppIcon.pick([(1, mail), (2, real)], link) == 2)
         #expect(AppIcon.pick([(1, mail), (2, folder)], link) == nil)
         #expect(AppIcon.pick([(1, real), (2, real)], link) == nil)
+        let beta = folder.appendingPathComponent("Finder-beta.app/Contents")  // the same bundle id somewhere else
+        try FileManager.default.createDirectory(at: beta, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: real.appendingPathComponent("Contents/Info.plist"), to: beta.appendingPathComponent("Info.plist"))
+        #expect(!AppIcon.sameApp(real, beta.deletingLastPathComponent()))
+        // Safari as it is opened and as it runs.
+        let safari = URL(fileURLWithPath: "/Applications/Safari.app"), runs = URL(fileURLWithPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app")
+        if FileManager.default.fileExists(atPath: runs.path) { #expect(AppIcon.sameApp(safari, runs)) }
     }
 
     @Test func onlyTheOneCopyThatWasRunningIsLookedFor() throws {

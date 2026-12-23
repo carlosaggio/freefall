@@ -60,9 +60,9 @@ enum AppIcon {
     }
 
     static func sameApp(_ a: URL, _ b: URL) -> Bool {
-        if a.standardizedFileURL.path == b.standardizedFileURL.path { return true }
-        guard let id = Bundle(url: a)?.bundleIdentifier else { return false }
-        return id == Bundle(url: b)?.bundleIdentifier
+        // Bundle knows where macOS really keeps it; the bundle id alone would take a beta for the release.
+        func place(_ u: URL) -> String { (Bundle(url: u)?.bundleURL ?? u).resolvingSymlinksInPath().standardizedFileURL.path }
+        return a.standardizedFileURL.path == b.standardizedFileURL.path || place(a) == place(b)
     }
 
     static func press(_ icon: AXNode) {

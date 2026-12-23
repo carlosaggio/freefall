@@ -3993,7 +3993,7 @@ class Brain:
         if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
             result.status, result.error = "unverified", left
         if result.status in ("max_turns", "timeout") and self._sent_back and not result.summary:
-            result.status, result.summary = "asked", self._sent_back  # Fork: it tried, and the question is still open
+            result.summary = f"not finished; on the way it said: {self._sent_back}"  # Fork
         if result.status == "done" and self.ui_test is not None:
             if left := self.ui_test.incomplete():
                 result.status, result.error = "unverified", left
