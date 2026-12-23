@@ -3533,7 +3533,8 @@ class Brain:
             result, done = await replay(self, routine)
             if result is not None:
                 return result
-            unseen = len(self.feedback) > told  # the last step ran and nothing changed: it is not said to have worked
+            refused = self.timings and self.timings[-1].extra.get("replan")
+            unseen = len(self.feedback) > told and not refused  # the last step ran and nothing changed: it is not said to have worked
             if done == len(routine.steps) and not unseen:  # only the answer is left: with a picture, from what shows now
                 self.feedback.append(ANSWER_NOW)
             self.hints.append(handoff_hint(routine, done, unseen))

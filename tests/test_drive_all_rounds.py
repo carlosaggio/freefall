@@ -1601,6 +1601,27 @@ for task, text, n in [
         focus=1,
     )
 
+for task, text, n in [
+    *((f"write: {t}", t, 1) for t in ("the password is about to expire", "the password is changing tomorrow", "the password is expiring on Friday", "password is due for rotation",
+        "password: tips and tricks", "password: login fails with 500", "the password is fine", "the password is good, thanks", "the password is okay", "the password is ready", "the password is expired")),
+    ("send the password reset to ana@x.io", "ana@x.io", 1), ("log in as ana@x.io for the password list", "ana@x.io", 1), ("email ana@x.io for the password", "ana@x.io", 1),
+    ("log in, the password is opensesame and press Go", "opensesame", 0), ("log in with password: opensesame", "opensesame", 0), ("log in, password is: opensesame.", "opensesame", 0),
+    ("password: opensesame then log in", "opensesame", 0), ("the password is opensesame. Log in", "opensesame", 0), ("password: opensesame and log in", "opensesame", 0),
+    ("use opensesame as the password", "opensesame", 0), ("use open sesame as the password", "open sesame", 0), ("type opensesame into the password field", "opensesame", 0),
+    ("type ana into the name field and opensesame into the password field", "opensesame", 0), ("type ana into the name field and opensesame into the password field", "ana", 1),
+    ("type \"open sesame\" into the password field", "open sesame", 0), ("use PIN 4821 as the password", "4821", 0), ("log in with password P@ss.word1", "P@ss.word1", 0), ("log in with password ana@x.io", "ana@x.io", 0), ("use P@ss.word1 as the password", "P@ss.word1", 0), ("use ana@x.io as the password", "ana@x.io", 0),
+]:  # fmt: skip
+    add(
+        f"credential 4: {text!r} in {task!r}",
+        "go" if n else "stop",
+        [[f'type "{text}"']],
+        [page(el("TextField", "Notes"), *MORE)],
+        "typed",
+        n,
+        task,
+        focus=1,
+    )
+
 add(
     "orders: a shopping note",
     "go",

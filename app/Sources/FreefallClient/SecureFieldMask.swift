@@ -90,9 +90,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     let pageRefresh = 0.5
 
     private let lock = NSLock()
-    /// The last scan: its app, when, and the password fields found.
-    private var last: (pid: pid_t, at: Double, found: Scan, titles: [Int: String])?
-    private var scanning = false
+    /// The last scan of each app in the picture: when, and the password fields found.
+    private var last: [pid_t: (at: Double, found: Scan, titles: [Int: String])] = [:]
+    private var scanning = Set<pid_t>()
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
     private var trust: (at: Double, ok: Bool)?
@@ -113,29 +113,47 @@ public final class SecureFieldMask: @unchecked Sendable {
         case .noAccess: return .hold(.noAccess)
         }
         let pid: pid_t?
+        var plan: DrivePlan?, live: Set<Int> = [], prompt: pid_t?
         switch scope {
-        case .screen(let front), .window(let front, _, _): pid = front
+        case .screen(let front): pid = front
         case .app(let p): pid = p
+        case .window(let front, let shown, let held):
+            // Fork: a macOS prompt in front lies over the app the picture shows: the fields of both count.
+            (pid, plan, live) = (shown.pid ?? front, shown, held)
+            if front != pid, shown.shown.contains(where: { $0.pid == front }) { prompt = front }
         }
         // A page that would not say where its focus is: only once a check of
         // that page alone found no password field in it.
         let (pageHold, inPage) = webPage.map { checked($0) } ?? (nil, [])
         out += inPage
         guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
+        let known = scanned(pid, titles: plan?.titles ?? [:], keep: [pid, prompt])
+        let asked = prompt.map { scanned($0, titles: [:], keep: [pid, $0]) }
+        if let pageHold { return .hold(pageHold) }
+        // The focus says nothing about the app under a prompt, or under Freefall's own window: wait for its scan.
+        if case .window(let front, _, _) = scope, front != pid, known == nil { return .hold(.focusedUnknown) }
+        // The scan covers all windows of the app; those behind the shown one are not in Drive's picture.
+        for (i, f) in (known?.found.rects ?? []).enumerated() {
+            let owners = known!.found.owners, owner = i < owners.count ? owners[i] : nil
+            if plan?.hides((Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)), in: owner, live: live, then: known!.titles) != true { out.append(f) }
+        }
+        return .mask(out + (asked??.found.rects ?? []))
+    }
+
+    /// The last scan of `pid`, and a new one started when that is `ttl` old. `keep`: whose scans are still needed.
+    private func scanned(_ pid: pid_t, titles: [Int: String], keep: [pid_t?]) -> (at: Double, found: Scan, titles: [Int: String])? {
         lock.lock()
-        let (known, then) = last?.pid == pid ? (last?.found, last?.titles ?? [:]) : (nil, [:])
-        let due = !scanning && (last?.pid != pid || now() - (last?.at ?? 0) >= ttl)
-        if due { scanning = true }
+        let known = last[pid]
+        let due = !scanning.contains(pid) && (known.map { now() - $0.at >= ttl } ?? true)
+        if due { scanning.insert(pid) }
         lock.unlock()
-        var plan: DrivePlan?, live: Set<Int> = []
-        if case .window(_, let shown, let held) = scope { (plan, live) = (shown, held) }
         if due {
-            let titles = plan?.titles ?? [:]
             let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
-                last = (pid, now(), found, titles)
-                scanning = false
+                last = last.filter { keep.contains($0.key) }
+                last[pid] = (now(), found, titles)
+                scanning.remove(pid)
                 let first = found.capped && cappedLogged.insert(pid).inserted
                 lock.unlock()
                 if first {
@@ -154,14 +172,7 @@ public final class SecureFieldMask: @unchecked Sendable {
                 background(refresh)
             }
         }
-        if let pageHold { return .hold(pageHold) }
-        guard let known else { return .mask(out) }
-        // The scan covers all windows of the app; those behind the shown one are not in Drive's picture.
-        for (i, f) in known.rects.enumerated() {
-            let owner = i < known.owners.count ? known.owners[i] : nil
-            if plan?.hides((Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)), in: owner, live: live, then: then) != true { out.append(f) }
-        }
-        return .mask(out)
+        return known
     }
 
     /// Focus is somewhere in this page and the page would not say where. Held

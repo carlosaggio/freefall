@@ -562,6 +562,32 @@ import Testing
         #expect(shows(live: [9, 100]) > 0.9 && shows(live: [100]) < 0.05)
     }
 
+    /// Review of 6592999: with a prompt in front the page under it is shown, and its password fields were not looked for.
+    @Test func aPasswordFieldUnderAPromptInFrontIsMasked() {
+        let page = ScopeFocus(x: 0, y: 0, w: 400, h: 300, title: "Bakery")
+        let windows = [ScopeWindow(number: 9, pid: 30, layer: 8, x: 0, y: 0, w: 400, h: 100, owner: "SecurityAgent"),
+                       ScopeWindow(number: 100, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300, title: "Bakery")]
+        let plan = DriveScope.plan(windows: windows, front: 10, own: 1, focus: page, isBrowser: true, menuWidth: nil)
+        let mask = SecureFieldMask()
+        var scanned: [pid_t] = [], field = CGRect(x: 20, y: 200, width: 100, height: 20), asked = CGRect(x: 20, y: 20, width: 100, height: 20)
+        (mask.trusted, mask.focused, mask.background) = ({ true }, { _ in .none }, { $0() })
+        mask.scan = { pid in
+            scanned.append(pid)
+            return pid == 10 ? .init(rects: [field], owners: [page]) : pid == 30 ? .init(rects: [asked], owners: [nil]) : .init(rects: [])
+        }
+        let scope = SecureFieldMask.Scope.window(front: 30, plan: plan, live: [9, 100])
+        #expect(mask.verdict(scope) == .hold(.focusedUnknown))  // not looked for yet, and the focus is the prompt's
+        #expect(mask.verdict(scope) == .mask([field, asked]) && Set(scanned) == [10, 30])
+        // Freefall's own window in front: none of its fields is in the picture, those of the page are.
+        let own = SecureFieldMask.Scope.window(front: 1, plan: plan, live: [9, 100])
+        #expect(mask.verdict(own) == .mask([field]))
+        let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let (c, sent) = capturer({ plan }, live: [9, 100])
+        c.secureFields = { mask.verdict($0) }
+        for _ in 0..<2 { c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area) }
+        #expect(luma(sent().last!.jpeg, 70, 210) < 0.05)
+    }
+
     @Test func noFrameWhileASwitchMayAlreadyShowAnotherWindow() {
         var plan = DrivePlan()
         plan.shown = [ScopeWindow(number: 200, pid: 20, layer: 0, x: 0, y: 0, w: 400, h: 300)]

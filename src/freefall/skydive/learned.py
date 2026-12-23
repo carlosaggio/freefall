@@ -159,6 +159,8 @@ async def replay(brain, routine: Routine) -> tuple[RunResult | None, int]:
         await brain._dispatch(cmd, timing, frame)
         if timing.extra.get("skipped") or brain.killswitch.stopped:
             return RunResult("stopped"), done
+        if timing.extra.get("replan"):
+            return None, done  # it never ran, and the planner has been told why (a macOS prompt over the control)
         if timing.extra.get("verdict") not in ("allow", "confirm"):
             return RunResult("stopped", "routine action refused"), done
         if timing.extra.get("error"):

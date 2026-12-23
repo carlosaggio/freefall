@@ -7,6 +7,7 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+from freefall.act.executor import ExecResult
 from freefall.brain.loop import Brain, BrainConfig
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
@@ -21,12 +22,20 @@ from freefall.skydive.learned import ANSWER_NOW, RoutineBook, asks_answer
 TASKS = Path(__file__).resolve().parents[1] / "benchmarks" / "fixtures" / "tasks"
 
 
-def run(task, book, *, script=None, confirm=None, decider=None, mutate=None):
+def run(task, book, *, script=None, confirm=None, decider=None, mutate=None, errors=None):
     clock = SessionClock()
     ring, elements = FrameRing(), ElementStore()
     if mutate:
         mutate(task)
     sink = FixtureSink(task, ring, elements, clock)
+    if errors:
+        execute = sink.execute
+
+        async def refusing(cmd, frame):
+            error = errors.get(cmd.raw)
+            return ExecResult(cmd, error=error) if error else await execute(cmd, frame)
+
+        sink.execute = refusing
     provider = FakeProvider(script=script or ["\n".join(t) + "\n" for t in task.plan])
     decider = decider or FakeDecider({"risk": 0, "step_done": 0.95})
     gate = SafetyGate(decider, live=True, confirm=confirm)
@@ -95,6 +104,18 @@ def test_a_replayed_step_is_still_gated():
 
     r2, p2, s2, _ = run(FixtureTask.load(TASKS / "menu.json"), book, confirm=no, decider=FakeDecider({"risk": 4}))
     assert asked == ["press #40"] and r2.status == "stopped" and s2.acted == []
+
+
+def test_a_prompt_over_the_button_of_a_learned_task_goes_to_the_planner():
+    """Live run on 6592999: the second run of a task replayed `press #12` under a prompt and ended as "routine action refused"."""
+    book = RoutineBook()
+    run(FixtureTask.load(TASKS / "menu.json"), book)
+    asks = "prompt_covers: \u201cMarkerApp\u201d would like to access files in your Documents folder."
+    task = FixtureTask.load(TASKS / "menu.json")
+    r2, p2, s2, _ = run(task, book, script=["press #40\n"] * 3, errors={"press #40": asks})
+    assert r2.status == "stopped" and "MarkerApp" in r2.summary and "covers" in r2.summary, r2
+    told = "\n".join(m.content for m in p2.calls[0]["messages"])
+    assert "covers all of that control" in told and "nothing on the screen changed" not in told and s2.acted == []
 
 
 def test_a_step_that_changes_nothing_stops_the_replay():

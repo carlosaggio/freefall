@@ -134,24 +134,40 @@ def wants_payment(task: str) -> bool:
 
 
 # The text a task gives as a credential: a credential's name and a value next to it, after it ("password X", "PIN is X")
-# or before it ("type X into the PIN field", "use X as the password"). A value has a digit or a symbol in it, stands in quotes
-# or, for a password, is the word after "is", ":" or "=", unless that says what state it is in ("is required").
+# or before it ("type X into the PIN field", "use X as the password"). A value has a digit or a symbol in it or stands in
+# quotes; for a password it is any word that ends its clause after "is", ":" or "=" and does not say what state it is in, and
+# anything in "use X as the password" and "type X into the password field".
 _CREDENTIAL = (
     r"\b(?:pass ?(?:word|code)|passwd|pin(?: code)?|otp|cv[vc]2?|(?:verification|security) code|kode (?:verifikasi|keamanan|otp)|(?:kata )?sandi"
     r"|(?:sign|log)[ -]?in (?:with|as) \S+ (?=/))"
 )
-_WORD = r"(?!\S+@\S+\.\w)(?=[^\s\"]*(?:\d|\w[!@#$%^&*+=~_|\\<>?]\w))[^\s\",;]{3,}"
+_WORD = r"(?=[^\s\"]*(?:\d|\w[!@#$%^&*+=~_|\\<>?]\w))[^\s\",;]{3,}"
 _VALUE = rf"(?:[\"\u201c]([^\"\u201c\u201d]{{1,200}})[\"\u201d]|(?<!\w)'([^'\n]{{1,200}})'(?!\w)|({_WORD}))"
+# Not a value: an e-mail address somebody is written to or logs in with ("mail ana@x.io for the password").
+_ADDRESSED = r"(?:(?<=\bto )|(?<=\bas )|(?<=mail )|(?<=\bke )|(?<=user )|(?<=username )|(?<=login ))[\w.+-]+@(?:[a-z\d-]+\.)+[a-z]{2,}(?![^\s,;.!?)])"
+_PASSWORD = r"\b(?:pass ?(?:word|code)|(?:kata )?sandi)\b"
 _STATE = (
-    r"(?:\w+ed|(?:not|too|very|still|now|never|always|also|only|being|hidden|wrong|(?:in)?correct|(?:in)?valid|missing|shown|(?:in)?visible|empty|blank|optional"
-    r"|how|what|where|when|why|which|who|if|the|an?|on|in|at|to|for|from|of|with|by|as|and|or|no|yes|same|case|strong|weak|long|short|set|sent|kept|manager|field|box|mandatory|ok"
-    r"|tidak|belum|sudah|wajib|kosong|salah|benar|diperlukan|tersembunyi|yang|di|ke|dari|untuk|huruf)\b)"
+    r"(?:\w+ed|not|still|now|always|never|hidden|wrong|(?:in)?correct|(?:in)?valid|missing|shown|(?:in)?visible|empty|blank|optional|mandatory"
+    r"|how|what|where|same|strong|weak|long|short|set|sent|kept|ok(?:ay)?|fine|good|ready|yes|no|field|box|manager"
+    r"|belum|sudah|wajib|kosong|salah|benar|diperlukan|tersembunyi)\b"
 )
+# "password: tips and tricks" goes on; "password: X and log in" does not.
+_NEXT = r"(?:and|dan) (?:then|log|sign|press|click|tap|hit|type|enter|submit|open|go|choose|select|use|fill|save|send|masuk|tekan|klik|buka|kirim)\b"
+_ENDS = r"[^\S\n]*(?:$|[\n,;.!?)]|(?:then|lalu)\b|"
+_LAST = rf"\s*(?!{_STATE})((?>[\w!@#$%^&*](?:[^\s\",;.!?)]|[.!?)](?=\w))*))(?={_ENDS}"
 _GIVES = re.compile(
     rf"(?<!called )(?<!named )(?<!titled ){_CREDENTIAL}(?:(?: (?:field|box))?\s*(?:is\b|adalah\b|dengan\b|[:=/])?| for (?:the |my )?\w+(?: is\b| ?[:=]))\s*{_VALUE}"
-    rf"|{_VALUE}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+(?:(?:the|my|a|your)\s+)?{_CREDENTIAL}"
+    rf"|(?<![^\s(\[:,;\"'\u201c])(?!{_ADDRESSED}){_VALUE}\s+(?:in|into|as|for|on|ke|di|sebagai)\s+(?:(?:the|my|a|your)\s+)?{_CREDENTIAL}"
     r"(?= (?:field|box|on|in|for|at|to|then|and|but|or|lalu|dan)\b|\s*(?:$|[,;.!?:)\n]))"
-    rf"|\b(?:pass ?(?:word|code)|(?:kata )?sandi)\s*(?:is\b|adalah\b|dengan\b|[:=])\s*(?!{_STATE})([\w!@#$%^&*][^\s\",;]*)",
+    rf"|{_PASSWORD}\s*(?:is|adalah|dengan)\b(?!\s*:){_LAST}(?:and|dan)\b))"
+    rf"|{_PASSWORD}\s*(?:(?:is|adalah|dengan)\b\s*:|[:=]){_LAST}{_NEXT}))",
+    re.I,
+)
+# "use X as the password", "type X into the password field": X, whatever it is.
+_AS_PASSWORD = re.compile(
+    rf"\buse\s+(?!(?:it|this|that)\s)([^\s,;](?:(?!\.\s)[^,;\n]){{0,80}}?)\s+as\s+(?:(?:the|my|a|your)\s+)?{_PASSWORD}"
+    rf"|\b(?:type|enter|put|write|fill|input|ketik|isi|masukkan|and|then|dan|lalu)\s+(?!(?:it|this|that)\s)((?:(?!\b(?:in|into|and|then|ke|di|dan|lalu)\b|{_PASSWORD}|\.\s)[^,;\n]){{1,80}}?)"
+    rf"\s+(?:in|into|ke|di)\s+(?:(?:the|my|a|your)\s+)?(?:{_PASSWORD} (?:field|box)|(?:kolom|kotak) {_PASSWORD})",
     re.I,
 )
 _CARD = re.compile(r"\b(?:card|kartu|visa|mastercard)\b", re.I)
@@ -166,6 +182,7 @@ def secret_texts(task: str) -> list[str]:
     """What this task gives as a password, code or card number."""
     task = _digits_joined(task)
     out = [next(filter(None, m.groups())).strip(" .!?)'") for m in _GIVES.finditer(task)]
+    out += {next(filter(None, m.groups())).strip(" .!?)'\"\u201c\u201d") for m in _AS_PASSWORD.finditer(task)} - {*out, ""}
     if _CARD.search(task):
         out += re.findall(r"(?<!\d)\d{12,19}(?!\d)", task)
     # The same number may be the postcode or the quantity too: then only the field says which it is.
