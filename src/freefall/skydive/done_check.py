@@ -77,7 +77,7 @@ _BEST_FIRST = re.compile(r"\b(?:most \w+|\w{3,}est)\b", re.I)
 _AT = r"(?:on|in|at|of|from|di|dari|pada|dalam|em|n[oa]s?|d[oa]s?|de)"
 # A word of these makes it more than one noun phrase: where to put or whom to send something, a second clause, a pronoun.
 _SECOND = re.compile(
-    r"\b(?:to|into|onto|via|ke|kepada|lewat|para|pra|ao|aos|\u00e0|\u00e0s|and|then|or|but|if|when|while|so|dan|lalu|terus|kemudian|atau|kalau|e|ou|mas|depois|se"
+    r"\b(?:to|into|onto|via|by|for|ke|kepada|lewat|para|pra|ao|aos|\u00e0|\u00e0s|and|then|or|but|if|when|while|so|dan|lalu|terus|kemudian|atau|kalau|e|ou|mas|depois|se"
     r"|you|we|us|me|him|her|them|one|kamu|anda|dia|ele|ela|satu|please|tolong|dong|cart|basket|bag|keranjang|carrinho)\b",
     re.I,
 )
@@ -136,6 +136,8 @@ def plain_question(task: str, going: bool = False) -> bool:
         most = 6 if at in ("of", "de", "dari") else 3 if at in ("on", "in", "at", "from") else 2
         if _THIS.search(where) or len(_ARTICLE.sub("", where, count=1).split()) > most or (most == 3 and re.search(r" \w+ing\b", where)):
             return False
+    if re.search(r" \w{2,}ing .|(?: \w+){3} \w{2,}ed$", noun):  # "the cheapest mug ordering two", "the oldest mail archived"
+        return False
     for part in (noun, *place):
         if (best := _BEST.search(part)) and part[best.end() :].strip():
             return False

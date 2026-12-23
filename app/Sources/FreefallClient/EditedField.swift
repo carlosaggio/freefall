@@ -35,10 +35,12 @@ extension Executor {
         var range: () -> NSRange?
         var select: (NSRange) -> Bool
         /// Part of a web page, which may keep its selection to itself.
-        var inPage: () -> Bool = { false }
+        var inPage: () -> Bool
+        var focused: () -> Bool
 
-        init(text: @escaping () -> String?, range: @escaping () -> NSRange?, select: @escaping (NSRange) -> Bool, inPage: @escaping () -> Bool = { false }) {
-            (self.text, self.range, self.select, self.inPage) = (text, range, select, inPage)
+        init(text: @escaping () -> String?, range: @escaping () -> NSRange?, select: @escaping (NSRange) -> Bool,
+             inPage: @escaping () -> Bool = { false }, focused: @escaping () -> Bool = { true }) {
+            (self.text, self.range, self.select, self.inPage, self.focused) = (text, range, select, inPage, focused)
         }
 
         init(_ node: AXNode, pid: pid_t) {
@@ -52,7 +54,10 @@ extension Executor {
                 }
             }, range: { node.timed { _ in f.readRange() } },
             select: { r in node.timed { _ in f.isSettable(kAXSelectedTextRangeAttribute) && f.setRange(r) } },
-            inPage: { Executor.inWebPage(node, pid: pid) })
+            inPage: { Executor.inWebPage(node, pid: pid) }, focused: {
+                guard Apps.frontmost?.processIdentifier == pid, let now = AXNode.application(pid: pid).timed({ $0.focused }) else { return false }
+                return CFEqual(now.element, node.element)
+            })
         }
 
         /// An empty field may have no value at all (Catalyst) or give its placeholder. `inside`: the texts in a rich editor.
@@ -90,9 +95,12 @@ extension Executor {
             guard let before, !TypedText.clean(before).isEmpty, f.range() != nil else { return }
             let least = TypedText.clean(before).utf16.count
             func all() -> Bool { f.range().map { $0.length >= least } ?? false }
-            if wait(0.2, all) || stopRequested() { return }
-            let count = (f.text() ?? before).utf16.count
-            if f.select(NSRange(location: 0, length: count)), wait(0.2, all) {
+            // Something is selected: the block or the cell the app means (Notion, a table in Notes). Never more than that.
+            if wait(0.2, { (f.range()?.length ?? 0) > 0 }) || stopRequested() { return }
+            let text = f.text() ?? before, count = text.utf16.count
+            // The keys may have moved the focus. Then nothing is known of what is selected there.
+            guard f.focused(), !stopRequested(), let caret = f.range(), caret.length == 0 else { return }
+            if !Self.inEmptyLine(text, caret.location), f.select(NSRange(location: 0, length: count)), wait(0.2, all) {
                 out.observed["selected"] = "ax"
                 return
             }
@@ -107,11 +115,22 @@ extension Executor {
         report(f, before: before, &out)
     }
 
+    /// The caret stands in an empty line of a longer text: that may be an empty block, which is all that cmd+a took.
+    static func inEmptyLine(_ text: String, _ caret: Int) -> Bool {
+        let t = text as NSString
+        guard caret <= t.length else { return false }
+        let line = t.substring(with: t.lineRange(for: NSRange(location: caret, length: 0)))
+        return TypedText.clean(line).isEmpty
+    }
+
+    /// Counted in Unicode scalars: one visible character can carry hundreds.
+    static func short(_ s: String, _ most: Int) -> String { String(String.UnicodeScalarView(s.unicodeScalars.prefix(most))) }
+
     func report(_ f: EditedField, before: String?, _ out: inout ExecOutcome) {
         guard !stopRequested(), let now = f.text() else { return }
-        out.observed["field"] = String(now.prefix(Self.fieldLimit))
+        out.observed["field"] = Self.short(now, Self.fieldLimit)
         out.observed["field_chars"] = String(now.unicodeScalars.count)
-        if let before { out.observed["field_before"] = String(before.prefix(Self.fieldLimit)) }
+        if let before { out.observed["field_before"] = Self.short(before, Self.fieldLimit) }
     }
 }
 

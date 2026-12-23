@@ -614,6 +614,7 @@ import Testing
     /// A field that applies what was posted only after `lag` reads. `obeys`: cmd+a selects; `takes`: a selection can be set.
     final class Box {
         var text: String, caret: NSRange, lag = 0, obeys = true, takes = true, web = false, sets = 0
+        var block: NSRange?, focused = true
         var due: [() -> Void] = []
         init(_ text: String) { (self.text, caret) = (text, NSRange(location: text.utf16.count, length: 0)) }
         func tick() {
@@ -640,7 +641,7 @@ import Testing
             if e.kind == .unicode { let t = e.text ?? ""; box.due.append { [box] in box.insert(t) } }
             guard e.kind == .keyDown, let k = e.key else { return }
             keys.append(k)
-            if k == "a", box.obeys { box.due.append { [box] in box.caret = NSRange(location: 0, length: box.text.utf16.count) } }
+            if k == "a", box.obeys { box.due.append { [box] in box.caret = box.block ?? NSRange(location: 0, length: box.text.utf16.count) } }
             if Keys.normalize(k) == "delete" { box.due.append { [box] in box.delete() } }
         }
     }
@@ -652,7 +653,7 @@ import Testing
         e.webField = { nil }
         e.editedField = {
             Executor.EditedField(text: { b.tick(); return b.text }, range: { b.tick(); return b.caret },
-                                 select: { b.sets += 1; if b.takes { b.caret = $0 }; return b.takes }, inPage: { b.web })
+                                 select: { b.sets += 1; if b.takes { b.caret = $0 }; return b.takes }, inPage: { b.web }, focused: { b.focused })
         }
         return (e, p)
     }
@@ -688,6 +689,50 @@ import Testing
         #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
         #expect(e.execute(.type(text: "new"), mapping: nil).observed["field"] == "new")
         #expect(!p.keys.contains("return"))
+    }
+
+    /// Notion, a table in Notes: the first cmd+a takes one block or cell. All of it would be lost at the backspace.
+    @Test func aBlockThatTheAppSelectsIsNotMadeTheWholeText() {
+        let text = "Title\nblock two\nkeep this\nand this"
+        let b = Box(text), (e, _) = edits(b)
+        b.block = NSRange(location: 6, length: 9)
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok && b.sets == 0 && b.caret == b.block)
+        #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "Title\n\nkeep this\nand this")
+        // The block is empty: nothing is selected, and that is no reason to take the others.
+        b.text = "Title\n\nkeep this"
+        (b.block, b.caret) = (NSRange(location: 6, length: 0), NSRange(location: 6, length: 0))
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).error?.hasPrefix(Executor.selectedNothing) == true && b.sets == 0)
+    }
+
+    @Test func nothingIsSelectedInAFieldThatLostTheFocusNorAfterStop() {
+        let b = Box("test"), (e, _) = edits(b)
+        b.obeys = false
+        b.focused = false
+        _ = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+        #expect(b.sets == 0)
+        b.focused = true
+        var sleeps = 0
+        e.axTypeSleep = { _ in sleeps += 1 }
+        e.stopRequested = { sleeps >= 3 }
+        _ = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+        #expect(b.sets == 0 && sleeps == 3)
+    }
+
+    @Test func stackedAccentsDoNotMakeAReportLong() {
+        let b = Box(String(repeating: "a" + String(repeating: "\u{301}", count: 200), count: 1000)), (e, _) = edits(b)
+        let out = e.execute(.type(text: "x"), mapping: nil)
+        #expect((out.observed["field"]?.unicodeScalars.count, out.observed["field_before"]?.unicodeScalars.count) == (2000, 2000))
+        var web = done()
+        e.confirm(.init(text: "x", before: "", read: { b.text }), &web)
+        #expect(web.observed["value"]?.unicodeScalars.count == 200)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FREEFALL_NO_INPUT"] != nil))
+    func theTestsReachNoRealInputOrField() {
+        #expect(throws: PostError.noPostAccess) { try CGEventPoster().post(OSEvent(.sleep), to: .system) }
+        let e = Executor(mode: .drive)
+        #expect(e.focusedField() == nil && e.editedField?() == nil && e.webField() == nil)
+        #expect(Executor(mode: .drive, poster: RecordingPoster()).webField() == nil)
     }
 
     @Test func aFieldThatCannotBeSelectedSaysSo() {

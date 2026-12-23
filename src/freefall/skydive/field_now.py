@@ -9,6 +9,8 @@ field_chars; app/Sources/FreefallClient/EditedField.swift). Never of a password 
 - The last thing the answer says about the text decides: typed, replaced, cleared, deleted. An answer that says nothing about
   it ("All done") is held against the last thing the task asks for.
 - Only while the edit is the last thing that happened: after Return, a click or a press the app may have taken the text.
+- Apps write a text their own way (a phone number, a date, autocorrect): typed text is missing only when the field is empty or
+  as before, or, after a deletion, when the answer still names all of it.
 - A field that says otherwise sends the done back, once. Then the completion check judges, with the text of the field.
 - Nothing known (an older app, a field without a value): the completion check judges a picture taken after the keys landed.
 
@@ -39,19 +41,28 @@ _KINDS = (("cleared", _CLEARED), ("empty", _EMPTY), ("deleted", _DELETED), ("rep
 _CLAUSES = re.compile(r"[.,;:!?\n]+|\b(?:and|then|but|dan|lalu|kemudian|e|depois|mas)\b", re.I)
 _NOT = re.compile(r"\b(?:not|never|without|no|jangan|tanpa|tidak|belum|n[a\u00e3]o|sem|nunca)\b|n['\u2019]t\b", re.I)
 _A_PART = re.compile(r"\b(?:last|first|one|letters?|characters?|words?|lines?|part|huruf|kata|baris|letras?|palavras?|linhas?)\b", re.I)
+# What a field is called when typing was the last thing: "emptied the trash" is about something else.
+_FIELD = re.compile(r"\b(?:it|box|field|input|text|message|kotak|kolom|teks|pesan|caixa|campo|texto|mensagem)\b", re.I)
 _QUOTED = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
 
 
-def _claim(text: str) -> tuple[str, str] | None:
-    """The last thing said about the text of a field: (kind, clause)."""
-    last = None
-    for clause in _CLAUSES.split(_QUOTED.sub(" x ", text or "")):
+def _claim(text: str) -> tuple[str, str, str] | None:
+    """The last thing said about the text of a field: (kind, clause, what is said after it)."""
+    last, text = None, text or ""
+    plain = _QUOTED.sub(lambda m: "x".center(len(m[0])), text)
+    ends = [(m.start(), m.end()) for m in _CLAUSES.finditer(plain)]
+    for start, end in zip([0, *(e for _, e in ends)], [*(s for s, _ in ends), len(plain)], strict=True):
+        clause = plain[start:end]
         if _NOT.search(clause):
             continue
         found = min(((m.start(), kind) for kind, words in _KINDS if (m := words.search(clause))), default=None)
         if found:
-            last = (found[1], clause)
+            last = (found[1], clause, text[end:])
     return last
+
+
+def _named(what: str, text: str) -> bool:
+    return bool(what.strip()) and re.search(rf"(?<!\w){re.escape(what.strip())}(?!\w)", text, re.I) is not None
 
 
 def _letters(text: str) -> str:
@@ -89,20 +100,22 @@ class FieldNow:
         if typed:
             self._typed = str(cmd.args.get("text") or "")
 
-    def _wrong(self, kind: str, clause: str, own: bool) -> bool:
+    def _wrong(self, kind: str, clause: str, after: str, own: bool, said: str) -> bool:
         v, typed = self.value or "", self._typed
         if kind in ("cleared", "empty"):
             # "left the comment empty" is about another field; so may be what only the task says.
-            return bool(v.strip()) and (self._deleted or (own and kind == "cleared"))
+            if not v.strip() or _named(typed, after) or _named(v, after):
+                return False  # "cleared the title and set it to Q3 plan"
+            return self._deleted or (own and kind == "cleared" and (len(clause.split()) < 2 or _FIELD.search(clause) is not None))
         if kind == "deleted":
-            if not self._deleted or not v.strip() or _A_PART.search(clause):
+            if self.cut or not self._deleted or not v.strip() or _A_PART.search(clause):
                 return False
             return v == self.before or bool(typed and typed.startswith(v))
         if not typed.strip() or self.cut:
             return False
         t, now = _letters(typed), _letters(v)
         if t not in now:
-            return True
+            return not now or (_named(typed, said) if self._deleted else v == self.before)
         old = _letters(self.before or "")
         return kind == "replaced" and not self._deleted and bool(old) and now in (old + t, t + old)
 
@@ -110,9 +123,9 @@ class FieldNow:
         """What to tell the planner when the field says otherwise than the answer."""
         if not self.edited or self.value is None:
             return None
-        said = _claim(summary)
-        claim = said or _claim(task)
-        if claim is None or not self._wrong(*claim, said is not None):
+        own = _claim(summary)
+        claim = own or _claim(task)
+        if claim is None or not self._wrong(*claim, own is not None, summary if own else task):
             return None
         holds = f"now holds {self.text()}" if self.value.strip() else "is now empty"
         return (

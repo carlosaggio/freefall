@@ -622,6 +622,8 @@ def test_plain_question():
         "Find the cheapest mug at the shop reserving two", "Encontre a caneca mais barata na loja compra duas",
         "Ada yang bisa pesenin mug termurah?", "Siapa yang bisa pesenin mug termurah", "Sebutkan Ana harga mug termurah", "sebutkan ana mug termurah",
         "Cari mug termurah dan sebutkan Ana harganya",
+        "Find the cheapest flight for Ana on WhatsApp", "Tell me the cheapest mug by WhatsApp", "Find the cheapest mug ordering two",
+        "Find an available slot tomorrow booking Ana", "Find the oldest unread mail archived",
     ):  # fmt: skip
         assert not plain_question(t), t
     assert plain_question("Open the shop and tell me the cheapest mug", going=True) and not plain_question("Open the latest issue", going=True)

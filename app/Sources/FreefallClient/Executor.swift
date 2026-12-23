@@ -267,6 +267,7 @@ public final class Executor {
         if self.poster is CGEventPoster {
             textTarget = { [unowned self] in self.liveTextTarget() }
             editedField = { [unowned self] in self.liveEditedField() }
+            webField = { [unowned self] in self.liveWebField() }
             promptAt = { [unowned self] in SystemPrompt.live($0, held: $1, node: $2, pointer: self.pointerLocation()) }
             refusePrompt = { [unowned self] in SystemPrompt.refuse($0, goesOn: self.goesOn) }
             promptCloses = { [unowned self] in SystemPrompt.closes($0, goesOn: self.goesOn) }
@@ -554,9 +555,10 @@ public final class Executor {
 
     /// Set while a `type #N` does its own read-back.
     var pendingRead: ReadBack?
-    /// Tests replace how the focused web field is found.
-    lazy var webField: () -> AXNode? = { [unowned self] in
-        guard let node = self.focusedField(), let pid = Apps.frontmost?.processIdentifier else { return nil }
+    /// The focused field when it is part of a web page. Like `editedField` it looks only with a poster that reaches the Mac.
+    var webField: () -> AXNode? = { nil }
+    func liveWebField() -> AXNode? {
+        guard let node = focusedField(), let pid = Apps.frontmost?.processIdentifier else { return nil }
         return Self.inWebPage(node, pid: pid) ? node : nil
     }
     /// The field an edit goes to, of any app. nil without a poster that reaches the Mac: a test must never read,
@@ -565,6 +567,7 @@ public final class Executor {
 
     /// The text field with the focus, once a click before it has moved the focus there.
     func focusedField() -> AXNode? {
+        if CGEventPoster.refuses { return nil }
         // Right after a click the page still names the field that had the focus before.
         for i in 0..<15 {
             if stopRequested() { return nil }
@@ -646,7 +649,7 @@ public final class Executor {
             out.error = Self.typeJoined
             out.observed["readback"] = "joined"
         } else if result == .landed {
-            out.observed["value"] = String((last ?? "").prefix(200))
+            out.observed["value"] = Self.short(last ?? "", 200)
         } else if silent {
             out.observed["readback"] = "none"
         } else {

@@ -143,7 +143,22 @@ TYPED, CUT = ('type "test"', "", "test"), ("press backspace", "test", "tes")
     ([('type "test"', "old", "test")], "Replaced the text with test", "", False),
     ([('type "bar"', "the foo", "the bar")], "Replaced foo with bar", "", False),
     ([('type "5551234567"', "", "(555) 123-4567")], "Typed the number", "", False),
-    ([('type "hello"', "", "hel")], "Typed hello", "", True),
+    # An app may write it its own way (a phone number, a date, autocorrect): only nothing or no change is surely wrong.
+    ([('type "hello"', "", "hel")], "Typed hello", "", False),
+    ([('type "2026-12-24"', "", "24 Dec")], "Typed the date", "", False),
+    ([('type "4111111111111111"', "", "\u2022\u2022\u2022\u2022 1111")], "Typed the number", "", False),
+    ([('type "teh"', "old ", "old the")], "Typed teh", "", False),
+    ([('type "hello"', "old", "old")], "Typed hello", "", True),
+    ([('type "hello"', "", "")], "Typed hello", "", True),
+    ([('type "helloo"', "", "helloo"), ("press backspace", "helloo", "hello")], "Typed hello", "", False),
+    ([('type "helloo"', "", "helloo"), ("press backspace", "helloo", "hello")], "Typed helloo", "", True),
+    ([('type "Q3 plan"', "", "Q3 plan")], "Cleared the old title and set it to Q3 plan", "", False),
+    ([('type "Q3 plan"', "", "Q3 plan")], 'Cleared the text and set it to "Q3 plan"', "", False),
+    ([('type "Q3 plan"', "", "Q3 plan")], "All done", "Clear the text and set it to Q3 plan", False),
+    ([TYPED], "Emptied the trash", "", False),
+    ([TYPED], "Typed test and emptied the trash", "", False),
+    ([TYPED], "Typed test and cleared the box", "", True),
+    ([TYPED, ("press backspace", "test", "t")], "Typed test, then cleared the text", "", True),
     ([('type "hello"', "", "Hello ")], "Wrote hello", "", False),
     ([TYPED, ("press return", "test", "")], "Typed test", "", False),  # sent or submitted: the field says nothing about it
     ([TYPED, ("click 5 5", None, None)], "Typed test, then cleared it", "", False),
@@ -159,3 +174,5 @@ def test_a_long_text_is_only_known_to_its_cut():
     f = FieldNow()
     f.line(parse_line('type "end"'), "", "x" * 50, chars=900)
     assert f.wrong("Typed end", "") is None and f.wrong("Typed end, then cleared it", "") is not None
+    f.line(parse_line("press backspace"), "x" * 50, "x" * 50, chars=899)  # taken out behind what is known
+    assert f.wrong("Deleted the last part", "") is None and f.wrong("Deleted the text", "") is None

@@ -12,6 +12,8 @@ set -eu
 # Never the real ai.freefall.app Keychain items: a suite that forgets to set
 # KeychainStore.service still reads and writes a throwaway one.
 export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.freefall.tests}"
+# Fork: no test types, clicks or reads a field on this Mac (CGEventPoster.refuses).
+export FREEFALL_NO_INPUT=1
 cd "$(dirname "$0")/.."
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
