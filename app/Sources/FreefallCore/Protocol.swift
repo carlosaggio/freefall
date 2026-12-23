@@ -365,7 +365,10 @@ public struct AXPage: Codable, Equatable, Sendable {
         guard let c = URLComponents(string: raw), let scheme = c.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else { return nil }
         var out = scheme + "://" + (c.host ?? "")
         if let port = c.port { out += ":\(port)" }
-        out += c.percentEncodedPath
+        // "/a;jsessionid=...": a session, no part of the page's name.
+        out += c.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map { p in
+            p.contains("=") ? String(p.prefix { $0 != ";" }) : String(p)
+        }.joined(separator: "/")
         if let q = c.percentEncodedQuery, !q.isEmpty { out += "?~" + digest(q) }
         // `#/orders` is a page of a single-page app; anything after a `?` in it may hold a token.
         if let f = c.percentEncodedFragment, f.hasPrefix("/") || f.hasPrefix("!/") { out += "#" + (f.split(separator: "?").first.map(String.init) ?? "") }

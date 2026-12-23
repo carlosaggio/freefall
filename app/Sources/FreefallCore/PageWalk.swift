@@ -216,10 +216,14 @@ public struct PageWalk<Node> {
     /// browser may leave the divs out; then a name and what follows it, up to the next name. Its heading stays marked.
     private mutating func join(_ from: [Int]) {
         let cards = zip(from, from.dropFirst()).map { $0..<$1 }.filter(isCard)
-        if cards.count > 1 { return cards.reversed().forEach { merge($0) } }
+        if cards.count > 1 {
+            // A number right before the first may be the price of the first: then each group holds the next one's.
+            if let first = cards.first?.lowerBound, first > 0, lines[first - 1].kind == nil, hasNumber(lines[first - 1]) { return }
+            return cards.reversed().forEach { merge($0) }
+        }
         // Without the groups only an even list tells what belongs to which name: headings of one level, each with as many
-        // lines after it, but for the last, behind which the page may go on. A text right before the first may be the
-        // first one's own, above its name; then all stay as they are.
+        // lines after it, but for the last, behind which the page may go on. Whatever stands before the first may be the
+        // first one's own, above its name. So only the start of the page or its title may; else all stay as they are.
         guard cut == nil, let start = from.first else { return }
         let heads = (start..<lines.count).filter { lines[$0].kind == "heading" }
         let after = heads.map { h in lines[(h + 1)...].prefix { $0.kind == nil }.count }
@@ -231,9 +235,20 @@ public struct PageWalk<Node> {
             guard after[i] == n, heads[i] + n + 1 == run[0], levels[heads[i]] == levels[last] else { break }
             run.insert(heads[i], at: 0)
         }
-        guard run.count > 1, run[0] == start || lines[run[0] - 1].kind != nil else { return }
+        guard run.count > 1, isTitle(before: run[0]) else { return }
         let items = run.map { $0..<$0 + n + 1 }
         if items.allSatisfy(isCard) { items.reversed().forEach { merge($0) } }
+    }
+
+    private func hasNumber(_ l: PageLine) -> Bool {
+        l.parts.contains { [$0.text, $0.value].contains { $0?.contains(where: \.isNumber) ?? false } }
+    }
+
+    /// Nothing at all, or a heading of a higher level than the one at `i`, without a number in it.
+    private func isTitle(before i: Int) -> Bool {
+        guard i > 0 else { return true }
+        guard lines[i - 1].kind == "heading", !hasNumber(lines[i - 1]), let up = Int(levels[i - 1]), let own = Int(levels[i]) else { return false }
+        return up < own
     }
 
     private func isCard(_ r: Range<Int>) -> Bool {
@@ -383,10 +398,10 @@ public struct PageWalk<Node> {
     /// Addresses in the text as in `AXPage`: no user name, no password, and a query only as its digest; also those without a
     /// scheme (localhost:3000/a?token=, /a?token=, x.io/a#access_token=).
     static func scrubbed(_ s: String, digest: (String) -> String) -> String {
-        guard s.contains(where: { "?@#:".contains($0) }) else { return s }
+        guard s.contains(where: { "?@#:;".contains($0) }) else { return s }
         // Word by word, so the patterns below, which look anew from every letter, never meet a long one.
         return s.split(separator: " ", omittingEmptySubsequences: false).map { word in
-            guard word.contains(where: { "?@#:".contains($0) }) else { return String(word) }
+            guard word.contains(where: { "?@#:;".contains($0) }) else { return String(word) }
             guard word.unicodeScalars.count > longWord else { return scrub(String(word), digest) }
             // Chinese and Japanese have no spaces; an address is plain ASCII. What is longer still is left out.
             var out = "", run = ""
@@ -424,6 +439,7 @@ public struct PageWalk<Node> {
             while let c = raw.last, ".,;:!)]".contains(c) { tail = String(raw.removeLast()) + tail }
             if !raw.isEmpty { out.replaceSubrange(r, with: "?~" + digest(raw) + tail) }
         }
+        out = PageAddress.parameter.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
         return out
     }
 }
@@ -432,7 +448,9 @@ private enum PageAddress {
     static let address = try! NSRegularExpression(pattern:
         #"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+"#  // with a scheme
         + #"|(?<![\w@/])(?:[\w.~%+-]+:[^\s/@]+@)?(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d+)?(?:/[^\s"'<>?]*)?\?[^\s"'<>]+"#  // x.io/a?b
-        + #"|(?<![\w/])[\w.~%+-]+:[^\s/@]+@(?:[\w-]+\.)+[A-Za-z]{2,}[^\s"'<>]*"#)  // ana:pw@x.io
+        + #"|(?<![\w/])[\w.~%+-]+:[^\s/@]+@[\w-][^\s"'<>]*"#)  // ana:pw@x.io, root:pw@localhost
+    /// What Java servers and others put into the path: /a;jsessionid=...
+    static let parameter = try! NSRegularExpression(pattern: #"(?<=[^\s;]);[\w.~%-]+=[^\s"'<>/?#;,]*"#)
     /// Whatever stands before it: a query of an address without a scheme or a host name, or one that sets something.
     static let query = try! NSRegularExpression(pattern:
         #"(?:(?<=/)|(?<=/[^\s"'<>?#]{1,200})|(?<=localhost)|(?<=:\d{2,5})|(?<=\.\d{1,3}))\?(?!~[0-9a-f]{8}(?![0-9a-f]))[^\s"'<>]+|[?#](?!~[0-9a-f]{8}(?![0-9a-f]))[^\s"'<>=]*=[^\s"'<>]*"#)

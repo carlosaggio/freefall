@@ -22,8 +22,8 @@ What each safety check does with text that is not on screen:
 - one Send per message (`send_once`): does not count. Old messages above the screen are no proof that one went out.
 - what a UI test saw (pages, findings): does not count. It is about what a user would have seen.
 - done: a number in the answer counts as shown (`Seen.page`), so it is not refused as made up. It ends the job without the
-  completion check only when every clause of the task asks or looks something up (`only_asks`), the page is still in front
-  and was read to its end (`Seen.only_read`). For anything else a number on a page says nothing about what was done.
+  completion check only when the whole task is one plain question (`plain_question`), the page is still in front
+  and was read to its end (`Seen.only_read`), with no more pages behind it (`goes_on`). For anything else a number on a page says nothing about what was done.
   A number the task itself names counts only when the task merely asks (`Seen.left_out`): "set it to 25" is not done
   because 25 stands further down.
 
@@ -55,6 +55,29 @@ CUTS = {
     "nodes": "the page has too many parts",
     "time": "the app answered too slowly",
 }
+MORE = "the list goes on: the page has a control for more of it, or is still loading"
+_MORE = re.compile(
+    r"(?:next(?: page)?|(?:load|show|see|view) more(?: \w+)?|more results|older(?: posts)?|selanjutnya|berikutnya|(?:muat|lihat|tampilkan) (?:lebih banyak|lainnya|lagi)"
+    r"|(?:pr[o\u00f3]xim[oa]|seguinte)(?: p[a\u00e1]gina)?|(?:carregar|ver|mostrar) mais(?: \w+)?|loading(?: \w+)?|memuat|carregando)[\W_]*",
+    re.I,
+)
+_OF = re.compile(
+    r"(?:\b(?:page|halaman|p[a\u00e1]gina)\W{0,3}(\d+)|\b\d+ ?(?:-|\u2013|\u2014|to) ?(\d[\d.,]*)) ?(?:of|/|dari|de) ?(\d[\d.,]*)", re.I
+)
+
+
+def goes_on(line: list[tuple[str | None, str]]) -> bool:
+    """A line (role, text) that says there is more of the list than this page: "Next", "Load more", "Loading...", "Page 1 of 5",
+    "1-20 of 95", or links 1 2 3."""
+    if any(role not in ("field", "heading", "image") and _MORE.fullmatch(t.strip(" \u00ab\u00bb\u2039\u203a<>\u2190\u2192.")) for role, t in line):
+        return True
+    for m in _OF.finditer(" ".join(t for _, t in line)):
+        at, of = (int(re.sub(r"\D", "", v) or 0) for v in (m[1] or m[2], m[3]))
+        if at < of:
+            return True
+    return False
+
+
 WHY = {
     "no_app": "the app in front is not one of this task's",
     "no_window": "no window is in front",
@@ -75,6 +98,7 @@ class PageText:
     page: dict | None = None
     cut: str | None = None
     error: str | None = None
+    more: bool = False  # `cut` because the list goes on behind it
     shown: bool = False  # not read: the window shows everything it has
 
 
@@ -96,6 +120,7 @@ def parse(data) -> PageText:
         out.shown = True
         return out
     left, lines = MAX_CHARS, data.get("lines")
+    pages: list[int] = []  # links that are page numbers, in a row
     cut = data.get("cut")
     out.cut = CUTS.get(_one_of(cut, CUTS))
     for line in lines if isinstance(lines, list) else []:
@@ -106,7 +131,7 @@ def parse(data) -> PageText:
             out.cut = CUTS["characters"]
             break
         kind = _one_of(line.get("kind"), KINDS)
-        said = []
+        said, plain = [], []
         for p in parts[:MAX_PARTS]:
             if not isinstance(p, dict) or left <= 0:
                 continue
@@ -123,16 +148,24 @@ def parse(data) -> PageText:
                 " ".join(filter(None, (role, quote(text) if text else None, f"= {quote(value)}" if value else None)))
             )
             if text:
+                plain.append((role, text))
+                if role in ("link", "button") and re.fullmatch(r"\d{1,3}", text):
+                    pages = [*pages, int(text)] if pages and int(text) == pages[-1] + 1 else [int(text)]
+                    out.more = out.more or len(pages) > 1
                 (out.headings if "heading" in (kind, role) else out.texts).append(text)
             if value:
                 (out.fields if role == "field" else out.texts).append(value)
         if len(parts) > MAX_PARTS:
             out.cut = out.cut or CUTS["nodes"]
+        out.more = out.more or goes_on(plain)
         if said:
             head = {"heading": "heading ", "row": "row: ", "item": "item: "}.get(kind, "")
             out.lines.append("| " + head + " | ".join(said))
     if not out.lines:
         out.error = WHY["no_text"]
+    out.more = out.more and out.cut is None
+    if out.more:
+        out.cut = MORE
     return out
 
 
@@ -142,7 +175,9 @@ def block(text: PageText, asked: bool = True) -> str:
     if text.page and text.page.get("url"):
         where += f", {quote(text.page['url'])}"
     ends = (
-        f"End of the page text, but not of the page: {text.cut}. What comes after is not here; scroll there for it."
+        f"End of the text of this page, but {text.cut}. For what is not here go on to the next page, or load more."
+        if text.more
+        else f"End of the page text, but not of the page: {text.cut}. What comes after is not here; scroll there for it."
         if text.cut
         else "End of the page text. What the page loads only when you scroll is not in it."
     )

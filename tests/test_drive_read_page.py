@@ -12,7 +12,7 @@ import pytest
 from freefall.brain.prompt import READ_PAGE_HINT
 from freefall.commands import Command, LineParser, parse_line
 from freefall.skydive import page_text, whole_page
-from freefall.skydive.done_check import Seen, only_asks
+from freefall.skydive.done_check import Seen, plain_question
 
 from brain_host import as_brain_host
 from test_background_recovery import planner
@@ -592,50 +592,194 @@ def test_a_number_further_down_does_not_say_that_a_part_was_done():
     seen.page(page_text.parse(dict(lines=[dict(parts=[dict(text="25 in stock")])])))
     seen.line(parse_line('type "30"'))
     assert seen.left_out("Set the first to 30 and the second to 25") == ["25"]
-    assert seen.left_out("Is there a mug for 30 or 25?") == []
+    assert seen.left_out("Is there a mug of 30 cm in shop 25?") == []
 
 
-def test_only_asks():
+def test_plain_question():
+    """The whole task is one short question; anything around it goes to the judge."""
     for t in (
-        TASK,
-        "What is the total?",
-        "Berapa harga termurah?",
-        "Can you tell me how many mugs there are?",
-        "Compare the plans, which is the cheapest?",
-        "Cari mug termurah, berapa harganya?",
-        "Qual \u00e9 o mais barato?",
-        'Which article has "add to cart" in its title?',
-    ):
-        assert only_asks(t), t
+        TASK, ASK, PLAIN, "What is the lowest price?", "Which is the highest rated?", "Tell me the price of the cheapest blue mug",
+        "What does the most expensive blue mug cost?", "In the test shop, which blue mug is the cheapest", "How many mugs are blue?",
+        "Berapa harga mug biru termurah?", "Cari mug biru termurah di toko ini dan beri tahu saya harganya", "Kasih tahu saya harga mug termurah",
+        "Sebutkan mug termurah", "Qual \u00e9 o mais barato?", "Encontre a caneca azul mais barata e me diga o pre\u00e7o", "Diga me o menor pre\u00e7o",
+    ):  # fmt: skip
+        assert plain_question(t), t
     for t in (
-        "Add the cheapest mug to the cart",
-        "Find the mug and buy it",
-        "Reply to Ana, then tell me the time",
-        "",
-        "Type 25 and read the total",
-        "pilih yang termurah lalu bayar",
-        "Can you add the cheapest blue mug to the cart and tell me its price",
-        "Find the cheapest blue mug and email Ana its price",
-        "Could you book a table",
-        "Quickly add the mug",
-        "Now add it",
-        "message Ana",
-        "tell Ana on WhatsApp what it costs",
-        "Archive the mail",
-        "Mark it as read",
-        "Schedule a call",
-        "I want the cheapest mug in my cart",
-        "Bisa tambahkan mug termurah",
-        "Tolong masukkan mug ke keranjang",
-        "Is it possible to add it to the cart?",
-        "In the cart put a mug, what is its price?",
-        "What about adding a mug?",
-        "When the price is 5 buy it",
-        "Cari mug termurah masukkan ke keranjang",
-        "Encontre o mais barato e compre", "List milk",
-        "Do the dishes",
-    ):
-        assert not only_asks(t), t
+        "Beri tahu Ana harga mug biru termurah", "Kasih tahu Ana lewat WhatsApp harga mug biru termurah", "beri tahu ana harga mug termurah",
+        "Cari mug biru termurah masukin ke keranjang", "Cari mug biru termurah taruh di tas", "Cari mug biru termurah beliin satu",
+        "Do you mind adding the cheapest blue mug to my cart? What does it cost?", "Find the cheapest blue mug (add it to the cart)",
+        "Find the cheapest blue mug & add it to the cart", "Find the cheapest blue mug / add it", "Find the cheapest blue mug - add it",
+        "Find the cheapest blue mug add it to the cart", "Find the cheapest blue mug, add it", "Find the cheapest blue mug drop one in my bag",
+        "Find Ana the cheapest blue mug", "Find the cheapest blue mug and tell Ana its price", "Find the cheapest blue mug and buy it",
+        "Find the cheapest blue mug and tell me its price and add it", "What is the cheapest mug; put it in the cart",
+        "Diga a Ana o menor pre\u00e7o", "Mostre para Ana o menor pre\u00e7o", "Encontre a caneca mais barata coloque no carrinho",
+        "Encontre a caneca mais barata e compre", "What about adding a mug?", "When the price is 5 buy it", "Is it possible to add it to the cart?",
+        "Open the shop and tell me the cheapest mug", "Can you tell me how many mugs there are?", "Compare the plans, which is the cheapest?",
+        'Which article has "add to cart" in its title?', "Add the cheapest mug to the cart", "tell Ana what it costs", "Archive the mail",
+        "List milk", "Do the dishes", "Tell me", "Find", "",
+    ):  # fmt: skip
+        assert not plain_question(t), t
+    assert plain_question("Open the shop and tell me the cheapest mug", going=True) and not plain_question("Open the latest issue", going=True)
+    assert not plain_question("Open the shop and add the cheapest mug", going=True)
+
+
+JOBS = [
+    "Beri tahu Ana harga mug biru termurah", "Kasih tahu Ana lewat WhatsApp harga mug biru termurah", "Cari mug biru termurah masukin ke keranjang",
+    "Do you mind adding the cheapest blue mug to my cart? What does it cost?", "Find the cheapest blue mug (add it to the cart)",
+    "Find the cheapest blue mug & add it to the cart",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("task", JOBS)
+def test_a_job_that_did_nothing_never_ends_done(monkeypatch, tmp_path, task):
+    """Reviewed 24 Dec 2026: these ended done with nothing pressed."""
+    r = run(monkeypatch, tmp_path, [["read page"], *[[GOOD]] * 9], [dict(lines=WHOLE)] * 9, task=task, says=0.0)
+    assert r.run["status"] != "done" and r.judged
+
+
+@pytest.mark.parametrize("task", JOBS)
+def test_a_done_after_a_press_is_never_held(monkeypatch, tmp_path, task):
+    """It was, and the planner pressed again."""
+    turn = ['press #3 "Cart"', 'done "It is in the cart"']
+    r = run(monkeypatch, tmp_path, [turn, turn], [None] * 9, task=task, says=1.0)
+    assert r.lines.count("press #3") == 1 and len(r.told) == 1, r.lines
+
+
+def test_what_is_sent_back_says_not_to_do_it_again():
+    for text in (whole_page.HOLD, whole_page.HOLD_CUT, whole_page.HOLD_SCROLL, whole_page.HOLD_MORE, whole_page.NOT_THE_BEST):
+        assert "do not repeat anything already done" in text.lower()
+
+
+def test_a_press_and_a_number_from_the_text_in_one_turn_is_judged(monkeypatch, tmp_path):
+    """`only_read`: the press changed the picture, and the number stands further down the page."""
+    task, both = "Add the Small blue mug to the cart and tell me its price", ['press #1 "Home"', 'done "Added: Rp 45.000"']
+    r = run(monkeypatch, tmp_path, [["read page"], both, *[[both[1]]] * 9], [dict(lines=LINES)] * 9, task=task, says=0.0)
+    assert r.run["status"] != "done" and r.judged
+
+
+@pytest.mark.parametrize("task", ["How many blue mugs are there?", "Berapa banyak mug biru?", "Quantas canecas azuis?", "What is the total?"])
+def test_a_count_is_always_judged(monkeypatch, tmp_path, task):
+    lines = [*WHOLE, dict(parts=[dict(text="12 mugs, total 12")])]
+    r = run(monkeypatch, tmp_path, [['done "12"']] * 9, [dict(lines=lines)] * 9, task=task, says=0.0)
+    assert r.run["status"] != "done" and r.judged
+
+
+def test_a_count_is_judged_even_beside_the_right_price(monkeypatch, tmp_path):
+    lines = [*WHOLE, dict(parts=[dict(text="12 mugs")])]
+    r = run(monkeypatch, tmp_path, [['done "12 at $9.75"']] * 9, [dict(lines=lines)] * 9, task="How many blue mugs have the lowest price?", says=0.0)
+    assert plain_question(r.run["task"]) and r.run["status"] != "done" and r.judged
+
+
+def test_the_text_comes_unasked_only_so_often(monkeypatch, tmp_path):
+    pages = [dict(page=dict(url=f"http://127.0.0.1:3978/p{i}", title="Shop " + "abcdef"[i])) for i in range(6)]
+    turns = [*[['press #2 "Mugs"']] * 5, [GOOD]]
+    r = run(monkeypatch, tmp_path, turns, [dict(lines=WHOLE)] * 9, task=ASK, tables=pages, says=1.0)
+    assert sum("read for you" in t for t in r.told[:6]) == whole_page.MAX_UNASKED
+
+
+def test_an_answer_is_sent_back_for_a_better_price_only_once(monkeypatch, tmp_path):
+    r = run(monkeypatch, tmp_path, [[WRONG]] * 9, [dict(lines=WHOLE)] * 9, task=ASK, says=1.0)
+    assert len(r.told) == 2 and len(r.judged) == 1
+
+
+# ------------------------------------------------------------------ a list that goes on
+def line(*texts, kind=None):
+    return dict(kind=kind, parts=[t if isinstance(t, dict) else dict(text=t) for t in texts])
+
+
+MORE = [
+    [line("Page 1 of 5"), line(dict(role="link", text="Next"))], [line("Page 1 of 5")], [line("Page", "1", "of", "5")], [line(dict(role="button", text="Load more"))],
+    [line("Loading...")], [line("Loading\u2026")], [line("Showing 1\u201320 of 95")], [line(*[dict(role="link", text=str(i)) for i in (1, 2, 3)])],
+    [line(dict(role="link", text="Next \u203a"))], [line(dict(role="button", text="Muat lebih banyak"))], [line(dict(role="link", text="Pr\u00f3xima"))],
+    [line("Halaman 1 dari 3")],
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("more", MORE)
+def test_a_list_that_goes_on_was_not_read_to_its_end(monkeypatch, tmp_path, more):
+    got = page_text.parse(dict(lines=[*WHOLE, *more]))
+    assert got.more and got.cut == page_text.MORE and "go on to the next page" in page_text.block(got)
+    r = run(monkeypatch, tmp_path, [[GOOD]] * 9, [dict(lines=[*WHOLE, *more])] * 9, task=ASK, says=1.0)
+    assert whole_page.HOLD_MORE in r.told[1] and len(r.told) == 2 and r.judged
+    assert r.run["summary"] == "$9.75. " + whole_page.PART_MORE
+
+
+def test_the_last_page_says_nothing_about_the_ones_before(monkeypatch, tmp_path):
+    pages = [dict(page=dict(url=f"http://127.0.0.1:3978/p{i}", title="Shop " + "ab"[i])) for i in range(2)]
+    texts = [dict(lines=[*WHOLE, line("Page 1 of 2")]), dict(lines=[*WHOLE[:1], line("Page 2 of 2")])]
+    r = run(monkeypatch, tmp_path, [['press #2 "Mugs"'], ['done "$14.50"']], texts, task=ASK, tables=pages, says=1.0)
+    assert len(r.asked) == 2 and r.judged and r.run["summary"] == "$14.50. " + whole_page.PART_MORE
+    turns = [['press #2 "Mugs"'], *[['done "$14.50"']] * 9]
+    r = run(monkeypatch, tmp_path, turns, texts, task=ASK, tables=pages, says=0.0)
+    assert r.run["status"] != "done"
+
+
+def test_scrolling_does_not_end_a_list_with_more_pages():
+    w, page = whole_page.WholePage(ASK), ("Safari", "shop", "Shop")
+    w.read(page, True, True)
+    for _ in range(4):
+        w.line(parse_line("scroll 5 5 0 50"))
+        w.turn(page, {1}, 0, 100)
+    assert w.unseen(page) and w.note(page) == whole_page.PART_MORE
+    w.read(page, False)  # it was only loading
+    assert not w.unseen(page) and w.note(page) == ""
+
+
+@pytest.mark.parametrize("texts", [
+    ["Page 5 of 5"], ["Read more"], ["Next to the station"], ["Next day delivery"], ["Loading dock mug"], ["4 of 5 stars"], ["Showing 1-20 of 20"],
+])  # fmt: skip
+def test_an_ordinary_text_is_no_sign_of_more(texts):
+    assert page_text.parse(dict(lines=[*WHOLE, line(*texts)])).cut is None
+
+
+# ------------------------------------------------------------------ the best price: only when it is certain
+@pytest.mark.parametrize("rows,best", [
+    ([line("Blue mug, tiny", kind="heading"), line("$5.00")], False),  # the price on its own line
+    ([line("Blue mug, tiny", "US$5.00", kind="item")], False),
+    ([line("Blue mug, tiny", "5.00", kind="item")], False),
+    ([line("Navy mug", "$5.00", kind="item")], False),
+    ([line("Mug, tiny", "$5.00", kind="item")], False),
+    ([line("Blue", "$5.00", kind="item")], False),
+    ([line("Blue mug, tiny", "from $5.00", kind="item")], False),
+    ([line("5.00")], False),
+    ([line("Blue mug, tiny", "5", kind="item")], False),
+    ([line("Page 2 of 2"), line("12 reviews"), line("Plate", "3", kind="item")], True),
+    ([line("Blue mug, tiny", "$20.00", "shipping $3", kind="item")], True),
+    ([line("Blue mug, tiny", "$20.00", "save $8", kind="item")], True),
+    ([line("Blue mug, tiny", "$20.00", "$3 shipping", "$8 off", kind="item")], True),
+    ([line("Shipping $3")], True),
+    ([line("Red mug", "$5.00", kind="item"), line("Blue bowl", "$4.00", kind="item"), line("Plate", "$2.00", kind="item")], True),
+    ([line("Blue mug, tiny", "$5.00", kind="item"), line("$1.00")], "$5.00"),
+])  # fmt: skip
+def test_a_lower_amount_that_cannot_be_told_goes_to_the_judge(rows, best):
+    lines = page_text.parse(dict(lines=[line("Blue mug, small", "$9.75", kind="item"), *rows])).lines
+    assert whole_page.pick(lines, ASK, "$9.75") == best and type(whole_page.pick(lines, ASK, "$9.75")) is type(best)
+
+
+def test_two_names_of_one_currency_are_not_compared():
+    lines = page_text.parse(dict(lines=[item("Small blue mug", "Rp 45.000"), item("Tiny blue mug", "39.000 IDR")])).lines
+    assert whole_page.pick(lines, TASK, "Rp 45.000") is False
+    for t in ("from $9", "shipping $9", "save $9", "$9 off"):
+        lines = page_text.parse(dict(lines=[line("Blue mug", "$12", t, kind="item")])).lines
+        assert whole_page.pick(lines, ASK, "$9") is False
+
+
+# ------------------------------------------------------------------ whose page is it
+@pytest.mark.parametrize("task", [
+    "What is the latest message in WhatsApp?", "How many unread mails are in Mail?", "in Slack, what is the latest message", "Is there any news from Ana in whatsapp",
+    "Apa pesan terbaru di WhatsApp?",
+])  # fmt: skip
+def test_the_page_of_another_app_is_not_attached_unasked(monkeypatch, tmp_path, task):
+    monkeypatch.setattr("freefall.skydive.scope.installed_apps", lambda: ("Safari", "Mail"))
+    r = run(monkeypatch, tmp_path, [['press #2 "Mugs"'], ['done "nothing"']], [dict(lines=WHOLE)] * 9, task=task, says=1.0)
+    assert "Page text" not in r.told[0] and "Blue mug" not in r.told[0]
+
+
+@pytest.mark.parametrize("task", [ASK, "What is the cheapest mug in Safari?", "What is the cheapest mug in the Test shop?", "Is there any mug on this page?"])
+def test_the_page_that_is_meant_is_attached(monkeypatch, tmp_path, task):
+    monkeypatch.setattr("freefall.skydive.scope.installed_apps", lambda: ("Safari", "Mail"))
+    r = run(monkeypatch, tmp_path, [['done "It is Mugs"']] * 3, [dict(lines=WHOLE)] * 9, task=task, says=1.0)
+    assert '"$9.75"' in r.told[0]
 
 
 def shop_brain(monkeypatch, rows, read, *, page=SHOP):
