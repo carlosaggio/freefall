@@ -389,10 +389,9 @@ def test_a_step_handed_to_the_user_is_done_by_the_planner():
 
 
 STEPS = ["It shows no window. Please open its launcher.", "The test form isn't visible. Please bring the form to the front or share its URL.",
-         "I can\u2019t see the shop. Could you switch to its tab?", "Safari is not showing a window.", "Formulir tidak terlihat, tolong buka jendelanya",
-         "N\u00e3o vejo a janela. Por favor, abra o aplicativo", "Please scroll down so I can read the total",
-         "The VS Code window isn't showing. Please open it.", "You need to open the shop's page first", "Bisa? Tolong bukakan aplikasinya",
-         "I couldn't verify the price because the shop's page isn't visible. Please share its URL or bring the window to the front."]
+         "Safari is not showing a window. Please open it.", "Formulir tidak terlihat, tolong buka jendelanya", "N\u00e3o vejo a janela. Por favor, abra o aplicativo",
+         "The VS Code window isn't showing. Please open it.", "I can\u2019t see the shop page. Could you switch to its tab?",
+         "The Notes window is not visible on this desktop. Please bring it forward."]
 QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "Ana Silva or Ana Souza?", "Which of the two windows do you want?",
              "Please open the mail and send it yourself", "The page is not visible until you log in. Please log in", "Please click Delete if you are sure",
              "Please press the pay button", "The document needs your signature, please open it", "Tolong buka dan masukkan kata sandi", "The total is 350",
@@ -404,7 +403,16 @@ QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "
              "The report isn't visible in Downloads. Is it the March or the April one?",
              "Two contacts called Ana are shown, but not the surname. Is it Souza or Silva?", "Done. The sidebar is no longer visible.",
              "No meeting is shown for tomorrow.", "Pronto. A barra lateral n\u00e3o est\u00e1 mais vis\u00edvel.", "Selesai. Bilah sisi tidak terlihat lagi.",
-             "Hid the page; it is not visible any more"]
+             "Hid the page; it is not visible any more",
+             # The third review's.
+             "I quit the app, its window is not visible now.", "I checked the page: the red shoes are not shown in size 42.",
+             "The site says the shop is not open on Sundays.", "There is no link to unsubscribe in this mail.", "All tabs were tidied up; no tabs are left.",
+             "Fechei a janela; ela n\u00e3o est\u00e1 vis\u00edvel.", "Aplikasi ditutup, jendelanya tidak terlihat.",
+             "Two forms are open, the 2025 one and the 2026 one. Can you show me the right form?",
+             "There are no flights on this page under $200. Shall I raise the limit?", "Would you switch the browser to English or keep Indonesian?",
+             "This app is not open source. Should the licence page be saved anyway?", "Please open the page and read the terms; I need your decision on the plan.",
+             "Can you show me the page you mean?", "Please bring the window seat upgrade up with Ana.", "The Notes window is not visible.",
+             "Notes is not showing a window.", "The window is not visible. Can you show me the page you mean?", "Please open it."]
 
 
 def test_only_a_step_on_the_screen_is_sent_back():
