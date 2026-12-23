@@ -18,6 +18,7 @@ and Opensky contributors: app/input-guard.js and app/controls/guard.js at
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -53,6 +54,53 @@ DRIVE_FORWARD = (
     'I brought "{app}" to the front myself (Drive mode). Carry on with the task. Never ask the user to bring an '
     'app or window forward: write open "{app}" (or the app you need) and it comes to the front.'
 )
+# Fork (23 Dec 2026): "The app isn't showing a window. Please open it" ended a run after one step, though nobody was at the
+# Mac and the planner can open windows itself. Such a line, a step on the screen handed to the user, is sent back; any other
+# question ends the run at once, as before.
+ACT_YOURSELF = (
+    'Nobody is at the Mac to do that step, and you can do it yourself. Write open "<app>" for an app or window that does not show (it also '
+    "brings back a minimised window or one on another desktop); open what is closed, scroll to what is out of view, and go on with the task. "
+    "Only if it cannot be done that way, or it is the user's to decide, write the same line again."
+)
+MAX_ACT_YOURSELF = 3
+# The whole line has to be these two shapes and nothing else: "<a window> does not show. Please open it." Looking for words
+# anywhere in it sent real questions and finished work back too (two reviews, 23 Dec 2026).
+_WINDOW = (
+    r"(?:windows?|apps?|applications?|tabs?|pages?|forms?|launcher|browser|jendela\w*|aplikasi\w*|halaman\w*|formulir\w*"
+    r"|janelas?|aplicativos?|p\u00e1ginas?|formul\u00e1rios?|abas?)"
+)
+_GONE = re.compile(
+    rf"[^,:]{{0,40}}\b{_WINDOW} (?:(?:is|are)(?:n['\u2019]t| not)|n\u00e3o est\u00e1|tidak|belum) (?:visible|showing|shown|on (?:the )?screen|in front|vis\u00edvel|terlihat|tampil)"
+    rf"(?: (?:on|in) (?:this|the) (?:desktop|screen))?"
+    rf"|(?:there is|it shows|i see) no (?:\w+ ){{0,2}}windows?(?: visible| showing)?|[^,:]{{1,30}} is(?:n['\u2019]t| not) showing a window"
+    rf"|(?:i can(?:['\u2019]t|not) see|n\u00e3o vejo) (?:\w+ ){{0,3}}{_WINDOW}", re.I)
+_OPEN_IT = re.compile(
+    r"(?:please|could you|can you|you need to|tolong|mohon|por favor|voc\u00ea pode),? "
+    r"(?:open|reopen|show|restore|unhide|unminimi[sz]e|bring|switch to|buka(?:kan)?|tampilkan|abr[ae]|abrir|mostr[ae]r?) "
+    rf"(?:it|(?:(?!you|me\b)[\w'\u2019]+ ){{0,3}}{_WINDOW})(?: (?:to the front|forward|first))?(?: or share its url)?", re.I)
+# What the user decides, or does alone, a condition or a choice, and work that is finished. A line with one is never sent back.
+_USERS_OWN = re.compile(
+    r"\b(?:delet\w*|remov\w*|eras\w*|send|sent|sending|repl(?:y|ied)|post|publish|submit|accept|allow|install|sign(?:ature)?|pay\w*|buy\w*|order\w*|purchas\w*|transfer\w*|"
+    r"password|passcode|(?:a|the|security|verification) code|pin|card|log ?in|sign ?in|if|sure|agree|confirm\w*|is it|which|who|should i|do you want|"
+    r"done|finished|closed|hidden|no longer|any ?more|"
+    r"hapus|kirim\w*|bayar|beli|sandi|masuk|yang mana|kalau|jika|yakin|setuju|selesai|lagi|sudah|"
+    r"apag\w*|envi\w*|pag(?:ar|ue|amento)|senha|qual|quem|se|confirm\w*|pronto|mais|feito)\b", re.I)
+_ASKS_FIRST = re.compile(
+    r"\b(?:ask|check with|confirm with|wait for) me\b|\btell me (?:first|before)\b|\bbefore you\b|\b(?:ask|confirm) (?:first|before)\b|\bwait (?:for my|until i)\b"
+    r"|\bmy (?:ok|okay|approval|permission|go[- ]?ahead|confirmation)\b|\btanya(?:kan)?\b|\bpergunt[ae]\b", re.I)
+
+
+def hands_back_a_step(said: str, task: str) -> bool:
+    """`said` hands the user a step on the screen that Drive can do itself, and nothing in it is the user's to decide."""
+    if _USERS_OWN.search(said or "") or _ASKS_FIRST.search(task or ""):
+        return False
+    parts = [part.strip() for part in re.split(r"[.!?;]+(?:\s|$)|, (?=tolong|mohon|please)", said or "", flags=re.I) if part.strip()]
+    # "I quit it, so its window is not visible" is finished work; "the right form" is a choice.
+    if len(parts) != 2 or re.search(r"\b(?:so|and|because|since|e|jadi|dan|karena|porque)\b|^i (?!can|see no)", parts[0], re.I) or re.search(r"\bright\b", parts[1], re.I):
+        return False
+    return bool(_GONE.fullmatch(parts[0]) and _OPEN_IT.fullmatch(parts[1]))
+
+
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
 # password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
 # returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).

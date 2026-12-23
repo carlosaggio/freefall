@@ -1213,6 +1213,8 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
+        var before: [pid_t] = []
+        if mode == .drive, case .app(let path) = target { before = instances(path) }
         // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
         var chosen: pid_t?
         var pids: [pid_t] = []  // a web address: the browser's processes
@@ -1231,6 +1233,8 @@ public final class Executor {
             if let why = openInTab(url, pid: here) { return fail(why) }
         } else if let err = performOpen(target, mode == .drive) {
             return fail(err)
+        } else if mode == .drive, let name = lostApp(target) {
+            return fail("open_failed: macOS lost track of \(name) while it is running, so its windows cannot be seen or used until it is quit and opened again")
         }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
@@ -1259,15 +1263,38 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+        if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path) ?? instances(path).first(where: { copy(of: path, $0) }),
+           let app = NSRunningApplication(processIdentifier: pid), copy(of: path, pid) {
             observed["opened_app"] = app.localizedName
+            // Fork: one whose windows are all on another desktop or minimised comes back from its Dock icon. Of several copies
+            // of an app, whose icon it is would not be known.
+            if before == [pid], showWindow(pid, URL(fileURLWithPath: path), stopRequested) { observed["window_from"] = "dock" }
         } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
             // The brain counts this app as the task's own, so say who took the address, also a mail one.
             observed["opened_app"] = appName(app)
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
+
+    /// Fork: the name of an app that was just opened and that macOS lists without a process (seen for a week with Safari on
+    /// the MacBook, 23 Dec 2026): in front, yet every picture of it is black. Replaceable in tests.
+    var lostApp: (OpenTarget) -> String? = { target in
+        guard let id = Executor.opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return nil }
+        for _ in 0..<10 {  // one that macOS had put to sleep has a process again in a moment
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            if apps.isEmpty || apps.contains(where: { $0.processIdentifier > 0 }) { return nil }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
+    }
+
+    /// The process runs the app at `path`, not another app with the same bundle id (Xcode and its beta).
+    func copy(of path: String, _ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.bundleURL.map { AppIcon.sameApp($0, URL(fileURLWithPath: path)) } ?? false
+    }
+
+    /// Replaceable in tests.
+    var showWindow: (pid_t, URL, () -> Bool) -> Bool = { AppIcon.showWindow($0, bundle: $1, stop: $2) }
 
     /// What the frames will call the app at `url`. Replaceable in tests.
     var appName: (URL) -> String = { url in

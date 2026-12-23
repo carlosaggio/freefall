@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -369,6 +371,82 @@ def test_a_question_after_some_work_still_hands_over():
     )
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_a_step_handed_to_the_user_is_done_by_the_planner():
+    """Fork, live run 23 Dec 2026: "Skydive isn't showing a window. Please open its text launcher" ended the run after one step."""
+    asks = 'say "It shows no window. Please open its launcher."\n'
+    options = dict(decider=FakeDecider({"risk": 0, "step_done": 0.95}), dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
+    brain, provider, backend, _ = make([asks, "click 10 10\n", 'done "typed"\n'], max_turns=8, **options)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert (result.status, result.error) == ("done", None) and len(clicks(backend)) == 1
+    # It tried, and still needs the user: each try earns one more, three at most.
+    brain, provider, *_ = make([asks, "click 10 10\n", asks, "click 20 20\n", asks, "click 30 30\n", asks, "click 40 40\n", 'done "no"\n'], max_turns=12, **options)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("type hello in its launcher"))
+    assert result.status == "asked" and result.turns == 7
+
+
+STEPS = ["It shows no window. Please open its launcher.", "The test form isn't visible. Please bring the form to the front or share its URL.",
+         "Safari is not showing a window. Please open it.", "Formulir tidak terlihat, tolong buka jendelanya", "N\u00e3o vejo a janela. Por favor, abra o aplicativo",
+         "The VS Code window isn't showing. Please open it.", "I can\u2019t see the shop page. Could you switch to its tab?",
+         "The Notes window is not visible on this desktop. Please bring it forward."]
+QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "Ana Silva or Ana Souza?", "Which of the two windows do you want?",
+             "Please open the mail and send it yourself", "The page is not visible until you log in. Please log in", "Please click Delete if you are sure",
+             "Please press the pay button", "The document needs your signature, please open it", "Tolong buka dan masukkan kata sandi", "The total is 350",
+             # The second review's own lines.
+             "Please press Submit if the figures are right.", "Please click Empty Trash to confirm.", "Please click Confirm to transfer the money.",
+             "Could you click Accept if you agree to the terms?", "Please press Install if you want the update.",
+             "Please press Cancel subscription only if you are sure.", "Please click Allow in the macOS prompt if you trust this app.",
+             "Por favor, clique em Confirmar se concorda.", "Silakan klik Setuju kalau sudah yakin.",
+             "The report isn't visible in Downloads. Is it the March or the April one?",
+             "Two contacts called Ana are shown, but not the surname. Is it Souza or Silva?", "Done. The sidebar is no longer visible.",
+             "No meeting is shown for tomorrow.", "Pronto. A barra lateral n\u00e3o est\u00e1 mais vis\u00edvel.", "Selesai. Bilah sisi tidak terlihat lagi.",
+             "Hid the page; it is not visible any more",
+             # The third review's.
+             "I quit the app, its window is not visible now.", "I checked the page: the red shoes are not shown in size 42.",
+             "The site says the shop is not open on Sundays.", "There is no link to unsubscribe in this mail.", "All tabs were tidied up; no tabs are left.",
+             "Fechei a janela; ela n\u00e3o est\u00e1 vis\u00edvel.", "Aplikasi ditutup, jendelanya tidak terlihat.",
+             "Two forms are open, the 2025 one and the 2026 one. Can you show me the right form?",
+             "There are no flights on this page under $200. Shall I raise the limit?", "Would you switch the browser to English or keep Indonesian?",
+             "This app is not open source. Should the licence page be saved anyway?", "Please open the page and read the terms; I need your decision on the plan.",
+             "Can you show me the page you mean?", "Please bring the window seat upgrade up with Ana.", "The Notes window is not visible.",
+             "Notes is not showing a window.", "The window is not visible. Can you show me the page you mean?", "Please open it.",
+             # The fourth's: finished work, something that does not exist, a choice.
+             "I quit Notes so its window is not visible. Please open it again.", "I turned it off so the page is not visible. Please show it again.",
+             "I quit Notes and its window is not visible. Please open it.", "I closed the app window is not visible. Please open it.",
+             "Fechei o Notas e a janela n\u00e3o est\u00e1 vis\u00edvel. Por favor, abra a janela.", "Saya tutup aplikasi jadi jendela tidak terlihat. Mohon buka jendela.",
+             "There is no refund form. Can you open the complaint form?", "There is no cancel page. Could you open the chat app?",
+             "There is no Budi form. Can you show the 2026 form?", "The two forms are not visible. Can you show the right form?"]
+
+
+def test_only_a_step_on_the_screen_is_sent_back():
+    from freefall.skydive.guard import hands_back_a_step
+
+    for said in STEPS:
+        assert hands_back_a_step(said, "read the price in the shop"), said
+        assert hands_back_a_step(said, "Open the shop and tell me the price"), said
+        for first in ("Open the shop, but ask me first before you change anything", "Get my approval before sending", "Do not send it without my OK"):
+            assert not hands_back_a_step(said, first), said
+    for said in QUESTIONS:
+        assert not hands_back_a_step(said, "do it"), said
+
+
+def test_a_question_that_was_sent_back_is_not_lost():
+    asks = 'say "It shows no window. Please open its launcher."\n'
+    brain, *_ = make([asks, "click 10 10\n", "click 20 20\n"], max_turns=3, decider=FakeDecider({"risk": 0, "step_done": 0}),
+                     dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert result.status == "max_turns" and "It shows no window. Please open its launcher." in result.summary
+
+
+@pytest.mark.parametrize("options", [{"dry_run": True}, {"dry_run": False, "background": True}, {"dry_run": False, "max_turns": 1}])
+def test_a_step_is_sent_back_only_in_drive_and_with_a_turn_left(options):
+    brain, provider, *_ = make('say "It shows no window. Please open its launcher."\n', app_response_timeout_s=0.01, **options)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert result.status == "asked" and len(provider.calls) == 1
 
 
 def _live(script, decider=None, **cfg):

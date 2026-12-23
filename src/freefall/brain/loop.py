@@ -664,6 +664,10 @@ class Brain:
         self._local_done_refused = False  # Drive: a done answer was not shown on screen once
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
+        self._act_yourself = 0  # Drive: questions sent back once, to be settled by acting
+        self._asked_after = -1  # how many actions were done when one was last sent back
+        self._mutations = 0
+        self._sent_back = ""  # the last of them: what the run says if it ends without an answer
         self._drive_forwards = 0  # Drive: times this task the brain brought the app forward itself
         self._front_at_plan: str | None = None  # the frontmost app when this turn's planning began
         self._front_checked = True  # the first action of the turn compared it already
@@ -1799,6 +1803,7 @@ class Brain:
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+                self._mutations += 1
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
@@ -3782,6 +3787,17 @@ class Brain:
                     self.feedback.append(DRIVE_FORWARD.format(app=app))
                     self._log("drive_forward", turn=turn, app=app)
                     continue
+            if self._done_summary is None and self._asked() and self._drive() and self.ui_test is None and turn < self.cfg.max_turns:
+                from ..skydive.guard import ACT_YOURSELF, MAX_ACT_YOURSELF, hands_back_a_step
+
+                # Asked again with nothing done since: it is a real question.
+                if hands_back_a_step(self.said[-1], self.task) and self._act_yourself < MAX_ACT_YOURSELF and self._asked_after != self._mutations:
+                    self._act_yourself += 1
+                    self._asked_after = self._mutations
+                    self._sent_back = self.said[-1]
+                    self.feedback.append(ACT_YOURSELF)
+                    self._log("act_yourself", turn=turn, said=self.said[-1])
+                    continue
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
@@ -3880,6 +3896,8 @@ class Brain:
             result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
         if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
             result.status, result.error = "unverified", left
+        if result.status in ("max_turns", "timeout") and self._sent_back and not result.summary:
+            result.summary = f"not finished; on the way it said: {self._sent_back}"  # Fork
         if result.status == "done" and self.ui_test is not None:
             if left := self.ui_test.incomplete():
                 result.status, result.error = "unverified", left
