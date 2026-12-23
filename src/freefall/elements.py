@@ -81,6 +81,15 @@ def _clean_text(v: Any, limit: int = MAX_TEXT) -> str | None:
     return " ".join(v.split())[:limit] or None
 
 
+def app_name(v: Any) -> str | None:
+    """Fork: an app's name without its invisible format characters, None when it is no plain name. WhatsApp calls
+    itself "\\u200eWhatsApp": taken as not printable, its windows belonged to no app and no task could use them."""
+    if not isinstance(v, str) or len(v) > 256:
+        return None
+    name = "".join(c for c in v if unicodedata.category(c) != "Cf").strip()
+    return name if name and name.isprintable() else None
+
+
 def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
 

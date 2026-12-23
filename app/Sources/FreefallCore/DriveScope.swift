@@ -109,6 +109,17 @@ public enum DriveScope {
         return windows.first { $0.layer == 0 && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.pid != own && !systemPrompts.contains($0.owner) }?.pid
     }
 
+    /// A window of another app lies over the frontmost window of `pid`. Small ones (the 66 x 20 input marker), panels, macOS's
+    /// prompts and Freefall's own do not count. False when `pid` shows no window.
+    public static func isCovered(_ pid: Int32, windows: [ScopeWindow], own: Int32) -> Bool {
+        let normal = windows.filter { $0.layer == 0 && $0.alpha > 0 && $0.w >= 40 && $0.h >= 40 && $0.pid != own && !systemPrompts.contains($0.owner) }
+        guard let at = normal.firstIndex(where: { $0.pid == pid }) else { return false }
+        let top = normal[at]
+        return normal[..<at].contains { w in
+            w.x < top.x + top.w && w.x + w.w > top.x && w.y < top.y + top.h && w.y + w.h > top.y
+        }
+    }
+
     /// Where to click a control at `f`: its centre, or, when a prompt lies over that, the middle of the largest part
     /// no prompt covers. nil: they cover all of it.
     public static func freePoint(_ f: (x: Double, y: Double, w: Double, h: Double), prompts: [ScopeWindow]) -> (x: Double, y: Double)? {

@@ -89,4 +89,12 @@ import Testing
         #expect(Executor(mode: .drive).lostApp(.app(path: Self.finder)) == nil)
         #expect(Executor(mode: .drive).lostApp(.app(path: "/System/Applications/Chess.app")) == nil)  // not running: not lost
     }
+
+    /// WhatsApp, 24 Dec 2026: active, with its window under five others.
+    @Test func openRaisesTheWindowOrSaysThatItStaysBehind() {
+        var raised = 0
+        #expect(Executor.raiseWindow(pause: 0, covered: { raised < 2 }, raise: { raised += 1 }) == nil && raised == 2)
+        #expect(Executor.raiseWindow(pause: 0, covered: { false }, raise: { raised += 1 }) == nil && raised == 2)
+        #expect(Executor.raiseWindow(tries: 3, pause: 0, covered: { true }, raise: { raised += 1 }) == Executor.staysBehind && raised == 5)
+    }
 }

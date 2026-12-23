@@ -1086,7 +1086,10 @@ public final class Executor {
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         if failed { return "open_failed" }
-        if activate { Executor.bringForward(target, opened) }
+        guard activate else { return nil }
+        let behind = Executor.bringForward(target, opened)
+        // An address or a folder is open now whatever lies over it; asked for again it would be opened twice.
+        if case .app = target { return behind }
         return nil
     }
 
@@ -1111,16 +1114,41 @@ public final class Executor {
     /// (a menu-bar app, the headless client), so the opened app stayed behind the terminal and Drive
     /// typed into the wrong app. Ask the app itself to come forward through accessibility
     /// (AXFrontmost), the way a user's click would; best effort, the brain still checks what is in front.
-    static func bringForward(_ target: OpenTarget, _ pid: pid_t?) {
-        guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return }
+    /// The app in front can still have its window under all others (WhatsApp, 24 Dec 2026): the window is raised too.
+    /// Answers with the outcome's error when it stays there.
+    static func bringForward(_ target: OpenTarget, _ pid: pid_t?) -> String? {
+        guard let id = opens(target).flatMap({ Bundle(url: $0)?.bundleIdentifier }) else { return nil }
         for _ in 0..<20 {  // up to 1 s for a launching app to appear
             if let pid = pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.processIdentifier {
-                if Apps.frontmost?.processIdentifier == pid { return }
+                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid) }
                 _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
-                if Apps.frontmost?.processIdentifier == pid { return }
+                if Apps.frontmost?.processIdentifier == pid { return raiseWindow(pid) }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
+        return nil
+    }
+
+    static let staysBehind = "open_failed: the app is in front, but its window stays behind the window of another app"
+
+    static func raiseWindow(_ pid: pid_t) -> String? {
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.3)
+        return raiseWindow(covered: { DriveScope.isCovered(pid, windows: FrontScope.windowRows(), own: getpid()) }, raise: {
+            guard let w = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) else { return }
+            AXUIElementSetMessagingTimeout(w.element, 0.3)
+            _ = w.perform(kAXRaiseAction)
+        })
+    }
+
+    /// Up to `tries` looks, 50 ms apart. An app without a window has nothing to raise.
+    static func raiseWindow(tries: Int = 20, pause: Double = 0.05, covered: () -> Bool, raise: () -> Void) -> String? {
+        for _ in 0..<tries {
+            if !covered() { return nil }
+            raise()
+            Thread.sleep(forTimeInterval: pause)
+        }
+        return covered() ? staysBehind : nil
     }
 
     /// Fork: the running processes of an app bundle, e.g. a second Chrome with its own --user-data-dir.

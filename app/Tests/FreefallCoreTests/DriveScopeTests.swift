@@ -264,4 +264,30 @@ import Testing
         #expect(!hides(p, at("Login"), field, then: [1: "Login", 2: "Login", 3: "Mail"]))
         #expect(!hides(p, at("Login"), field, then: [2: "Login", 3: "Mail"]))
     }
+
+    // MARK: an app in front whose window is not (WhatsApp, 24 Dec 2026)
+
+    @Test func anAppInFrontCanHaveItsWindowUnderAllOthers() {
+        func w(_ n: Int, _ pid: Int32, _ x: Double, _ y: Double, _ w: Double, _ h: Double, layer: Int = 0, owner: String = "") -> ScopeWindow {
+            ScopeWindow(number: n, pid: pid, layer: layer, x: x, y: y, w: w, h: h, owner: owner)
+        }
+        let marker = w(1, 7, 6, 36, 66, 20), real = w(2, 7, 0, 30, 1920, 980), other = w(3, 8, 213, 77, 639, 405)
+        func covered(_ rows: [ScopeWindow]) -> Bool { DriveScope.isCovered(7, windows: rows, own: 99) }
+        #expect(covered([other, marker, real]) && covered([marker, other, real]))
+        #expect(!covered([marker, real, other]) && !covered([other]) && !covered([]))
+        // Its small window on top is enough, its large one may lie further down.
+        #expect(!covered([w(5, 7, 10, 40, 300, 200), other, real]))
+        // On another display, a panel, a prompt, Freefall itself: nothing to raise over.
+        #expect(!covered([w(4, 8, 1920, 0, 500, 500), real]) && !covered([w(4, 8, 0, 0, 1920, 1080, layer: 1000), real]))
+        #expect(!covered([w(4, 8, 600, 300, 400, 200, owner: "SecurityAgent"), real]) && !covered([w(4, 99, 0, 0, 1920, 1080), real]))
+    }
+
+    @Test func theInputMarkerInFrontDoesNotHideTheRealWindow() {
+        let marker = ScopeWindow(number: 1, pid: 7, layer: 0, x: 6, y: 36, w: 66, h: 20)
+        let real = ScopeWindow(number: 2, pid: 7, layer: 0, x: 0, y: 30, w: 1920, h: 980, title: "\u{200E}WhatsApp")
+        for focus in [ScopeFocus(x: 0, y: 30, w: 1920, h: 980, title: "\u{200E}WhatsApp"), nil] {
+            let p = DriveScope.plan(windows: [marker, real], front: 7, own: 99, focus: focus, isBrowser: false, menuWidth: nil)
+            #expect(p.main == 2 && p.pid == 7 && p.numbers.contains(2))
+        }
+    }
 }
