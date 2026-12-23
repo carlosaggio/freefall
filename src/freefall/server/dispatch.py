@@ -14,7 +14,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, secure_element
 from ..clock import ActionTiming
 from ..commands import quote, COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, command_element, describe_command, element_name, parse_line
-from ..elements import _clean_text
+from ..elements import _clean_text, app_name
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
@@ -444,8 +444,7 @@ class WireSink(Executor):
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
-            display = observed.get("opened_app")
-            if isinstance(display, str) and display.isprintable() and len(display) <= 256:
+            if display := app_name(observed.get("opened_app")):
                 result.opened_app = display
         return result
 
@@ -455,6 +454,23 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
+def not_shown_because(app, frames, before, front, held) -> str:
+    """Fork: why no picture after frame `before` shows `app`. `front`: the app the client says is in front; `held`: why
+    it sends no pictures. Another app is never named: the task did not ask about it."""
+    from ..skydive.task_apps import same
+
+    if held:
+        return held
+    new = [f.meta for f in frames if f.seq > before and f.meta.get("meta_received")]
+    if not new:
+        return "no picture of the screen came after it was opened"
+    if new[-1].get("app"):
+        return "another app's window is in front"
+    if new[-1].get("windows") != 0:
+        return "its window came without the name of an app"
+    return "it is in front but shows no window on this desktop" if same(front, app) else "another app is in front"
+
+
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
 RECOVERY_HINTS = {
@@ -720,7 +736,9 @@ class SessionBrain(Brain):
             if url is not None:
                 other = "; a different address showed up (another site or port, perhaps a redirect)" if elsewhere else ""
                 return f"{what} did not show within {wait:.0f} s{other}, so nothing on the screen was looked at"
-            return f"{what} did not come to the front, so nothing on the screen was looked at"
+            held = getattr(s, "frames_held", None)
+            why = not_shown_because(app, apps.raw.latest(1 << 16), before, self.frontmost_app(), held and held[0])
+            return f"{what} did not come to the front ({why}), so nothing on the screen was looked at"
         apps.own(shown.meta["app"])
         apps.start(shown.seq)
         apps.raw.drop_before(shown.seq)

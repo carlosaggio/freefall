@@ -41,7 +41,7 @@ from ..skydive.page_text import CAPABILITY as PAGE_READ
 from ..skydive.page_text import WAIT_S as PAGE_WAIT_S
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
-from ..elements import ElementStore
+from ..elements import ElementStore, app_name
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
@@ -483,6 +483,7 @@ class Session:
         self.displays = {d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int}
         self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
         target = data.get("target_app")
+        target = app_name(target) or target  # fork: without invisible characters
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
         self.target_app = target if isinstance(target, str) and target.strip() else None
@@ -759,8 +760,7 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
-                        app = d.get("app")  # fork: whose window a scoped frame shows
-                        if isinstance(app, str) and app.isprintable() and 0 < len(app) <= 256:
+                        if app := app_name(d.get("app")):  # fork: whose window a scoped frame shows
                             f.meta["app"] = app
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
@@ -843,6 +843,8 @@ class Session:
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
+                if front := app_name(d.get("frontmost_app")):  # fork: the same name as in the frames
+                    self.state["frontmost_app"] = front
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])

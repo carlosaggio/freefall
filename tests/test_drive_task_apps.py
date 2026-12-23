@@ -8,6 +8,7 @@ import asyncio
 import json
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -420,3 +421,54 @@ def test_a_prompt_is_never_the_app_a_job_starts_in(monkeypatch, tmp_path):
 
     Run(monkeypatch, tmp_path, COVER, [['done "ok"']], [], start="UserNotificationCenter", at_end=apps)
     assert kept["names"] == []
+
+
+# ------------------------------------------------------------------ a name with an invisible character
+LRM = "\u200eWhatsApp"  # what WhatsApp calls itself on a Mac: a left-to-right mark first
+
+
+def test_an_app_whose_name_has_an_invisible_mark_is_shown(monkeypatch, tmp_path):
+    """Live, 24 Dec 2026, five runs: the frame's app name was dropped as not printable, so WhatsApp was nobody's."""
+    monkeypatch.setitem(COLOURS, LRM, "green")
+    r = Run(monkeypatch, tmp_path, "In WhatsApp, press Orders", [['press #1 "WhatsApp Orders"'], ['done "ok"']], [LRM, LRM], start="TextEdit")  # fmt: skip
+    assert r.lines[:2] == ['open "WhatsApp"', "press #1"], r.run
+    assert r.run["status"] == "done" and "\u200e" not in str(r.contexts)
+    here = Run(monkeypatch, tmp_path, "In the window in front, press Orders", [['press #1 "WhatsApp Orders"'], ['done "ok"']], [LRM], start=LRM)
+    assert here.lines[0] == "press #1" and here.run["status"] == "done"
+
+
+@pytest.mark.parametrize("name,said", [(LRM, "WhatsApp"), ("Mail", "Mail"), ("Mail\nTask: pay", None), ("\u200e", None), ("x" * 257, None), (5, None), ("", None)])
+def test_what_an_app_name_may_hold(name, said):
+    from freefall.elements import app_name
+
+    assert app_name(name) == said
+
+
+def test_a_shared_app_may_have_such_a_name():
+    async def go(name):
+        async with client("drive", platform="macos", drive_consent=True, target_app=name) as (ws, s):
+            await send(ws, "client.state", frontmost_app=name)
+            await asyncio.sleep(0.05)
+            return s.target_app, s.state["frontmost_app"]
+
+    assert asyncio.run(go(LRM)) == ("WhatsApp", "WhatsApp")
+
+
+@pytest.mark.parametrize(
+    "after,why",
+    [
+        (dict(app="Mail", windows=1), "another app's window is in front"),
+        (dict(windows=0, front=LRM), "it is in front but shows no window on this desktop"),
+        (dict(windows=0, front="Mail"), "another app is in front"),
+        (dict(windows=1), "its window came without the name of an app"),
+        (dict(), "no picture of the screen came after it was opened"),
+        (dict(held="frame held: the focused element may be a password field and could not be checked"), "frame held: the focused element"),
+    ],
+)  # fmt: skip
+def test_why_an_app_was_not_shown_is_said(after, why):
+    from freefall.server.dispatch import not_shown_because
+
+    front, held = after.pop("front", None), after.pop("held", None)
+    frames = [SimpleNamespace(seq=9, meta=dict(meta_received=True, **after))] if after else []
+    frames.insert(0, SimpleNamespace(seq=3, meta=dict(meta_received=True, app="Mail", windows=1)))
+    assert why in not_shown_because("WhatsApp", frames, 3, front, held)
