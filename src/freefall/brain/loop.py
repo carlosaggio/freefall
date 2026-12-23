@@ -667,6 +667,12 @@ class Brain:
         self._read_wanted = False  # `read page` ran: the next turn starts with the text
         self._reads = self._reads_failed = 0
         self._read: tuple | None = None  # (page, PageText) of the last one that worked
+        self._shown_whole = False  # the last question was answered so: the window shows everything it has
+        self._read_ready = ""  # read when a done was held: the next turn starts with it
+        self._turn_text = ""  # what this turn started with: planned again after a model blip it gets it back
+        from ..skydive.whole_page import WholePage
+
+        self.whole = WholePage()  # what was seen of the page in front, for a task that needs all of it
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
         self._act_yourself = 0  # Drive: questions sent back once, to be settled by acting
@@ -1790,6 +1796,7 @@ class Brain:
         if res.error is None:
             self._ran.append(cmd)
             self.seen.line(cmd)
+            self.whole.line(cmd)
         if self.takeover is not None and cmd.verb in MUTATING:
             self.takeover.settle()  # where Freefall left the pointer
         if self.learning is not None and (res.error is not None or cmd.verb == "inspect"):
@@ -2051,32 +2058,85 @@ class Brain:
             self.learning.unclean(True)  # like inspect: a replay takes no closer look
         self._finish_timing(timing)
 
-    async def _page_text(self) -> str:
-        """Fork: the text `read page` asked for, for this one turn's prompt, or "" with the reason in the feedback."""
+    def _needs_whole(self) -> bool:
+        """Fork (skydive/whole_page.py): the task needs all of the page in front and has seen a part of it at most."""
+        from ..skydive.prompts import BROWSERS
+
+        if not self.whole.needed or not self._drive() or self.cfg.guide or self.cfg.dry_run or self.ui_test is not None:
+            return False
+        # Who cannot be asked: only a browser page is taken to go on.
+        return (self.read_page is not None or self._page[0] in BROWSERS) and self.whole.unseen(self._page)
+
+    async def _unasked_page_text(self, first: bool = False) -> str:
+        """Fork: the page text a task needs that no `read page` asked for, or ""."""
+        from ..skydive.page_text import MAX_READS
+        from ..skydive.whole_page import MAX_UNASKED
+
+        w = self.whole
+        if not self._needs_whole() or self.read_page is None or w.cut(self._page) or (first and w.elsewhere):
+            return ""
+        if w.unasked >= MAX_UNASKED or self._reads_failed or self._reads >= MAX_READS:
+            return ""
+        return await self._page_text(asked=False)
+
+    async def _hold_for_whole(self, turn: int) -> bool:
+        """Fork: an answer about a page of which only a part was seen does not count, once in a run. The page is read here,
+        so the next turn has it; a page that turns out to be all on the screen holds nothing."""
+        from ..skydive.page_text import MAX_FAILED, MAX_READS
+        from ..skydive.whole_page import HOLD, HOLD_CUT, HOLD_SCROLL
+
+        w = self.whole
+        if w.held or not w.answers or turn >= self.cfg.max_turns or not self._needs_whole():
+            return False
+        if self._last_mutating_cmd is not None:
+            await self._settle()
+        text, cut = "", w.cut(self._page)
+        if self.read_page is not None and not cut and self._reads < MAX_READS and self._reads_failed < MAX_FAILED:
+            text = await self._page_text(asked=False)
+            if not text and (self._shown_whole or not self._needs_whole()):
+                return False
+        w.held, self._read_ready = True, text
+        self.feedback.append((HOLD_CUT if self._read[1].cut else HOLD) if text else HOLD_CUT if cut else HOLD_SCROLL)
+        self._log("whole_page", turn=turn, held=True, text=bool(text))
+        self.print("done held: only a part of the page was seen")
+        return True
+
+    async def _page_text(self, asked: bool = True) -> str:
+        """Fork: the text `read page` asked for, for this one turn's prompt, or "" with the reason in the feedback. Not
+        `asked`: no reason is given, and a window that shows everything is not read."""
         from ..skydive import page_text
         from ..skydive.task_apps import PROMPTS
 
-        self._read_wanted = False
+        self._read_wanted = self._shown_whole = False
         if self.read_page is None:
             return ""
         t0 = self.clock.now()
         if self.apps is not None and not self.apps.here():
             got = page_text.PageText(error=page_text.WHY["no_app"])  # the same rule as the picture's: not even asked
         else:
-            got = page_text.parse(await self.read_page())
+            got = page_text.parse(await (self.read_page() if asked else self.read_page(unless_shown=True)))
             own = self.apps is None or (self.apps.owns(got.app) and self.apps.here())
             if got.error is None and (not own or (got.app or "").casefold() in PROMPTS):
                 got = page_text.PageText(error=page_text.WHY["no_app"])
         # Counts only: the text itself never reaches the run log.
-        self._log("read_page", lines=len(got.lines), cut=got.cut, error=got.error, ms=round(1000 * (self.clock.now() - t0)))
+        self._log("read_page", asked=asked, shown=got.shown, lines=len(got.lines), cut=got.cut, error=got.error, ms=round(1000 * (self.clock.now() - t0)))
         if got.error is not None:
-            self._reads_failed += 1
-            self.feedback.append(page_text.failed(got.error))
+            if asked or got.error != page_text.WHY["no_app"]:
+                self._reads_failed += 1
+            if asked:
+                self.feedback.append(page_text.failed(got.error))
+            return ""
+        self.whole.read(self._page_of(got), got.cut is not None)
+        if got.shown:
+            self._shown_whole = True
             return ""
         self._reads += 1
+        self.whole.unasked += not asked
+        if not asked and self.learning is not None:
+            self.learning.unclean(True)  # like `read page`
         self._read = (self._page_of(got), got)
         self.seen.page(got)
-        return page_text.block(got)
+        return page_text.block(got, asked)
 
     def _read_here(self):
         """Fork: the PageText that was read of the page this turn shows, else None. A Private table names no app or page:
@@ -2787,7 +2847,15 @@ class Brain:
             self.table = None
         self._see_table(self.table)
         self._turn_page(self.table)
-        page_text = await self._page_text() if self._read_wanted else ""  # before the feedback is taken
+        rows = {(e.get("role"), e.get("title"), e.get("x"), e.get("y")) for e in self.table.elements.values()} if self.table is not None else None
+        self.whole.turn(self._page, rows, getattr(self.ring, "changes", None), frame.height)
+        # Before the feedback is taken.
+        page_text, self._read_ready = self._read_ready, ""
+        if self._read_wanted:
+            page_text = await self._page_text()
+        elif not page_text:
+            page_text = await self._unasked_page_text(first=turn == 1)
+        self._turn_text = page_text
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -3683,7 +3751,9 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
-        self.task = task
+        from ..skydive.whole_page import WholePage
+
+        self.task, self.whole = task, WholePage(task)
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -3754,7 +3824,7 @@ class Brain:
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
-            self._model_failed = False
+            self._model_failed, self._turn_text = False, ""
             self._turn_commands = 0
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
@@ -3769,7 +3839,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task):
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not self._needs_whole():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -3796,7 +3866,7 @@ class Brain:
                         "Your last reply could not be read by the model server. Answer in plain command "
                         "lines only, one per line, with no XML or tool-call markup."
                     )
-                    self._read_wanted = reading
+                    self._read_wanted, self._read_ready = reading, "" if reading else self._turn_text
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
@@ -3818,7 +3888,7 @@ class Brain:
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.extra_images = images_before + self.extra_images
-                    self._read_wanted = reading
+                    self._read_wanted, self._read_ready = reading, "" if reading else self._turn_text
                     turn -= 1  # the same turn again
                     continue
                 result.status, result.error = "error", error_text(exc)
@@ -3886,6 +3956,8 @@ class Brain:
                     self.feedback.append(ACT_YOURSELF)
                     self._log("act_yourself", turn=turn, said=self.said[-1])
                     continue
+            if self._done_summary is None and self._asked() and "?" not in self.said[-1] and await self._hold_for_whole(turn):
+                continue  # Fork: the answer was given with say
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
@@ -3897,6 +3969,9 @@ class Brain:
                 from ..skydive.page_text import DONE_TOO_SOON
 
                 self.feedback.append(DONE_TOO_SOON)
+                self._done_summary = None
+                continue
+            if self._done_summary is not None and await self._hold_for_whole(turn):
                 self._done_summary = None
                 continue
             if self._done_summary is not None:
@@ -3985,6 +4060,8 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        if (result.status in ("done", "unverified") or (result.status == "asked" and "?" not in (result.summary or ""))) and self._needs_whole():
+            result.summary = sentences(result.summary, self.whole.note(self._page))  # Fork: the answer says what it is about
         from ..skydive.done_check import nothing_done
 
         if result.status == "done" and self.sends.unsent:

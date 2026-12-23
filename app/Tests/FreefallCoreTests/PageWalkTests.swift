@@ -54,6 +54,66 @@ private func group(_ c: [N]) -> N { N("AXGroup", c) }
         #expect(cut == nil)
     }
 
+    /// Live, 23 Dec 2026: <div><h2>name</h2><p>price</p></div>, seven times, 330 px each.
+    private static let shop = [("Blue mug, large", "$14.50"), ("Red mug", "$6.00"), ("Blue mug, enamel", "$11.90"), ("Blue bowl", "$5.20"),
+                               ("Green mug", "$7.10"), ("Blue mug, small", "$9.75"), ("Blue mug, travel", "$19.00")]
+    private static let shopLines = shop.map { "item: heading '\($0)' | '\($1)'" }
+
+    @Test func aPlainDivOfNameAndPriceIsOneItem() {
+        let cards = Self.shop.map { group([N("AXHeading", value: "2", [t($0)]), group([t($1)])]) }
+        #expect(read(N("AXWebArea", cards)).lines == Self.shopLines)
+        let titled = [N("AXHeading", "Test shop", value: "1", [t("Test shop")]), group([t("Free delivery")]), group(cards), group([t("Contact")])]
+        #expect(read(N("AXWebArea", titled)).lines == ["heading: 'Test shop'", "'Free delivery'"] + Self.shopLines + ["'Contact'"])
+    }
+
+    /// A browser may leave plain divs out: all names and prices are then children of the page.
+    @Test func nameAndPriceStayTogetherWithoutTheirDiv() {
+        let flat = Self.shop.flatMap { [N("AXHeading", value: "2", [t($0)]), group([t($1)])] }
+        #expect(read(N("AXWebArea", flat)).lines == Self.shopLines)
+        #expect(read(N("AXWebArea", [N("AXHeading", value: "1", [t("Test shop")])] + flat + [group([t("Contact")])])).lines
+            == ["heading: 'Test shop'"] + Self.shopLines + ["'Contact'"])
+    }
+
+    /// A price above its name must not go to the product before it: as separate lines, in the page's order.
+    @Test func whatStandsBeforeANameIsNeverGivenToTheOneBefore() {
+        let flat = [("$5", "Red"), ("$6", "Blue"), ("$7", "Green")].flatMap { [group([t($0)]), N("AXHeading", value: "2", [t($1)]), group([t("new")])] }
+        let lines = ["'$5'", "heading: 'Red'", "'new'", "'$6'", "heading: 'Blue'", "'new'", "'$7'", "heading: 'Green'", "'new'"]
+        #expect(read(N("AXWebArea", flat)).lines == lines)
+        #expect(read(N("AXWebArea", flat + [group([t("Contact")])])).lines == lines + ["'Contact'"])
+        let bare = [N("AXHeading", value: "1", [t("Shop")])] + flat.filter { $0.f.children.first?.f.value != "new" } + [group([t("Contact")])]
+        #expect(read(N("AXWebArea", bare)).lines == ["heading: 'Shop'", "'$5'", "heading: 'Red'", "'$6'", "heading: 'Blue'", "'$7'", "heading: 'Green'", "'Contact'"])
+        let cards = [("$5", "Red"), ("$6", "Blue")].map { group([group([t($0)]), N("AXHeading", [N("AXLink", $1)])]) }
+        #expect(read(N("AXWebArea", cards)).lines == ["item: '$5' | heading 'Red'", "item: '$6' | heading 'Blue'"])
+    }
+
+    @Test func anArticleKeepsItsHeadings() {
+        let long = String(repeating: "word ", count: 60).trimmingCharacters(in: .whitespaces)
+        let page = N("AXWebArea", ["One", "Two"].map { group([N("AXHeading", [t($0)]), group([t(long)]), group([t(long)])]) })
+        #expect(read(page).lines == ["heading: 'One'", "'\(long)'", "'\(long)'", "heading: 'Two'", "'\(long)'", "'\(long)'"])
+        #expect(read(N("AXWebArea", [group([N("AXHeading", [t("Order review")]), group([t("1 mug")])])])).lines == ["heading: 'Order review'", "'1 mug'"])
+    }
+
+    // MARK: does the window show everything?
+
+    private func fits(_ root: N, nodes: Int = 400, tick: Double = 0) -> Bool {
+        var clock = 0.0
+        return PageWalk(PageAccess<N>(read: { $0.answers ? $0.f : nil }, id: { AnyHashable(ObjectIdentifier($0)) }, secret: { _, _ in false },
+                                      hidden: { _ in false }, now: { clock += tick; return clock }, digest: { $0 })).fits(root, nodes: nodes, seconds: 0.15)
+    }
+
+    @Test func onlyAWindowKnownToShowEverythingFits() {
+        let area = CGRect(x: 0, y: 0, width: 100, height: 100)
+        func scroll(_ height: CGFloat?, _ more: [N] = []) -> N {
+            N("AXWindow", [N("AXScrollArea", at: area, [N("AXTextArea", value: "x", at: height.map { CGRect(x: 0, y: 0, width: 100, height: $0) })] + more)])
+        }
+        #expect(fits(N("AXWindow", [N("AXButton", "7"), group([t("84")])])))
+        #expect(fits(scroll(100)) && !fits(scroll(300)) && !fits(scroll(nil)))
+        #expect(!fits(scroll(100, [N("AXScrollBar", value: "0")])))
+        #expect(!fits(N("AXWindow", [N("AXWebArea", at: area, [t("x")])])) && !fits(N("AXWebArea", [t("x")])))
+        #expect(!fits(N("AXWindow", [N("AXGroup", answers: false, [])])))
+        #expect(!fits(group((0..<50).map { t("\($0)") }), nodes: 20) && !fits(group((0..<50).map { t("\($0)") }), tick: 0.05))
+    }
+
     @Test func aTableRowIsOneLineAndItsCellsComeOnce() {
         let a = N("AXCell", [t("Red")]), b = N("AXCell", [t("52")])
         let table = N("AXTable", [N("AXRow", [a, b]), N("AXRow", [N("AXCell", [N("AXTextField", value: "Blue")]), N("AXCell", "45")]), N("AXColumn", [a]), N("AXColumn", [b])])

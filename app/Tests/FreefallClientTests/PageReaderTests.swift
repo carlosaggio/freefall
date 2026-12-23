@@ -22,7 +22,7 @@ import Testing
     @Test func aModeThatCannotNeverReads() async throws {
         let s = session(.background)
         nonisolated(unsafe) var reads = 0
-        s.readPage = { id, _, _ in reads += 1; return PageText(queryID: id) }
+        s.readPage = { q, _, _ in reads += 1; return PageText(queryID: q.query_id) }
         s.answerPage(PageQuery(query_id: "page_1"))
         PageReader.queue.sync {}
         #expect(reads == 0)

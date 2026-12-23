@@ -711,7 +711,7 @@ public final class ClientSession {
         let shared = scoped || bound != nil
         let read = readPage
         PageReader.queue.async { [weak self] in
-            let text = !shared ? PageText(queryID: q.query_id, error: "no_app") : read(q.query_id, {
+            let text = !shared ? PageText(queryID: q.query_id, error: "no_app") : read(q, {
                 scoped ? AXSearch.scopedApp() : AXSearch.app(target: target, bound: bound)
             }, { pid in
                 guard scoped else { return .app(pid) }
@@ -726,7 +726,9 @@ public final class ClientSession {
         }
     }
     /// Replaceable in tests, which never read the real screen.
-    var readPage: (String, () -> NSRunningApplication?, (pid_t) -> SecureFieldMask.Scope) -> PageText = { PageReader.read($0, app: $1, scope: $2) }
+    var readPage: (PageQuery, () -> NSRunningApplication?, (pid_t) -> SecureFieldMask.Scope) -> PageText = {
+        PageReader.read($0.query_id, unlessShown: $0.unless_shown ?? false, app: $1, scope: $2)
+    }
 
     var blankTimer: Timer?
 

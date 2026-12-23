@@ -396,7 +396,8 @@
         },
         "lines": {"type": "array", "maxItems": 1000, "items": {"$ref": "#/$defs/PageLine"}},
         "cut": {"enum": ["characters", "nodes", "time"], "description": "Which limit ended the reading early; left out for a whole page."},
-        "error": {"enum": ["no_app", "no_window", "no_text", "held", "changed"]}
+        "error": {"enum": ["no_app", "no_window", "no_text", "held", "changed"]},
+        "shown": {"type": "boolean", "description": "true: the window shows everything it has, so it was not read; only when page.read said unless_shown."}
       },
       "examples": [
         {"query_id": "page_1", "app": "Safari", "page": {"url": "http://127.0.0.1:3978/shop", "title": "Test shop"}, "lines": [
@@ -404,7 +405,8 @@
           {"kind": "item", "parts": [{"role": "link", "text": "Blue mug"}, {"text": "Rp 45.000"}, {"role": "button", "text": "Add to cart"}]},
           {"parts": [{"role": "field", "text": "Search", "value": "mug"}]}
         ], "cut": "characters"},
-        {"query_id": "page_2", "app": "Preview", "lines": [], "error": "no_text"}
+        {"query_id": "page_2", "app": "Preview", "lines": [], "error": "no_text"},
+        {"query_id": "page_3", "app": "Calculator", "lines": [], "shown": true}
       ]
     },
     "PageLine": {
@@ -421,7 +423,7 @@
       "x-direction": "client-to-brain", "x-swift": "PagePart",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "role": {"enum": ["link", "button", "field", "checkbox", "switch", "radio", "menu", "tab", "slider", "image"]},
+        "role": {"enum": ["link", "button", "field", "checkbox", "switch", "radio", "menu", "tab", "slider", "image", "heading"]},
         "text": {"type": "string"},
         "value": {"type": "string", "description": "What stands in a field, or on or off."}
       },
@@ -596,10 +598,13 @@
     },
     "PageQuery": {
       "x-events": ["page.read"], "x-direction": "brain-to-client", "x-swift": "PageQuery",
-      "description": "Fork, Drive: sent when the planner wrote read page, only to clients whose session.create capabilities include page.read. Answered once by page.text.",
+      "description": "Fork, Drive: sent when the planner wrote read page, or when the task needs the whole page (unless_shown), only to clients whose session.create capabilities include page.read. Answered once by page.text.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}},
-      "examples": [{"query_id": "page_1"}]
+      "properties": {
+        "query_id": {"type": "string"},
+        "unless_shown": {"type": "boolean", "description": "true: a window known to show all it has need not be read (page.text shown)."}
+      },
+      "examples": [{"query_id": "page_1"}, {"query_id": "page_3", "unless_shown": true}]
     }
   }
 }

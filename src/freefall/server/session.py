@@ -1680,10 +1680,11 @@ class Session:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
 
-    async def page_text(self):
-        """Fork (skydive/page_text.py): the text of the page in the front window, None when the client is silent."""
+    async def page_text(self, unless_shown: bool = False):
+        """Fork (skydive/page_text.py): the text of the page in the front window, None when the client is silent.
+        `unless_shown`: a window known to show everything it has need not be read."""
         key = "page_" + uuid.uuid4().hex
-        return await self.request(key, "page.read", PAGE_WAIT_S, query_id=key)
+        return await self.request(key, "page.read", PAGE_WAIT_S, query_id=key, **({"unless_shown": True} if unless_shown else {}))
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

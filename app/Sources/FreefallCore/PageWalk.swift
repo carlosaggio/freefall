@@ -66,6 +66,8 @@ public struct PageWalk<Node> {
     let ax: PageAccess<Node>
     let limits: PageLimits
     private var lines: [PageLine] = []
+    private var levels: [String] = []  // of each line that is a heading, "" where the app does not say
+    private var level = ""
     private var open: PageLine?
     private var seen = Set<AnyHashable>()
     private var nodes = 0
@@ -158,7 +160,9 @@ public struct PageWalk<Node> {
             let name = Self.clean(f.label).isEmpty ? f.title : f.label
             if !isHidden(f) { add(PagePart(role: "image", text: name)) }
         case "AXHeading" where !kept:
+            level = f.value
             line("heading", f, depth: depth)
+            level = ""
         case "AXRow":
             line("row", f, depth: depth)
         case "AXList":
@@ -171,13 +175,81 @@ public struct PageWalk<Node> {
             defer { if web { inPage -= 1 } }
             if !inline { close() }
             let before = (lines.count, open?.parts.count ?? 0)
-            for c in f.children where cut == nil { visit(c, kept: kept, depth: depth + 1) }
+            var from = [lines.count]  // where each child's lines begin
+            for c in f.children where cut == nil {
+                visit(c, kept: kept, depth: depth + 1)
+                from.append(lines.count)
+            }
             // An icon or a rating that only its description tells.
             if before == (lines.count, open?.parts.count ?? 0), f.role != "AXWindow", f.role != "AXWebArea", !isHidden(f) {
                 add(PagePart(text: [f.value, f.title, f.label].first { !Self.clean($0).isEmpty } ?? ""))
             }
-            if !inline { close() }
+            if !inline {
+                close()
+                from[from.count - 1] = lines.count
+                join(from)
+            }
         }
+    }
+
+    // MARK: - Cards
+
+    /// A shop of plain <div><h2>name</h2><p>price</p></div>: two or more such groups side by side are one item each. A
+    /// browser may leave the divs out; then a name and what follows it, up to the next name. Its heading stays marked.
+    private mutating func join(_ from: [Int]) {
+        let cards = zip(from, from.dropFirst()).map { $0..<$1 }.filter(isCard)
+        if cards.count > 1 { return cards.reversed().forEach { merge($0) } }
+        // Without the groups only an even list tells what belongs to which name: headings of one level, each with as many
+        // lines after it, but for the last, behind which the page may go on. A text right before the first may be the
+        // first one's own, above its name; then all stay as they are.
+        guard cut == nil, let start = from.first else { return }
+        let heads = (start..<lines.count).filter { lines[$0].kind == "heading" }
+        let after = heads.map { h in lines[(h + 1)...].prefix { $0.kind == nil }.count }
+        guard heads.count > 1, let last = heads.last, !levels[last].isEmpty else { return }
+        let n = after[heads.count - 2]
+        guard n > 0, after[heads.count - 1] >= n else { return }
+        var run = [last]
+        for i in heads.indices.dropLast().reversed() {
+            guard after[i] == n, heads[i] + n + 1 == run[0], levels[heads[i]] == levels[last] else { break }
+            run.insert(heads[i], at: 0)
+        }
+        guard run.count > 1, run[0] == start || lines[run[0] - 1].kind != nil else { return }
+        let items = run.map { $0..<$0 + n + 1 }
+        if items.allSatisfy(isCard) { items.reversed().forEach { merge($0) } }
+    }
+
+    private func isCard(_ r: Range<Int>) -> Bool {
+        guard (2...8).contains(r.count), lines[r].filter({ $0.kind == "heading" }).count == 1,
+              lines[r].allSatisfy({ $0.kind == nil || $0.kind == "heading" }) else { return false }
+        let parts = lines[r].flatMap(\.parts)
+        return parts.count <= limits.parts && parts.reduce(0) { $0 + ($1.text?.count ?? 0) + ($1.value?.count ?? 0) } <= 400
+    }
+
+    private mutating func merge(_ r: Range<Int>) {
+        let parts = lines[r].flatMap { l in l.kind == nil ? l.parts : l.parts.map { PagePart(role: "heading", text: $0.text, value: $0.value) } }
+        lines.replaceSubrange(r, with: [PageLine(kind: "item", parts: parts)])
+        levels.replaceSubrange(r, with: [""])
+    }
+
+    // MARK: - Does it go on out of view?
+
+    /// The window is known to show all it has: no web page, no scroll bar, and nothing in a scroll area reaches out of it.
+    /// Whatever cannot be told is a no. Blocks its caller for at most `seconds`.
+    public func fits(_ root: Node, nodes: Int = 400, seconds: Double = 0.15) -> Bool {
+        let end = ax.now() + seconds
+        var next = [root], count = 0
+        while let n = next.popLast() {
+            count += 1
+            guard count <= nodes, ax.now() < end, let f = ax.read(n), f.role != "AXWebArea", f.role != "AXScrollBar" else { return false }
+            if f.role == "AXScrollArea" {
+                guard let area = f.frame else { return false }
+                for c in f.children {
+                    guard let r = ax.read(c)?.frame, r.minY >= area.minY - 1, r.maxY <= area.maxY + 1 else { return false }
+                }
+            }
+            next += f.children
+        }
+        return true
     }
 
     private mutating func line(_ kind: String, _ f: PageFacts<Node>, depth: Int) {
@@ -268,7 +340,10 @@ public struct PageWalk<Node> {
     }
 
     private mutating func close() {
-        if let o = open, !o.parts.isEmpty { lines.append(o) }
+        if let o = open, !o.parts.isEmpty {
+            lines.append(o)
+            levels.append(o.kind == "heading" ? level : "")
+        }
         open = nil
     }
 

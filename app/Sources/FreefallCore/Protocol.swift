@@ -376,6 +376,12 @@ public struct AXPage: Codable, Equatable, Sendable {
 /// Fork: the brain asks once for the whole text of the page in front.
 public struct PageQuery: Codable, Equatable, Sendable {
     public var query_id: String
+    /// Not asked for by the planner: a window known to show all it has need not be read.
+    public var unless_shown: Bool?
+    public init(query_id: String, unless_shown: Bool? = nil) {
+        self.query_id = query_id
+        self.unless_shown = unless_shown
+    }
 }
 
 /// Fork: one text of a page: a plain one, or a control by its role ("link", "button", "field", ...).
@@ -409,13 +415,17 @@ public struct PageText: Codable, Equatable, Sendable {
     public var lines: [PageLine]
     public var cut: String?
     public var error: String?
-    public init(queryID: String, app: String? = nil, page: AXPage? = nil, lines: [PageLine] = [], cut: String? = nil, error: String? = nil) {
+    /// The window shows everything it has, so it was not read (`PageQuery.unless_shown`).
+    public var shown: Bool?
+    public init(queryID: String, app: String? = nil, page: AXPage? = nil, lines: [PageLine] = [], cut: String? = nil, error: String? = nil,
+                shown: Bool? = nil) {
         query_id = queryID
         self.app = app
         self.page = page
         self.lines = lines
         self.cut = cut
         self.error = error
+        self.shown = shown
     }
 }
 

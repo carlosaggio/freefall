@@ -12,11 +12,15 @@ enum PageReader {
     static let queue = DispatchQueue(label: "freefall.page", qos: .userInitiated)
 
     /// `app` nil: Freefall shows no app the task may read. `scope`: what the picture's password mask covers now.
-    static func read(_ id: String, app: () -> NSRunningApplication?, scope: (pid_t) -> SecureFieldMask.Scope) -> PageText {
+    /// `unlessShown`: a window known to show all it has is not read.
+    static func read(_ id: String, unlessShown: Bool = false, app: () -> NSRunningApplication?, scope: (pid_t) -> SecureFieldMask.Scope) -> PageText {
         guard let a = app() else { return PageText(queryID: id, error: "no_app") }
         let pid = a.processIdentifier, name = a.localizedName
         func none(_ why: String) -> PageText { PageText(queryID: id, app: name, error: why) }
         guard let window = front(pid) else { return none("no_window") }
+        let browser = a.bundleIdentifier.map(DriveScope.browsers.contains) ?? false
+        // A browser does not say reliably how long its page is: always read.
+        if unlessShown, !browser, PageWalk(live(hidden: [])).fits(window) { return PageText(queryID: id, app: name, shown: true) }
         // The same verdict as the picture's. A check under way is waited for a moment; what cannot be hidden is not read.
         var hidden: [CGRect]?
         for i in 0..<6 {
@@ -26,7 +30,6 @@ enum PageReader {
         }
         guard let hidden else { return none("held") }
         let page = WebPage.current(pid: pid)
-        let browser = a.bundleIdentifier.map(DriveScope.browsers.contains) ?? false
         guard let root = browser ? webArea(pid, in: window) : window else { return none("no_text") }
         let (lines, cut) = PageWalk(live(hidden: hidden)).text(of: root)
         // Another app, window or page came forward while this one was read: the text may be of both.
