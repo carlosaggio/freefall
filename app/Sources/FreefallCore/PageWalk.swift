@@ -75,6 +75,7 @@ public struct PageWalk<Node> {
     private var left: Int
     private var end = 0.0
     private var cut: String?
+    private var trimmed = false  // a text was longer than a whole reading
 
     public init(_ ax: PageAccess<Node>, limits: PageLimits = PageLimits()) {
         self.ax = ax
@@ -93,7 +94,7 @@ public struct PageWalk<Node> {
             walk.end = walk.ax.now() + walk.limits.seconds
             walk.visit(from, kept: false, depth: 0)
             walk.close()
-            out = (walk.lines, walk.cut)
+            out = (walk.lines, walk.cut ?? (walk.trimmed ? "characters" : nil))
             done.signal()
         }
         t.stackSize = 8 << 20
@@ -127,9 +128,26 @@ public struct PageWalk<Node> {
         if ax.now() >= end { cut = "time" }
         guard cut == nil, seen.insert(ax.id(n)).inserted else { return nil }
         nodes += 1
-        guard let f = ax.read(n), !f.role.isEmpty, !ElementContext.isSecure(role: f.role, subrole: f.subrole),
+        guard let whole = ax.read(n) else { return nil }
+        let f = bounded(whole)
+        guard !f.role.isEmpty, !ElementContext.isSecure(role: f.role, subrole: f.subrole),
               !Self.skipped.contains(f.role), !Self.skippedSubroles.contains(f.subrole) else { return nil }
         if inPage == 0, Self.furniture.contains(f.role) || f.subrole == "AXTabButton" { return nil }  // no other tab's name
+        return f
+    }
+
+    /// No text is looked at beyond what fits; an app may hand over megabytes in one. Counted in Unicode scalars: one letter can
+    /// carry millions of marks.
+    private mutating func bounded(_ f: PageFacts<Node>) -> PageFacts<Node> {
+        let most = limits.characters + 1000
+        func short(_ s: String) -> String? {
+            let u = s.unicodeScalars
+            return u.index(u.startIndex, offsetBy: most, limitedBy: u.endIndex).flatMap { $0 == u.endIndex ? nil : String(u[..<$0]) }
+        }
+        var f = f
+        for k in [\PageFacts<Node>.title, \.label, \.placeholder, \.value] {
+            if let s = short(f[keyPath: k]) { (f[keyPath: k], trimmed) = (s, true) }
+        }
         return f
     }
 
@@ -319,13 +337,13 @@ public struct PageWalk<Node> {
         guard cut == nil else { return }
         func fit(_ s: String?) -> String? {
             guard let s else { return nil }
-            // Cleaned before it is counted; a text far over the limit is not scrubbed whole.
-            var t = Self.scrubbed(Self.clean(String(s.prefix(limits.characters + 1000))), digest: ax.digest)
-            if t.count > left {
-                t = String(t.prefix(left))
+            // Cleaned before it is counted.
+            var t = Self.scrubbed(Self.clean(s), digest: ax.digest)
+            if t.unicodeScalars.count > left {
+                t = String(t.unicodeScalars.prefix(left))
                 cut = "characters"
             }
-            left -= t.count
+            left -= t.unicodeScalars.count
             return t.isEmpty ? nil : t
         }
         let text = fit(p.text), value = fit(p.value)
@@ -362,13 +380,33 @@ public struct PageWalk<Node> {
         return (0...(all.count - some.count)).contains { Array(all[$0..<($0 + some.count)]) == some }
     }
 
-    /// Addresses in the text as in `AXPage`: no user name, no password, and a query only as its digest.
+    /// Addresses in the text as in `AXPage`: no user name, no password, and a query only as its digest; also those without a
+    /// scheme (localhost:3000/a?token=, /a?token=, x.io/a#access_token=).
     static func scrubbed(_ s: String, digest: (String) -> String) -> String {
-        guard s.contains("://") || s.contains("?") || s.contains("@") else { return s }
-        let pattern = #"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+|(?<![\w@/])(?:[\w.~%+-]+:[^\s/@]+@)?(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d+)?(?:/[^\s"'<>?]*)?\?[^\s"'<>]+|(?<![\w/])[\w.~%+-]+:[^\s/@]+@(?:[\w-]+\.)+[A-Za-z]{2,}[^\s"'<>]*"#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return s }
+        guard s.contains(where: { "?@#:".contains($0) }) else { return s }
+        // Word by word, so the patterns below, which look anew from every letter, never meet a long one.
+        return s.split(separator: " ", omittingEmptySubsequences: false).map { word in
+            guard word.contains(where: { "?@#:".contains($0) }) else { return String(word) }
+            guard word.unicodeScalars.count > longWord else { return scrub(String(word), digest) }
+            // Chinese and Japanese have no spaces; an address is plain ASCII. What is longer still is left out.
+            var out = "", run = ""
+            func flush() {
+                out += run.utf8.count > longWord ? "\u{2026}" : scrub(run, digest)
+                run = ""
+            }
+            for c in word {
+                if c.isASCII { run.append(c) } else { flush(); out.append(c) }
+            }
+            flush()
+            return out
+        }.joined(separator: " ")
+    }
+
+    private static var longWord: Int { 600 }
+
+    private static func scrub(_ s: String, _ digest: (String) -> String) -> String {
         var out = s
-        for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+        for m in PageAddress.address.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
             guard let r = Range(m.range, in: out) else { continue }
             var raw = String(out[r]), tail = ""
             while let c = raw.last, ".,;:!)]".contains(c) { tail = String(raw.removeLast()) + tail }
@@ -380,6 +418,22 @@ public struct PageWalk<Node> {
             }
             out.replaceSubrange(r, with: (bare ? String(clean.dropFirst(7)) : clean) + tail)
         }
+        for m in PageAddress.query.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed() {
+            guard let r = Range(m.range, in: out) else { continue }
+            var raw = String(out[r].dropFirst()), tail = ""
+            while let c = raw.last, ".,;:!)]".contains(c) { tail = String(raw.removeLast()) + tail }
+            if !raw.isEmpty { out.replaceSubrange(r, with: "?~" + digest(raw) + tail) }
+        }
         return out
     }
+}
+
+private enum PageAddress {
+    static let address = try! NSRegularExpression(pattern:
+        #"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+"#  // with a scheme
+        + #"|(?<![\w@/])(?:[\w.~%+-]+:[^\s/@]+@)?(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d+)?(?:/[^\s"'<>?]*)?\?[^\s"'<>]+"#  // x.io/a?b
+        + #"|(?<![\w/])[\w.~%+-]+:[^\s/@]+@(?:[\w-]+\.)+[A-Za-z]{2,}[^\s"'<>]*"#)  // ana:pw@x.io
+    /// Whatever stands before it: a query of an address without a scheme or a host name, or one that sets something.
+    static let query = try! NSRegularExpression(pattern:
+        #"(?:(?<=/)|(?<=/[^\s"'<>?#]{1,200})|(?<=localhost)|(?<=:\d{2,5})|(?<=\.\d{1,3}))\?(?!~[0-9a-f]{8}(?![0-9a-f]))[^\s"'<>]+|[?#](?!~[0-9a-f]{8}(?![0-9a-f]))[^\s"'<>=]*=[^\s"'<>]*"#)
 }

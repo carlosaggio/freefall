@@ -38,15 +38,37 @@ LINES = [
 ]
 
 
-def run(monkeypatch, tmp_path, turns, answers, *, task=PLAIN, capable=True, app="Safari", scoped=False, says=None, tables=None):
+def run(
+    monkeypatch,
+    tmp_path,
+    turns,
+    answers,
+    *,
+    task=PLAIN,
+    capable=True,
+    app="Safari",
+    scoped=False,
+    says=None,
+    tables=None,
+):
     """`tables[i]`: the app, page and height at which its elements stand of the i-th table; the last one stays. `answers[i]`: what the client answers to the i-th page.read: a dict, or None for silence. `says`: the judge."""
     as_brain_host(monkeypatch, "macos")
     monkeypatch.setattr("freefall.server.session.PAGE_WAIT_S", 0.3)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    seen, asked, judged = [], [], []
+    from freefall.brain.loop import Brain
+
+    seen, asked, judged, logged = [], [], [], []
+    log = Brain._log
+    monkeypatch.setattr(
+        Brain,
+        "_log",
+        lambda self, kind, **kw: (
+            logged.append((kind, repr(kw) if kind != "read_page" else kw)),
+            log(self, kind, **kw),
+        )[1],
+    )
     planner(monkeypatch, turns, seen)
     if says is not None:
-        from freefall.brain.loop import Brain
 
         async def decide(self, questions, text="", images=()):
             judged.append(text)
@@ -71,7 +93,12 @@ def run(monkeypatch, tmp_path, turns, answers, *, task=PLAIN, capable=True, app=
             def table(i):
                 t = tables[min(i, len(tables) - 1)] if tables else {}
                 y = t.get("y", 10)
-                return {**shown, "app": t.get("app", app), "page": t.get("page", SHOP), "elements": [dict(e, y=y) for e in els]}
+                return {
+                    **shown,
+                    "app": t.get("app", app),
+                    "page": t.get("page", SHOP),
+                    "elements": [dict(e, y=y) for e in els],
+                }
 
             await send(ws, "ax.elements", **table(0))
             await asyncio.sleep(0.05)
@@ -87,7 +114,13 @@ def run(monkeypatch, tmp_path, turns, answers, *, task=PLAIN, capable=True, app=
                             await send(
                                 ws,
                                 "page.text",
-                                **{"query_id": e["data"]["query_id"], "app": table(seq - 17)["app"], "page": table(seq - 17)["page"], "lines": [], **a},
+                                **{
+                                    "query_id": e["data"]["query_id"],
+                                    "app": table(seq - 17)["app"],
+                                    "page": table(seq - 17)["page"],
+                                    "lines": [],
+                                    **a,
+                                },
                             )
                     elif e["type"] == "computer.commands":
                         c = e["data"]["cmds"][0]
@@ -109,7 +142,9 @@ def run(monkeypatch, tmp_path, turns, answers, *, task=PLAIN, capable=True, app=
             return json.loads(open(d["screenshots"] + "/run.json").read()), lines
 
     out, lines = asyncio.run(go())
-    return SimpleNamespace(run=out, told=[c for _, c in seen], prompts=seen, lines=lines, asked=asked, judged=judged)
+    return SimpleNamespace(
+        run=out, told=[c for _, c in seen], prompts=seen, lines=lines, asked=asked, judged=judged, logged=logged
+    )
 
 
 # ------------------------------------------------------------------ the line
@@ -141,8 +176,13 @@ def test_the_live_case_takes_two_turns(monkeypatch, tmp_path):
 
 def test_the_text_is_there_for_one_turn_and_not_in_the_run_log(monkeypatch, tmp_path):
     r = run(monkeypatch, tmp_path, [["read page"], ['press #2 "Mugs"'], [RIGHT]], [dict(lines=LINES)])
-    assert "Small blue mug" in r.told[1] and "Small blue mug" not in r.told[2]
+    assert "Tall blue mug" in r.told[1] and "Tall blue mug" not in r.told[2]
     assert not any("Tall blue mug" in p.read_text(errors="ignore") for p in tmp_path.rglob("*.json*"))
+    # Nor in what the brain logs (telemetry): the turn is there, without the text and with a plain count of it.
+    assert "Elements" in str([d for k, d in r.logged if k == "turn"]) and [
+        d["lines"] for k, d in r.logged if k == "read_page"
+    ] == [3]
+    assert "Tall blue mug" not in str(r.logged)
 
 
 def test_a_number_that_is_nowhere_on_the_page_is_refused(monkeypatch, tmp_path):
@@ -154,6 +194,67 @@ def test_a_number_that_is_nowhere_on_the_page_is_refused(monkeypatch, tmp_path):
 def test_done_before_the_text_came_does_not_count(monkeypatch, tmp_path):
     r = run(monkeypatch, tmp_path, [["read page", 'done "Rp 45.000"'], [RIGHT]], [dict(lines=LINES)])
     assert r.run["status"] == "done" and len(r.told) == 2 and page_text.DONE_TOO_SOON in r.told[1]
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Can you add the cheapest blue mug to the cart and tell me its price",
+        "Find the cheapest blue mug and email Ana its price",
+    ],
+)
+def test_a_job_in_other_words_is_judged_too(monkeypatch, tmp_path, task):
+    """Reviewed 23 Dec 2026: nothing was pressed or sent, the judge says 0.0, and the page shows the number."""
+    said = 'done "Done. The Small blue mug: Rp 45.000"'
+    r = run(
+        monkeypatch, tmp_path, [["read page"], [said], [said], [said]], [dict(lines=LINES)] * 9, task=task, says=0.0
+    )
+    assert r.run["status"] != "done" and r.judged
+
+
+def test_a_number_from_the_page_does_not_confirm_a_deed(monkeypatch, tmp_path):
+    """Any press and a number that stands somewhere on the page: the judge decides, and may say yes."""
+    task, said = "Add the cheapest blue mug to the cart and tell me its price", 'done "It is in the cart: Rp 45.000"'
+    turns = [["read page"], ['press #1 "Home"'], *[[said]] * 9]
+    for p in (0.0, 0.7):
+        r = run(monkeypatch, tmp_path, turns, [dict(lines=LINES)] * 9, task=task, says=p)
+        assert (r.run["status"] == "done") == (p == 0.7) and r.judged
+
+
+def test_a_better_price_on_the_page_sends_the_answer_back_once(monkeypatch, tmp_path):
+    r = run(monkeypatch, tmp_path, [[WRONG], [GOOD]], [dict(lines=WHOLE)], task=ASK)
+    assert (
+        whole_page.NOT_THE_BEST.format(price="$9.75") in r.told[1]
+        and '| item: heading "Blue mug, small" | "$9.75"' in r.told[1]
+    )
+    assert (r.run["status"], r.run["summary"], len(r.asked)) == ("done", "$9.75", 1)
+    r = run(monkeypatch, tmp_path, [[WRONG], [WRONG], [WRONG]], [dict(lines=WHOLE)], task=ASK, says=0.0)
+    assert r.run["status"] != "done" and r.judged
+
+
+def test_an_earlier_page_or_a_part_of_one_confirms_nothing(monkeypatch, tmp_path):
+    """What only a reading showed counts at once only while that page is in front and was read to its end."""
+    other = dict(page=dict(url="http://127.0.0.1:3978/other", title="Other"))
+    turns = [["read page"], ['press #2 "Mugs"'], [RIGHT]]
+    r = run(monkeypatch, tmp_path, turns, [dict(lines=LINES)], tables=[{}, other], says=0.6)
+    assert r.judged
+    r = run(monkeypatch, tmp_path, [["read page"], [RIGHT]], [dict(lines=LINES, cut="time")], says=1.0)
+    assert r.judged and r.run["status"] == "done"
+
+
+def test_the_best_price_among_the_lines():
+    lines = page_text.parse(dict(lines=WHOLE)).lines
+    best = lambda said, task=ASK: whole_page.pick(lines, task, said)  # noqa: E731
+    assert best("$9.75") is True and best("The enamel one: $11.90") == "$9.75" and best("$5.20") is not True
+    assert best("$19.00", "What does the most expensive blue mug cost?") is True
+    assert best("$14.50", "What is the highest price of a blue mug?") == "$19.00"
+    assert best("I cannot see it") is False and best("$9.75", "What is the lowest score?") is False
+    assert best("$9.75", "What does the small mug cost?") is None
+    sale = page_text.parse(
+        dict(lines=[dict(parts=[dict(text="Blue mug A $20 $8")]), dict(parts=[dict(text="Blue mug B $9")])])
+    ).lines
+    assert whole_page.pick(sale, ASK, "$8") is True and whole_page.pick(sale, ASK, "$9") == "$8"
+    assert whole_page.pick(page_text.parse(dict(lines=LINES)).lines, TASK, "Rp 45.000") is True
 
 
 def test_a_job_that_changes_something_is_still_judged(monkeypatch, tmp_path):
@@ -201,6 +302,41 @@ def test_another_apps_text_never_reaches_the_planner(monkeypatch, tmp_path):
     assert mine.run["status"] == "done"
 
 
+def test_an_app_that_is_not_the_tasks_is_not_even_asked(monkeypatch, tmp_path):
+    monkeypatch.setattr("freefall.skydive.task_apps.TaskApps.here", lambda self: False)
+    r = run(monkeypatch, tmp_path, [["read page"], ['done "nothing"']], [dict(lines=LINES)], scoped=True, says=1.0)
+    assert not r.asked and "Tall blue mug" not in str(r.told)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_macos_prompt_is_never_read(monkeypatch, tmp_path, scoped):
+    from freefall.skydive.task_apps import PROMPTS
+
+    monkeypatch.setattr("freefall.skydive.task_apps.TaskApps.owns", lambda self, app: True)
+    for app in sorted(PROMPTS)[:2]:
+        prompt = dict(app=app, lines=[dict(parts=[dict(text="allow 19.45")])])
+        r = run(monkeypatch, tmp_path, [["read page"], ['done "nothing"']], [prompt], scoped=scoped, says=1.0)
+        assert len(r.asked) == 1 and "19.45" not in str(r.told) and page_text.WHY["no_app"] in r.told[1]
+
+
+def test_only_an_answer_to_a_page_question_counts(monkeypatch, tmp_path):
+    """The id says what was asked: a page text cannot answer another kind of question, nor one that was not asked."""
+    r = run(
+        monkeypatch, tmp_path, [["read page"], ['done "nothing"']], [dict(lines=LINES, query_id="page_other")], says=1.0
+    )
+    assert r.asked[0]["query_id"].startswith("page_") and "did not answer in time" in r.told[1]
+
+    async def go():
+        async with client("drive", platform="macos", drive_consent=True, capabilities=["page.read"]) as (ws, s):
+            waiting = asyncio.get_running_loop().create_future()
+            s.pending["guard_1"] = waiting
+            await send(ws, "page.text", query_id="guard_1", lines=[])
+            await asyncio.sleep(0.05)
+            return waiting.done()
+
+    assert not asyncio.run(go())
+
+
 def test_a_failed_model_call_reads_again(monkeypatch, tmp_path):
     from freefall.brain.loop import Brain
 
@@ -245,7 +381,9 @@ def test_other_tasks_cost_nothing(monkeypatch, tmp_path, task):
 
 def test_a_window_that_shows_everything_costs_nothing(monkeypatch, tmp_path):
     shown = [dict(shown=True)] * 3
-    r = run(monkeypatch, tmp_path, [['done "3 files"']], shown, task="How many files are there?", app="Calculator", says=1.0)
+    r = run(
+        monkeypatch, tmp_path, [['done "3 files"']], shown, task="How many files are there?", app="Calculator", says=1.0
+    )
     assert r.run["summary"] == "3 files" and len(r.told) == 1 and "Page text" not in r.told[0]
 
 
@@ -262,7 +400,13 @@ def test_an_answer_from_the_part_on_screen_is_held_once(monkeypatch, tmp_path):
     r = run(monkeypatch, tmp_path, [['press #2 "Mugs"', WRONG], [GOOD]], [dict(lines=WHOLE)] * 2, task=ASK)
     assert r.lines == ["press #2", WRONG, GOOD] and whole_page.HOLD in r.told[1] and '"$9.75"' in r.told[1]
     assert (r.run["status"], r.run["summary"]) == ("done", "$9.75")
-    said = run(monkeypatch, tmp_path, [['press #2 "Mugs"'], ['say "It costs $11.90"'], [GOOD]], [dict(lines=WHOLE), None], task=ASK)
+    said = run(
+        monkeypatch,
+        tmp_path,
+        [['press #2 "Mugs"'], ['say "It costs $11.90"'], [GOOD]],
+        [dict(lines=WHOLE), None],
+        task=ASK,
+    )
     assert said.run["status"] == "done" and whole_page.HOLD_SCROLL in said.told[2]
 
 
@@ -284,7 +428,16 @@ def test_when_neither_was_done_the_answer_says_so(monkeypatch, tmp_path):
     old = run(monkeypatch, tmp_path, turns, [], task=ASK, says=1.0, capable=False)
     assert not old.asked and len(old.told) == 2 and old.run["summary"].endswith(whole_page.PART_SEEN)
     # An older app says nothing of a window that is no browser's: as before.
-    calc = run(monkeypatch, tmp_path, [['done "3 files"']], [], task="How many files are there?", app="Finder", says=1.0, capable=False)
+    calc = run(
+        monkeypatch,
+        tmp_path,
+        [['done "3 files"']],
+        [],
+        task="How many files are there?",
+        app="Finder",
+        says=1.0,
+        capable=False,
+    )
     assert len(calc.told) == 1 and calc.run["summary"] == "3 files"
 
 
@@ -294,16 +447,24 @@ def test_a_cut_text_is_not_the_whole_page(monkeypatch, tmp_path):
     assert len(r.asked) == 1 and whole_page.HOLD_CUT in r.told[1]
     assert r.run["summary"] == "$11.90. " + whole_page.PART_READ
     ys = [dict(y=90), dict(y=50), dict(y=50)]
-    r = run(monkeypatch, tmp_path, [["scroll 50 50 0 60"], ["scroll 50 50 0 60"], [WRONG]], cut, task=ASK, tables=ys, says=1.0)
+    r = run(
+        monkeypatch,
+        tmp_path,
+        [["scroll 50 50 0 60"], ["scroll 50 50 0 60"], [WRONG]],
+        cut,
+        task=ASK,
+        tables=ys,
+        says=1.0,
+    )
     assert r.run["summary"] == "$11.90" and len(r.asked) == 1
 
 
 def test_a_deed_is_not_held_but_says_what_was_not_looked_at(monkeypatch, tmp_path):
     task = "Add the cheapest blue mug to the cart"
     turns = [['press #2 "Mugs"'], ['done "It is in the cart"']]
-    r = run(monkeypatch, tmp_path, turns, [dict(lines=WHOLE)] * 3, task=task, says=1.0)
+    r = run(monkeypatch, tmp_path, turns, [dict(lines=WHOLE)] * 3, task=task, says=0.7)
     assert '"$9.75"' in r.told[0] and r.run["summary"] == "It is in the cart" and len(r.asked) == 1
-    r = run(monkeypatch, tmp_path, turns, [None] * 3, task=task, says=1.0)
+    r = run(monkeypatch, tmp_path, turns, [None] * 3, task=task, says=0.7)
     assert len(r.told) == 2 and r.run["summary"] == "It is in the cart. " + whole_page.PART_SEEN
 
 
@@ -346,8 +507,12 @@ def test_the_words_that_do_not(task):
 
 def test_what_kind_of_task_it_is():
     assert whole_page.wants_answer(ASK) and whole_page.wants_answer("Open the shop and tell me the cheapest mug")
-    assert not whole_page.wants_answer("Open the latest issue") and not whole_page.wants_answer("Add the cheapest mug to the cart")
-    assert whole_page.leads_elsewhere("Go to the shop, how many mugs?") and whole_page.leads_elsewhere("cheapest mug on shop.com")
+    assert not whole_page.wants_answer("Open the latest issue") and not whole_page.wants_answer(
+        "Add the cheapest mug to the cart"
+    )
+    assert whole_page.leads_elsewhere("Go to the shop, how many mugs?") and whole_page.leads_elsewhere(
+        "cheapest mug on shop.com"
+    )
     assert not whole_page.leads_elsewhere(ASK) and not whole_page.leads_elsewhere(TASK)
 
 
@@ -364,11 +529,20 @@ def test_something_changed_on_the_page_makes_it_unseen_again():
 def test_one_scroll_that_moves_nothing_is_no_end():
     w, page = whole_page.WholePage(ASK), ("Safari", "shop", "Shop")
     w.turn(page, {1}, 0, 100)
-    for n in range(2):
+    for _ in range(2):
         assert w.unseen(page)
         w.line(parse_line("scroll 5 5 0 50"))
         w.turn(page, {1}, 0, 100)
     assert not w.unseen(page)
+
+
+def test_a_dot_for_thousands_is_no_reason_to_do_a_sum_again(monkeypatch, tmp_path):
+    """Live, 23 Dec 2026: Calculator showed 47.509 for 1234 x 38,5 and the planner typed the sum four times, 21 s."""
+    r = run(monkeypatch, tmp_path, [['done "It is open"']], [], app="Calculator", says=1.0)
+    assert "47.509 is then 47509" in " ".join(str(p) for p in r.prompts[0])
+    seen = Seen()
+    seen.outside |= {"47509"}
+    assert seen.missing("1234 x 38.5 = 47,509", "work out 1234 times 38.5") == [] == seen.missing("47.509", "x")
 
 
 # ------------------------------------------------------------------ untrusted text
@@ -426,7 +600,10 @@ def test_only_asks():
         TASK,
         "What is the total?",
         "Berapa harga termurah?",
-        "Compare the plans and send me the cheapest",
+        "Can you tell me how many mugs there are?",
+        "Compare the plans, which is the cheapest?",
+        "Cari mug termurah, berapa harganya?",
+        "Qual \u00e9 o mais barato?",
         'Which article has "add to cart" in its title?',
     ):
         assert only_asks(t), t
@@ -437,6 +614,26 @@ def test_only_asks():
         "",
         "Type 25 and read the total",
         "pilih yang termurah lalu bayar",
+        "Can you add the cheapest blue mug to the cart and tell me its price",
+        "Find the cheapest blue mug and email Ana its price",
+        "Could you book a table",
+        "Quickly add the mug",
+        "Now add it",
+        "message Ana",
+        "tell Ana on WhatsApp what it costs",
+        "Archive the mail",
+        "Mark it as read",
+        "Schedule a call",
+        "I want the cheapest mug in my cart",
+        "Bisa tambahkan mug termurah",
+        "Tolong masukkan mug ke keranjang",
+        "Is it possible to add it to the cart?",
+        "In the cart put a mug, what is its price?",
+        "What about adding a mug?",
+        "When the price is 5 buy it",
+        "Cari mug termurah masukkan ke keranjang",
+        "Encontre o mais barato e compre",
+        "Do the dishes",
     ):
         assert not only_asks(t), t
 

@@ -726,7 +726,7 @@ public final class ClientSession {
         }
     }
     /// Replaceable in tests, which never read the real screen.
-    var readPage: (PageQuery, () -> NSRunningApplication?, (pid_t) -> SecureFieldMask.Scope) -> PageText = {
+    var readPage: (PageQuery, @escaping () -> NSRunningApplication?, @escaping (pid_t) -> SecureFieldMask.Scope) -> PageText = {
         PageReader.read($0.query_id, unlessShown: $0.unless_shown ?? false, app: $1, scope: $2)
     }
 

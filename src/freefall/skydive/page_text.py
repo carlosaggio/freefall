@@ -21,9 +21,11 @@ What each safety check does with text that is not on screen:
 - macOS prompts (prompts.py): does not count. Only the task and the prompt's own text say whose a prompt is.
 - one Send per message (`send_once`): does not count. Old messages above the screen are no proof that one went out.
 - what a UI test saw (pages, findings): does not count. It is about what a user would have seen.
-- done: a number in the answer counts as shown (`Seen.page`), so a right answer ends the job and a made-up number is
-  still refused. A number the task itself names counts only when the task merely asks (`Seen.left_out`): "set it to
-  25" is not done because 25 stands further down.
+- done: a number in the answer counts as shown (`Seen.page`), so it is not refused as made up. It ends the job without the
+  completion check only when every clause of the task asks or looks something up (`only_asks`), the page is still in front
+  and was read to its end (`Seen.only_read`). For anything else a number on a page says nothing about what was done.
+  A number the task itself names counts only when the task merely asks (`Seen.left_out`): "set it to 25" is not done
+  because 25 stands further down.
 
 Pure: no I/O.
 """
@@ -43,7 +45,9 @@ MAX_PARTS = 40  # texts in one line (a table row)
 WAIT_S = 2.5  # for the client's answer: it reads for at most 0.7 s, after a look at the password fields
 MAX_READS = 6  # one run
 MAX_FAILED = 2  # after that the planner goes on without
-ROLES = frozenset({"link", "button", "field", "checkbox", "switch", "radio", "menu", "tab", "slider", "image", "heading"})
+ROLES = frozenset(
+    {"link", "button", "field", "checkbox", "switch", "radio", "menu", "tab", "slider", "image", "heading"}
+)
 KINDS = frozenset({"heading", "row", "item"})
 
 CUTS = {

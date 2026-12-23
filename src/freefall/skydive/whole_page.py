@@ -8,6 +8,9 @@ $9.75 stood further down. The planner saw a part and nothing told it so. A line 
   on another page or after something was changed on this one, at most MAX_UNASKED times. No turn is spent on it.
 - `done` while the page goes on unseen is held once. The text comes with the next turn. When it cannot be read, or was
   cut, the planner is told to scroll on.
+- The lowest or highest price in an answer is held against the page's lines (`pick`). A better one sends the answer back once;
+  what the lines cannot tell goes to the completion check. So does a count. "The latest", "the best" and the like are not
+  checked here: what they compare is not written in one form.
 - An answer after that without the whole page says that it is about a part only (`WholePage.note`).
 
 Seen whole: the text was read and not cut; or the window shows all it has (the client says so, `unless_shown`); or the page
@@ -26,7 +29,7 @@ from __future__ import annotations
 import re
 
 from ..commands import MUTATING
-from .done_check import _ADDRESS, _DO, _QUOTED_TEXT, only_asks
+from .done_check import _ADDRESS, _DO, _QUOTED_TEXT, _number, only_asks, tokens
 
 MAX_UNASKED = 3  # texts put into a turn unasked, one run: the way to the page may lead over others
 
@@ -35,7 +38,7 @@ _WHOLE = re.compile(
     r"|how many|number of|count|total|all|every|each|any|(?:is|are) there|lists?"
     r"|mais (?:barat|car|recente|nov|antig|vendid)\w*|menor(?:es)?|maior(?:es)?|melhor(?:es)?|pior(?:es)?|[uú]ltim[oa]s?|quant[oa]s|tod[oa]s"
     r"|(?:tem|h[aá]|existem?) (?:algum(?:a|as)?|alguns)|listas?|liste"
-    r"|ter(?:murah|mahal|rendah|tinggi|baik|baru|lama|besar|kecil|banyak|sedikit|laris)|paling \w+|berapa banyak|jumlah|semua|seluruh|setiap"
+    r"|ter(?:murah|mahal|endah|tinggi|baik|baru|lama|besar|kecil|banyak|sedikit|laris)|paling \w+|berapa banyak|jumlah|semua|seluruh|setiap"
     r"|ada berapa|(?:apakah|apa) ada|adakah|daftar)\b",
     re.I,
 )
@@ -47,8 +50,6 @@ _IDIOMS = re.compile(
 )
 _GOES = re.compile(_DO.format("open|go to|visit|navigate to|switch to|buka|abra|acesse"), re.I)
 _SITE = re.compile(r"\b\w+://\S|\b[\w-]+\.(?:com|org|net|io|dev|co|id|br|gov|edu)\b", re.I)
-_ONLY_GOES = re.compile(r"^\W*(?:please |tolong )?(?:open|go to|visit|show|play|scroll|buka|abra|acesse|mostre)\b", re.I)
-_ANSWER = re.compile(r"\?|\b(?:tell|say|what|which|who|when|how|find|read|answer|diga|qual|quais|quant[oa]s?|berapa|apa|mana|sebutkan)\b", re.I)
 
 
 def needs_whole(task: str) -> bool:
@@ -58,13 +59,72 @@ def needs_whole(task: str) -> bool:
 
 def wants_answer(task: str) -> bool:
     """Not "open the latest issue": getting there is all of it."""
-    return only_asks(task) and not (_ONLY_GOES.search(task) and not _ANSWER.search(task))
+    return only_asks(task, going=True)
 
 
 def leads_elsewhere(task: str) -> bool:
     """It names a page or app to go to first, so what is in front at the start says nothing."""
     text = _QUOTED_TEXT.sub(" x ", task or "")
     return bool(_GOES.search(text) or _SITE.search(task or ""))
+
+
+_LOW = re.compile(
+    r"\b(?:cheapest|lowest|smallest|least|mais barat[oa]s?|menor(?:es)?|ter(?:murah|endah|kecil)|paling murah)\b", re.I
+)
+_HIGH = re.compile(
+    r"\b(?:priciest|highest|most expensive|largest|biggest|mais car[oa]s?|maior(?:es)?|ter(?:mahal|tinggi|besar)|paling mahal)\b",
+    re.I,
+)
+_MONEY = re.compile(
+    r"(US\$|R\$|Rp\.?|[$\u20ac\u00a3\u00a5])\s?(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s?([\u20ac\u00a3]|(?:USD|EUR|IDR|BRL)\b)",
+    re.I,
+)
+
+
+def _prices(line: str) -> list[tuple[str, float, str]]:
+    """(currency, amount, as written) of every price in it."""
+    out = []
+    for m in _MONEY.finditer(line):
+        amount = float(_number(m[2] or m[3])[0])
+        out.append(((m[1] or m[4]).rstrip(".").casefold(), amount, m[0]))
+    return out
+
+
+def _names(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[^\W\d_]{3,}", text.casefold())}
+
+
+def pick(lines: list[str], task: str, answer: str) -> bool | str | None:
+    """Is the price in the answer the lowest (or highest) the page shows for what the task names? None: the task asks for no
+    such price. True: no line with the same of the task's words has a better one. A str: one that has, as the page writes it.
+    False: the lines cannot tell."""
+    low, high = _LOW.search(task or ""), _HIGH.search(task or "")
+    if not low and not high:
+        return None
+    if low and high:
+        return False
+    said = {v for _, means, _, _ in tokens(answer) for v in means}
+    asked, sign = _names(task), 1 if low else -1
+    found = [(line, asked & _names(line), p) for line in lines for p in _prices(line)]
+    # The line the answer is about: the one with most of the words of the task and of the answer.
+    mine = [
+        (len(k) + len(_names(line) & _names(answer)), k, p)
+        for line, k, p in found
+        if k and f"{p[1]:g}" in {f"{float(v):g}" for v in said if re.fullmatch(r"\d+(?:\.\d+)?", v)}
+    ]
+    if not mine:
+        return False
+    _, key, best = max(mine, key=lambda m: (m[0], -sign * m[2][1]))
+    if max(len(k) for _, k, _ in found) > len(key):
+        return False  # another line fits the task better
+    # A line with two prices has an old one beside the new: the lower is the one to pay.
+    offers: dict[str, list] = {}
+    for line, k, p in found:
+        if key <= k and p[0] == best[0]:
+            offers.setdefault(line, []).append(p)
+    rivals = [min(ps, key=lambda p: p[1]) for ps in offers.values()]
+    better = [p for p in rivals if sign * p[1] < sign * best[1]]
+    return min(better, key=lambda p: sign * p[1])[2] if better else True
 
 
 def same(a: tuple, b: tuple) -> bool:
@@ -152,10 +212,17 @@ class WholePage:
 
 PART_SEEN = "Only the part of the page that was on the screen was looked at; it may go on further down."
 PART_READ = "The page was longer than one reading holds; what comes after that was not looked at."
+NOT_THE_BEST = (
+    "You wrote done, but the page also shows {price} for something with the same words. The page text is here again: check every "
+    "line that fits the task, then write done with the right one"
+)
 HOLD = (
     "You gave an answer, but the task needs the whole page and you had seen only a part of it, so it did not count yet. The text of the "
     "whole page is here now: check your answer against it, then write done with the right one"
 )
 _STEPS = "Scroll down in steps no taller than the screenshot until nothing moves any more, then write done"
-HOLD_CUT = "You gave an answer, but the task needs the whole page and its text was cut: what comes after it is still unseen. " + _STEPS
+HOLD_CUT = (
+    "You gave an answer, but the task needs the whole page and its text was cut: what comes after it is still unseen. "
+    + _STEPS
+)
 HOLD_SCROLL = "You gave an answer, but the task needs the whole page and you have seen only a part of it. " + _STEPS

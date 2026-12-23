@@ -156,6 +156,7 @@ DRIVE_HINT = (
     "use inspect only when neither shows it. A result counts only once the app has shown it, and "
     "every part of the task has to be carried out: never answer a part you did not do, and never write done for a task you could not do: write say with what is missing. When your steps this turn "
     'finish all of it and you know what the app will show, end the same turn with done "<the result>": '
+    'Where an app writes decimals with a comma (38,5), its dots mark thousands: 47.509 is then 47509, a right result and no reason to do the sum again. '
     "Freefall checks that the app showed it and gives you another turn if it did not. Otherwise write "
     "done with the answer as soon as the result is visible. After a number you counted because the task asks how "
     "many write (counted), after one you worked out yourself (worked out from 100 and 250); after one that only the screenshot shows, (read in the picture). "

@@ -183,6 +183,29 @@ private func group(_ c: [N]) -> N { N("AXGroup", c) }
         #expect(read(N("AXTextField", value: "https://x.io/?k=1")).lines == ["field =https://x.io/?~abcd1234"])
     }
 
+    @Test func addressesWithoutASchemeCarryNoSecretEither() {
+        func said(_ s: String) -> String { String((read(t(s)).lines.first ?? "").dropFirst().dropLast()) }
+        for (raw, clean) in [
+            ("localhost:3000/reset?token=s3cret", "localhost:3000/reset?~abcd1234"), ("192.168.1.4/a?token=s3cret", "192.168.1.4/a?~abcd1234"),
+            ("/reset?token=s3cret", "/reset?~abcd1234"), ("/reset?s3cret", "/reset?~abcd1234"), ("(see /a/b?k=s3cret).", "(see /a/b?~abcd1234)."),
+            ("localhost?s3cret", "localhost?~abcd1234"), ("10.0.0.1:80?s3cret", "10.0.0.1:80?~abcd1234"),
+            ("x.io/a#access_token=s3cret", "x.io/a?~abcd1234"), ("https://x.io/a#access_token=s3cret", "https://x.io/a"),
+        ] { #expect(said("go \(raw) now") == "go \(clean) now") }
+        for plain in ["Is it 45? Yes", "Why?", "C# and #1", "a/b", "What is 3:4?", "#mugs", "Ready?\u{2014}yes"] { #expect(said(plain) == plain) }
+    }
+
+    @Test func aHugeTextIsCutBeforeItIsLookedAt() {
+        let start = ProcessInfo.processInfo.systemUptime
+        let word = read(t(String(repeating: "a", count: 12_990) + "?x")), marks = read(t("e" + String(repeating: "\u{301}", count: 3_000_000)))
+        let at = read(t(String(repeating: "a:", count: 6000) + "@")), named = read(N("AXButton", String(repeating: "\u{301}", count: 3_000_000)))
+        let cjk = read(t(String(repeating: "\u{676F}", count: 5000) + "https://x.io/?token=s3cret"))
+        #expect(ProcessInfo.processInfo.systemUptime - start < 1.5)
+        #expect(marks.cut == "characters" && marks.lines.joined().utf8.count < 30_000 && named.lines.joined().utf8.count < 30_000)
+        #expect(word.lines.joined().utf8.count < 13_100 && at.lines.joined().utf8.count < 13_100)
+        #expect(cjk.lines.joined().hasSuffix("https://x.io/?~abcd1234'"))
+        #expect(read(t(String(repeating: " ", count: 20_000) + "end")).cut == "characters")  // never silently
+    }
+
     // MARK: limits
 
     @Test func eachLimitEndsTheReadingAndSaysWhich() {

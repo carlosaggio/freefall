@@ -669,6 +669,7 @@ class Brain:
         self._read: tuple | None = None  # (page, PageText) of the last one that worked
         self._shown_whole = False  # the last question was answered so: the window shows everything it has
         self._read_ready = ""  # read when a done was held: the next turn starts with it
+        self._picked_again = False  # an answer was sent back once: the page shows a better price
         self._turn_text = ""  # what this turn started with: planned again after a model blip it gets it back
         from ..skydive.whole_page import WholePage
 
@@ -3839,7 +3840,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not self._needs_whole():
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not (self.whole.needed and self.whole.answers):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -3999,10 +4000,30 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                from ..skydive.done_check import only_asks
+                from ..skydive.done_check import ASKS_COUNT, only_asks
 
                 shown, missing, told = await self._local_done(summary)
-                if shown and (acted or (self._read is not None and only_asks(self.task))):
+                # Fork (carlos/read-page): a reading counts for an answer when nothing else was asked for, the page is still in
+                # front and all of it was read. A number that only another reading showed goes to the check below.
+                read = self._read_here() if only_asks(self.task) else None
+                read = read if read is not None and read.cut is None and not ASKS_COUNT.search(self.task) else None
+                if shown and self.seen.only_read(summary, self.task, read):
+                    shown = False
+                if read is not None:
+                    from ..skydive.whole_page import NOT_THE_BEST, pick
+
+                    best = pick(read.lines, self.task, summary)
+                    if isinstance(best, str) and not self._picked_again and turn < self.cfg.max_turns:
+                        from ..skydive.page_text import block
+
+                        self._picked_again, self._read_ready = True, block(read, asked=False)
+                        self._log("done_check", ok=False, reason="the page shows a better price")
+                        self.feedback.append(NOT_THE_BEST.format(price=best))
+                        self._done_summary = None
+                        continue
+                    if best is not None and best is not True:
+                        shown = False
+                if shown and (acted or read is not None):
                     # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
                     # step_done model call and no further planner turn.
                     self._log("done_check", ok=True, reason="answer on screen (accessibility text)")

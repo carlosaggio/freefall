@@ -171,13 +171,20 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **`read page`.** The Elements list and the picture hold what is on screen, so a question about a page of three screens
   meant scrolling (23 Dec 2026: 38 s, 20 steps for "the cheapest blue mug"). The planner writes `read page`; the next turn starts with
   the text of the front window's page or document in reading order, a table row or list item on one line, controls and headings marked.
-  Only when asked, only for that turn, never in the run log. At most 12,000 characters, 4,000 elements, 0.7 s, 6 times a run; a cut is
+  Only for that turn, never in the run log. At most 12,000 characters, 4,000 elements, 0.7 s, 6 times a run; a cut is
   said. Same app and window as the Elements list; in a browser only the page of the tab in front. No password field, no value of a field
-  named after a credential, nothing the picture masks; addresses without user name and query. While a password field cannot be hidden
+  named after a credential, nothing the picture masks; addresses without user name and query, also those without a scheme. While a password field cannot be hidden
   nothing is read. Every page line starts with `| ` and is quoted, so a page cannot write a line of Freefall's own.
-  A number read this way counts as shown, and an answer to a task that only asks ends the job at once. Off-screen text makes a page count as a payment page; it
+  A number read this way counts as shown. It ends the job without the completion check only when every clause of the task asks or
+  looks something up, and the page in front was read to its end; "add the cheapest and tell me its price" is always checked. Off-screen text makes a page count as a payment page; it
   never names, allows or excuses a control, a password field, a macOS prompt or a second Send (`skydive/page_text.py` says why for each).
-  An older app has no `page.read` capability: the planner is not told of it and scrolls as before. Not read: what a page loads only on scrolling,
+  An older app has no `page.read` capability: the planner is not told of it and scrolls as before.
+  **A task that needs the whole page** (the cheapest, how many, all, is there ..., in English, Portuguese and Indonesian;
+  `skydive/whole_page.py`) gets the text with its first turn, unasked, and again on the next page, at most three times. The first
+  live run answered $11.90 in 2.7 s from the part on screen; $9.75 stood further down. An answer given while the page goes on unseen
+  is held once, and the next turn has the text. A page that cannot be read or was cut has to be scrolled to its end; if not, the answer
+  says that only a part was looked at. A lowest or highest price is held against the lines of the page. A window outside a browser that
+  shows all it has is not read. Cost otherwise: none. Not read: what a page loads only on scrolling,
   text in pictures and canvases, other tabs.
 - **Two instances of one app** (a second Chrome with its own `--user-data-dir`): `open "Google Chrome"` brings back the one the
   task works in, or fails. A web address still goes to whichever instance macOS picks.

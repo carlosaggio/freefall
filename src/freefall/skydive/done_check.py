@@ -54,14 +54,40 @@ _TOKEN = re.compile(
 _DO = r"(?:^|[.,;:!\n]|\b(?:then|and|please|to|just|lalu|dan|tolong)\b)\s*(?:please\s+)?(?:{})\b(?!\s*(?:of|is|or not)\b)"
 _TYPES = re.compile(_DO.format("type|paste|ketik|ketikkan|escribe|digite"), re.I)
 _PRESSES = re.compile(_DO.format("press|click|tap|fill(?: in| out)?|enter|write|send|submit|tekan|klik|isi|kirim"), re.I)
-# Fork (carlos/read-page): what changes something. "open", "go to", "find", "scroll" and "read" only lead to an answer.
-_CHANGES = re.compile(
-    _DO.format(
-        "add|book|buy|order|pay|reserve|cancel|delete|remove|clear|create|make|set|change|edit|update|switch|turn|enable|disable|save|move|rename"
-        "|copy|duplicate|download|upload|install|play|start|stop|close|quit|reply|post|share|forward|sign|log|subscribe|select"
-        "|choose|pick|put|insert|replace|drag|draw|check out|tick|apply|accept|confirm|approve|print|export|import|format|empty"
-        "|tambah|tambahkan|beli|pesan|bayar|hapus|buat|ubah|ganti|simpan|pindahkan|unduh|balas|pilih|matikan|nyalakan|batalkan"
-    ),
+# Fork (carlos/read-page): how a clause begins that only wants to know something. Anything else may be work to do, in more
+# words than a list can hold ("Quickly add", "message Ana", "Archive it"), so the completion check judges it.
+_POLITE = (
+    r"(?:(?:please|pls|hey|hi|hello|ok(?:ay)?|freefall|now|also|then|and|so|can you|could you|would you|will you|kindly|quickly|just"
+    r"|tolong|coba|bisa(?:kah)?(?: kamu| anda)?|lalu|dan|sekarang|por favor|(?:voc[e\u00ea] )?pode|e|agora)\b[\s,]*)*"
+)
+_LOOKS_UP = (
+    r"(?:what(?:'s|\u2019s)?(?! (?:about|if|i|we|you)\b)|which|who(?:'s|\u2019s)?|whose|how (?:much|many|long|far|often|old|big|large|high|tall|is|are|does|did|was|were)"
+    r"|(?:when|where|why) (?:is|are|was|were|does|do|did|will)|(?:is|are|was|were) (?:there|this|that|it|they|these|those|the|any|all)|does|did|do (?:they|you|we|i|these|those)"
+    r"|has|find(?: out)?|look (?:up|for)|search for|compare|count|summari[sz]e|read|list|check (?:if|whether|how|what|which)"
+    r"|(?:tell|show|give) (?:me|us)|let (?:me|us) know"
+    r"|berapa|apa(?:kah)?|siapa|kapan|di ?mana(?:kah)?|(?:yang )?mana(?:kah)?|bagaimana|ada(?:kah)?|cari(?:kan)?|temukan|bandingkan|sebutkan|hitung|baca(?:kan)?|lihat"
+    r"|(?:beri ?tahu|kasih tahu|tunjukkan)(?: (?:saya|aku|kami|ke saya|kepada saya))?"
+    r"|quant[oa]s?|qual|quais|quem|quando (?:[e\u00e9]|foi|ser[a\u00e1])|onde|o que(?! eu)|(?:tem|h[a\u00e1]|existem?) (?:algu\w+|quant\w+)|encontre|ache|procure|busque|compare"
+    r"|diga(?:[- ]me)?|mostre(?:[- ]me)?|me (?:diga|mostre|fale)|leia|liste)\b"
+)
+_ASKS_CLAUSE = re.compile(rf"^\W*{_LOOKS_UP}", re.I)
+_LEAD = re.compile(rf"^\W*{_POLITE}", re.I)
+# Where: "On the open test shop, find ...".
+_WHERE = re.compile(r"^\W*(?:on|in|at|from|for|di|dari|pada|untuk|em|n[oa]s?|d[oa]s?)\b", re.I)
+_GOES_TO = re.compile(r"^\W*(?:open|go (?:back )?to|visit|switch to|navigate to|scroll|buka|pergi ke|abra|v[a\u00e1] para|acesse)\b", re.I)
+_CLAUSES = re.compile(r"[.;:!?](?=\s|$)|[,\n\u2014]|\b(?:and|then|but|dan|lalu|kemudian|terus|e|depois)\b", re.I)
+# Work inside such a clause: "is it possible to add", "find the mug you put in the cart", "cari mug lalu masukkan".
+_WORK = (
+    r"add|book|buy|order|pay|reserve|cancel|delete|remove|clear|create|make|set|change|edit|update|switch|turn|enable|disable|save|move|rename"
+    r"|copy|duplicate|download|upload|install|play|start|stop|close|quit|reply|post|share|forward|sign|log|subscribe|select|choose|pick|put|insert"
+    r"|replace|drag|draw|check|tick|apply|accept|confirm|approve|print|export|import|format|empty|type|paste|press|click|tap|fill|enter|write|send|submit"
+    r"|archive|mark|schedule|message|email|mail|text|call|tell|invite|get|place|purchase"
+)
+_WORK_WORD = re.compile(rf"\b(?:{_WORK})\b", re.I)
+_WORKS = re.compile(
+    rf"\b(?:to|you|i|we|please|just|it|lalu|untuk)\s+(?:also\s+|now\s+)?(?:{_WORK})\b"
+    r"|\b(?:(?:tambah|masuk|kirim|pesan|hapus|simpan|pindah|arsip|jadwal|batal|nyala|mati|ketik)k?an|tambah|beli(?:kan)?|bayar(?:kan)?|kirim|hapus|buat(?:kan)?|ubah|ganti|simpan|unduh|balas|pilih|klik|tekan|isi)\b"
+    r"|\b(?:adicion\w+|compr(?:e|ar)|reserv(?:e|ar)|pag(?:ue|ar)|envi[ea]r?|mand[ea]r?|apag(?:ue|ar)|exclu[ai]r?|coloqu?\w+|cliqu\w+|marqu\w+|agend(?:e|ar)|cancel(?:e|ar)|respond[ae]r?)\b",
     re.I,
 )
 _QUOTED_TEXT = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
@@ -81,10 +107,21 @@ def nothing_done(task: str, ran: list) -> str | None:
     return None
 
 
-def only_asks(task: str) -> bool:
-    """The task wants an answer and nothing changed: reading it is all there is to do."""
-    text = re.sub(r"\b(?:send|write|kirim|answer) (?:me|us|saya|kami)\b", " ", _QUOTED_TEXT.sub(" ", task or ""), flags=re.I)
-    return bool(text.strip()) and not any(r.search(text) for r in (_TYPES, _PRESSES, _CHANGES))
+def only_asks(task: str, going: bool = False) -> bool:
+    """The task wants an answer and nothing changed: every clause of it asks or looks something up. In doubt no: then the
+    completion check judges its done. `going`: opening or going somewhere on the way is no work either."""
+    asked = False
+    for clause in _CLAUSES.split(_QUOTED_TEXT.sub(" x ", _ADDRESS.sub(" x ", task or ""))):
+        clause = _LEAD.sub("", clause)
+        if not re.search(r"\w", clause):
+            continue
+        if _WORKS.search(clause):
+            return False
+        if _ASKS_CLAUSE.search(clause):
+            asked = True
+        elif not (_WHERE.search(clause) and len(clause.split()) < 7 and not _WORK_WORD.search(clause)) and not (going and _GOES_TO.search(clause)):
+            return False
+    return asked
 
 
 def _number(token: str) -> list[str]:
@@ -245,6 +282,15 @@ class Seen:
             if before and ((m[1] and ASKS_COUNT.search(task or "")) or (len(source) > 1 and all(s & shown for s in source))):
                 own.add(before[-1])
         return [t for t, means, _ in found if not means & shown and means not in own]
+
+    def only_read(self, summary: str, task: str, text=None) -> list[str]:
+        """The claimed numbers that only the text of a page showed: they stand somewhere on it, which says nothing about what
+        was done. `text`: a reading that counts for this answer."""
+        here = Seen()
+        if text is not None:
+            here.page(text)
+        known = self.outside.union(here.read, *(t for t in self.in_fields if not t & self.entered))
+        return [t for t, means, _ in claims(summary, task) if means & self.read and not means & known]
 
     def left_out(self, task: str) -> list[str]:
         """The task's own numbers that were neither shown nor entered while others were: a part of the task
