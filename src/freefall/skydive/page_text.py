@@ -58,18 +58,40 @@ CUTS = {
 MORE = "the list goes on: the page has a control for more of it, or is still loading"
 _MORE = re.compile(
     r"(?:next(?: page)?|(?:load|show|see|view) more(?: \w+)?|more results|older(?: posts)?|selanjutnya|berikutnya|(?:muat|lihat|tampilkan) (?:lebih banyak|lainnya|lagi)"
-    r"|(?:pr[o\u00f3]xim[oa]|seguinte)(?: p[a\u00e1]gina)?|(?:carregar|ver|mostrar) mais(?: \w+)?|loading(?: \w+)?|memuat|carregando)[\W_]*",
+    r"|(?:pr[o\u00f3]xim[oa]|seguinte)(?: p[a\u00e1]gina)?|(?:carregar|ver|mostrar) mais(?: \w+)?)[\W_]*",
     re.I,
 )
+_LOADING = re.compile(r"(?:loading(?: \w+)?|memuat|carregando)[\W_]*", re.I)
 _OF = re.compile(
     r"(?:\b(?:page|halaman|p[a\u00e1]gina)\W{0,3}(\d+)|\b\d+ ?(?:-|\u2013|\u2014|to) ?(\d[\d.,]*)) ?(?:of|/|dari|de) ?(\d[\d.,]*)", re.I
 )
 
 
+def _says(line: list[tuple[str | None, str]], what: re.Pattern) -> bool:
+    return any(role not in ("field", "heading", "image") and what.fullmatch(t.strip(" \u00ab\u00bb\u2039\u203a<>\u2190\u2192.")) for role, t in line)
+
+
+def list_goes_on(page: list[tuple[str | None, list]]) -> bool:
+    """A control for more ("Next", "Load more") that belongs to the page's list, by the lines (kind, line) with a price. The "Next" of
+    a carousel above the list has fewer before it than the list after it; "Show more brands" beside the list has none. In doubt yes."""
+    from .whole_page import _MONEY
+
+    before, later = 0, []  # prices since the last control; for each control: those, and the longest list after it
+    for kind, line in page:
+        if any(_MONEY.search(t) for _, t in line):
+            before += 1
+            later = [(n, run + 1, max(most, run + 1)) for n, run, most in later]
+        elif _says(line, _MORE):
+            later = [*((n, 0, most) for n, _, most in later), (before, 0, 0)]
+            before = 0
+        elif kind == "heading":
+            later = [(n, 0, most) for n, _, most in later]
+    return any(n >= most for n, _, most in later)
+
+
 def goes_on(line: list[tuple[str | None, str]]) -> bool:
-    """A line (role, text) that says there is more of the list than this page: "Next", "Load more", "Loading...", "Page 1 of 5",
-    "1-20 of 95", or links 1 2 3."""
-    if any(role not in ("field", "heading", "image") and _MORE.fullmatch(t.strip(" \u00ab\u00bb\u2039\u203a<>\u2190\u2192.")) for role, t in line):
+    """A line (role, text) that says itself there is more of the list than this page: "Loading...", "Page 1 of 5", "1-20 of 95"."""
+    if _says(line, _LOADING):
         return True
     for m in _OF.finditer(" ".join(t for _, t in line)):
         at, of = (int(re.sub(r"\D", "", v) or 0) for v in (m[1] or m[2], m[3]))
@@ -120,6 +142,7 @@ def parse(data) -> PageText:
         out.shown = True
         return out
     left, lines = MAX_CHARS, data.get("lines")
+    page: list[tuple] = []
     pages: list[int] = []  # links that are page numbers, in a row
     cut = data.get("cut")
     out.cut = CUTS.get(_one_of(cut, CUTS))
@@ -158,12 +181,13 @@ def parse(data) -> PageText:
         if len(parts) > MAX_PARTS:
             out.cut = out.cut or CUTS["nodes"]
         out.more = out.more or goes_on(plain)
+        page.append((kind, plain))
         if said:
             head = {"heading": "heading ", "row": "row: ", "item": "item: "}.get(kind, "")
             out.lines.append("| " + head + " | ".join(said))
     if not out.lines:
         out.error = WHY["no_text"]
-    out.more = out.more and out.cut is None
+    out.more = (out.more or list_goes_on(page)) and out.cut is None
     if out.more:
         out.cut = MORE
     return out

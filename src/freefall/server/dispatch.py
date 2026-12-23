@@ -446,6 +446,12 @@ class WireSink(Executor):
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             if display := app_name(observed.get("opened_app")):
                 result.opened_app = display
+        if s.mode == "drive" and isinstance(observed, dict) and observed.get("selected") == "nothing":
+            result.selected_nothing = True
+        if s.mode == "drive" and isinstance(observed, dict) and isinstance(now := observed.get("field"), str):
+            was, chars = observed.get("field_before"), str(observed.get("field_chars"))
+            result.field, result.field_before = now[:4000], was[:4000] if isinstance(was, str) else None
+            result.field_chars = int(chars) if chars.isdecimal() and len(chars) < 12 else None
         return result
 
 
@@ -560,9 +566,14 @@ DRIVE_LOOK_HINTS = {
     "before the text is right.",
     "caret_unplaced": "the message holds only a signature and the caret could not be put above it, so nothing was "
     "typed. Click the empty line at the top of the message, then type the text once.",
+    "select_all_unverified": "nothing is selected in this field, so do not type or press backspace as if it were. To clear it: "
+    "press cmd+down, then press backspace once for every character it holds, all in one turn. Never press Return and send nothing.",
     "press_unverified": "the press may already have worked. Look at the screen first, and press again only if "
     "nothing happened. Never press Send again.",
 }
+# cmd+a selected nothing, in a text of several lines or cells. No word on how to delete it: it may be a whole note.
+NOTHING_SELECTED = "cmd+a selected nothing here; nothing was deleted"
+DRIVE_LOOK_HINTS["select_all_nothing"] = NOTHING_SELECTED
 MAX_UNVERIFIED_TYPES = 3  # times one text may come back unverified before the task stops
 
 
@@ -761,6 +772,16 @@ class SessionBrain(Brain):
             if assessment:
                 assessment.cancel()
             return
+        if self._selected_nothing and cmd.verb in MUTATING:
+            self._selected_nothing = False
+            if cmd.verb != "type":  # a backspace would take what was never selected
+                self._not_run(cmd)
+                if assessment:
+                    assessment.cancel()
+                self._done_summary, self._refused_turn = None, True
+                self.feedback.append(f"{NOTHING_SELECTED}. {cmd.raw} and the rest of that turn did not run")
+                self.interrupt("nothing selected")
+                return
         if self.refuses_draw(cmd, timing, assessment):
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
@@ -833,8 +854,14 @@ class SessionBrain(Brain):
                 # and let it replan.
                 self._element_recoveries += 1
                 code = error.split(":")[0]
-                ran = "ran but is not confirmed" if code.endswith(("_unverified", "_joined")) else "did not run"
-                self.feedback.append(f"{cmd.raw} {ran} ({code}): {element_hint}")
+                if code == "select_all_unverified":
+                    code = _clean_text(error)
+                ran = "ran but is not confirmed" if error.split(":")[0].endswith(("_unverified", "_joined")) else "did not run"
+                self.feedback.append(
+                    f"{NOTHING_SELECTED}. The rest of that turn did not run"
+                    if code == "select_all_nothing"
+                    else f"{cmd.raw} {ran} ({code}): {element_hint}"
+                )
                 self._log("element_recovery", line=cmd.raw, error=error.split(":")[0], n=self._element_recoveries)
                 if error.startswith("stale_target") and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")

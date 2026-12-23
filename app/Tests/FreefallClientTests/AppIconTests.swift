@@ -93,8 +93,29 @@ import Testing
     /// WhatsApp, 24 Dec 2026: active, with its window under five others.
     @Test func openRaisesTheWindowOrSaysThatItStaysBehind() {
         var raised = 0
-        #expect(Executor.raiseWindow(pause: 0, covered: { raised < 2 }, raise: { raised += 1 }) == nil && raised == 2)
-        #expect(Executor.raiseWindow(pause: 0, covered: { false }, raise: { raised += 1 }) == nil && raised == 2)
-        #expect(Executor.raiseWindow(tries: 3, pause: 0, covered: { true }, raise: { raised += 1 }) == Executor.staysBehind && raised == 5)
+        var clock = 0.0, front = true
+        func raise(_ covered: @escaping () -> Bool, _ takes: Double = 0.1) -> String? {
+            (raised, clock) = (0, 0)
+            return Executor.raiseWindow(until: 1.5, now: { clock }, pause: { clock += 0.05 }, goesOn: { front }, covered: covered, raise: { raised += 1; clock += takes })
+        }
+        #expect(raise { raised < 2 } == nil && raised == 2)
+        #expect(raise { false } == nil && raised == 0)
+        #expect(raise { true } == Executor.staysBehind && clock >= 1.5 && clock < 1.7)
+        // An app that does not answer: each try waits, the whole does not.
+        #expect(raise({ true }, 0.6) == Executor.staysBehind && raised <= 3 && clock < 2.2)
+        // Stop, or another app came to the front: no window is raised any more, and nothing is said about this one.
+        #expect(raise { if raised == 1 { front = false }; return true } == nil && raised == 1)
+        front = false
+        #expect(raise { true } == nil && raised == 0)
+    }
+
+    /// Asked for again it would be opened twice.
+    @Test func anAddressIsNeverReportedAsFailedBecauseItLiesBehind() {
+        let url = URL(string: "https://example.com")!
+        for t in [OpenTarget.link(url: url, browser: nil), .link(url: url, browser: URL(fileURLWithPath: Self.finder)), .folder(path: "/tmp")] {
+            #expect(Executor.answer(to: t, behind: Executor.staysBehind) == nil)
+        }
+        #expect(Executor.answer(to: .app(path: Self.finder), behind: Executor.staysBehind) == Executor.staysBehind)
+        #expect(Executor.answer(to: .app(path: Self.finder), behind: nil) == nil)
     }
 }

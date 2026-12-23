@@ -47,6 +47,9 @@ public final class CGEventPoster: EventPoster {
         source?.localEventsSuppressionInterval = 0
     }
 
+    /// Fork: set by scripts/test.sh. Nothing is posted, and no field of the app in front is read or changed.
+    static let refuses = ProcessInfo.processInfo.environment["FREEFALL_NO_INPUT"] != nil
+
     public static var canPost: Bool { CGPreflightPostEventAccess() }
 
     /// kCGMouseEventWindowUnderMousePointer(ThatCanHandleThisEvent).
@@ -99,6 +102,7 @@ public final class CGEventPoster: EventPoster {
     private var downStrokes: [String: KeyStroke] = [:]
 
     public func post(_ e: OSEvent, to target: PostTarget) throws {
+        if Self.refuses { throw PostError.noPostAccess }
         let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
         switch e.kind {
         case .sleep:

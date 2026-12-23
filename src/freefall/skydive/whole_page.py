@@ -21,7 +21,7 @@ A done after a press or a typed text is never held: the planner could do it twic
 choose, so once in the run is enough; what was not looked at is said. Two exceptions: opening an app or a page and scrolling are
 no deeds, and a task that is one plain question (`plain_question`) has none, so it needs the page in front as it is now.
 
-A list that goes on ("Next", "Load more", "Page 1 of 5") is never seen whole by one page's text, nor by scrolling.
+A list that goes on ("Next", "Load more", "Page 1 of 5"; page_text.py) is never seen whole by one page's text, nor by scrolling.
 
 Pure: no I/O.
 """
@@ -110,8 +110,8 @@ _PLAIN = frozenset(
 )  # fmt: skip
 # Colours that are surely not each other. Any other word may be one of them: a "navy" mug is blue.
 _COLOURS = {
-    w: i
-    for i, ws in enumerate(
+    w: ws.split()[0]  # one name for all languages: "mug biru" on an English page
+    for ws in (
         "blue biru azul|red merah vermelho vermelha|green hijau verde|yellow kuning amarelo amarela|black hitam preto preta|white putih branco branca"
         "|orange oranye laranja|purple ungu roxo roxa|pink rosa|brown cokelat coklat marrom|grey gray abu cinza".split("|")
     )
@@ -126,7 +126,7 @@ _BARE = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)*(?![\w%]|[.,]\d)")
 
 
 def _names(text: str) -> set[str]:
-    return {w if w in _COLOURS else w.rstrip("s") for w in re.findall(r"[^\W\d_]{3,}", text.casefold()) if w not in _PLAIN}
+    return {_COLOURS.get(w) or w.rstrip("s") for w in re.findall(r"[^\W\d_]{3,}", text.casefold()) if w not in _PLAIN}
 
 
 @dataclass(frozen=True)

@@ -608,4 +608,169 @@ import Testing
         c.emit(white(400, 300), width: 400, height: 300, changed: [], area: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1))
         #expect(sent().isEmpty)
     }
+
+    // MARK: the field after an edit, and cmd+a (WhatsApp, 24 Dec 2026)
+
+    /// A field that applies what was posted only after `lag` reads. `obeys`: cmd+a selects; `takes`: a selection can be set.
+    final class Box {
+        var text: String, caret: NSRange, lag = 0, obeys = true, takes = true, web = false, sets = 0
+        var block: NSRange?, focused = true, pieces = false
+        var due: [() -> Void] = []
+        init(_ text: String) { (self.text, caret) = (text, NSRange(location: text.utf16.count, length: 0)) }
+        func tick() {
+            guard !due.isEmpty else { return }
+            if lag > 0 { lag -= 1 } else { due.removeFirst()() }
+        }
+        func delete() {
+            let t = text as NSString
+            let r = caret.length > 0 ? caret : NSRange(location: max(0, caret.location - 1), length: min(1, caret.location))
+            text = t.replacingCharacters(in: r, with: "")
+            caret = NSRange(location: r.location, length: 0)
+        }
+        func insert(_ s: String) {
+            text = (text as NSString).replacingCharacters(in: caret, with: s)
+            caret = NSRange(location: caret.location + s.utf16.count, length: 0)
+        }
+    }
+
+    final class BoxPoster: EventPoster {
+        let box: Box
+        var keys: [String] = []
+        init(_ b: Box) { box = b }
+        func post(_ e: OSEvent, to target: PostTarget) throws {
+            if e.kind == .unicode { let t = e.text ?? ""; box.due.append { [box] in box.insert(t) } }
+            guard e.kind == .keyDown, let k = e.key else { return }
+            keys.append(k)
+            if k == "a", box.obeys { box.due.append { [box] in box.caret = box.block ?? NSRange(location: 0, length: box.text.utf16.count) } }
+            if Keys.normalize(k) == "delete" { box.due.append { [box] in box.delete() } }
+        }
+    }
+
+    func edits(_ b: Box) -> (Executor, BoxPoster) {
+        let p = BoxPoster(b), e = Executor(mode: .drive, poster: p)
+        e.axTypeSleep = { _ in }
+        e.offScope = { _, _, _ in false }
+        e.webField = { nil }
+        e.editedField = {
+            Executor.EditedField(text: { b.tick(); return b.text }, range: { b.tick(); return b.caret },
+                                 select: { b.sets += 1; if b.takes { b.caret = $0 }; return b.takes }, inPage: { b.web }, focused: { b.focused }, own: { b.pieces ? nil : b.text })
+        }
+        return (e, p)
+    }
+
+    @Test func whatTheFieldHoldsIsReadAfterTheKeysHaveLanded() {
+        let b = Box("")
+        b.lag = 5
+        let (e, _) = edits(b)
+        let typed = e.execute(.type(text: "test"), mapping: nil)
+        #expect(typed.loggable["field"] == nil && typed.loggable["field_before"] == nil && typed.loggable["field_chars"] == "4")
+        #expect(typed.ok && typed.observed["field"] == "test" && typed.observed["field_before"] == "" && typed.observed["field_chars"] == "4")
+        b.lag = 5
+        let cut = e.execute(.press(keys: ["backspace"]), mapping: nil)
+        #expect(cut.ok && cut.observed["field"] == "tes" && cut.observed["field_before"] == "test")
+        // Keys that change no text say nothing, and an empty field is not waited for.
+        #expect(e.execute(.press(keys: ["down"]), mapping: nil).observed["field"] == nil)
+        (b.text, b.caret) = ("", NSRange(location: 0, length: 0))
+        #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "")
+    }
+
+    @Test func aSelectAllThatWorksIsLeftAlone() {
+        let b = Box("test"), (e, _) = edits(b)
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok && b.sets == 0)
+        #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "")
+    }
+
+    @Test func whereTheShortcutSelectsNothingTheTextIsSelectedInTheField() {
+        let b = Box("test"), (e, p) = edits(b)
+        b.obeys = false
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok && b.sets == 1 && b.caret == NSRange(location: 0, length: 4))
+        #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "")
+        (b.text, b.caret) = ("old", NSRange(location: 3, length: 0))
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+        #expect(e.execute(.type(text: "new"), mapping: nil).observed["field"] == "new")
+        #expect(!p.keys.contains("return"))
+    }
+
+    /// Notion, a table in Notes: the first cmd+a takes one block or cell. All of it would be lost at the backspace.
+    @Test func aBlockThatTheAppSelectsIsNotMadeTheWholeText() {
+        let text = "Title\nblock two\nkeep this\nand this"
+        let b = Box(text), (e, _) = edits(b)
+        b.block = NSRange(location: 6, length: 9)
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok && b.sets == 0 && b.caret == b.block)
+        #expect(e.execute(.press(keys: ["backspace"]), mapping: nil).observed["field"] == "Title\n\nkeep this\nand this")
+    }
+
+    /// Nothing is selected: an empty block, an empty cell, a caret in the middle of a note. That is no reason to take the rest,
+    /// nor to say how much there is to delete.
+    @Test func onlyAFieldOfOneLineIsSelectedForTheApp() {
+        for (text, caret, pieces, empty) in [
+            ("Title\n\nkeep this", 6, false, true), ("a\t\tb\nkeep", 2, false, true), ("Title keep this", 6, true, false),
+            ("Title\nkeep this", 8, false, false), ("one\n", 4, false, true), ("a\tb", 1, false, false), ("a\r\n\r\nb", 3, false, true),
+        ] {
+            let b = Box(text), (e, p) = edits(b)
+            (b.pieces, b.block, b.caret) = (pieces, NSRange(location: caret, length: 0), NSRange(location: caret, length: 0))
+            let out = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+            #expect(b.sets == 0 && b.text == text && p.keys == ["cmd", "a"], "\(text)")
+            #expect(out.ok == empty && out.error == (empty ? nil : Executor.selectAllNothing) && out.observed["selected"] == (empty ? "nothing" : nil), "\(text)")
+            let counts = (out.error ?? "").contains { $0.isNumber }
+            #expect(!counts)
+        }
+    }
+
+    @Test func nothingIsSelectedInAFieldThatLostTheFocusNorAfterStop() {
+        let b = Box("test"), (e, _) = edits(b)
+        b.obeys = false
+        b.focused = false
+        _ = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+        #expect(b.sets == 0)
+        b.focused = true
+        var sleeps = 0
+        e.axTypeSleep = { _ in sleeps += 1 }
+        e.stopRequested = { sleeps >= 3 }
+        _ = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+        #expect(b.sets == 0 && sleeps == 3)
+    }
+
+    @Test func stackedAccentsDoNotMakeAReportLong() {
+        let b = Box(String(repeating: "a" + String(repeating: "\u{301}", count: 200), count: 1000)), (e, _) = edits(b)
+        let out = e.execute(.type(text: "x"), mapping: nil)
+        #expect((out.observed["field"]?.unicodeScalars.count, out.observed["field_before"]?.unicodeScalars.count) == (2000, 2000))
+        var web = done()
+        e.confirm(.init(text: "x", before: "", read: { b.text }), &web)
+        #expect(web.observed["value"]?.unicodeScalars.count == 200)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FREEFALL_NO_INPUT"] != nil))
+    func theTestsReachNoRealInputOrField() {
+        #expect(throws: PostError.noPostAccess) { try CGEventPoster().post(OSEvent(.sleep), to: .system) }
+        let e = Executor(mode: .drive)
+        #expect(e.focusedField() == nil && e.editedField?() == nil && e.webField() == nil)
+        #expect(Executor(mode: .drive, poster: RecordingPoster()).webField() == nil)
+    }
+
+    @Test func aFieldThatCannotBeSelectedSaysSo() {
+        let b = Box("test"), (e, _) = edits(b)
+        (b.obeys, b.takes) = (false, false)
+        let out = e.execute(.press(keys: ["cmd", "a"]), mapping: nil)
+        #expect(!out.ok && out.error == Executor.selectedNothing + ", the field holds 4 characters" && b.text == "test")
+        // A page may keep its selection to itself; an empty field has nothing to select.
+        b.web = true
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+        (b.web, b.text, b.caret) = (false, "", NSRange(location: 0, length: 0))
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+        e.editedField = { nil }  // a list, a picture
+        #expect(e.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
+    }
+
+    @Test func onlyAnExecutorThatReachesTheMacLooksAtItsFocusedField() {
+        #expect(Executor(mode: .drive, poster: RecordingPoster()).editedField == nil && Executor(mode: .dryRun).editedField == nil)
+        #expect(Executor(mode: .drive).editedField != nil)
+    }
+
+    @Test func anEmptyFieldWithoutAValueIsEmpty() {
+        typealias F = Executor.EditedField
+        #expect(F.text(value: nil, count: 0, placeholder: nil) { nil } == "" && F.text(value: "Message", count: 0, placeholder: "Message") { nil } == "")
+        #expect(F.text(value: nil, count: 3, placeholder: nil) { "tes" } == "tes" && F.text(value: nil, count: nil, placeholder: nil) { nil } == nil)
+        #expect(F.text(value: "tes", count: 3, placeholder: nil) { nil } == "tes" && F.text(value: "\n", count: 3, placeholder: nil) { "tes" } == "tes")
+    }
 }

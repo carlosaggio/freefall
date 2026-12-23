@@ -41,6 +41,11 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # Fork: the text field an edit went to, before and after it, as the client reads it (None: it does not say).
+    field_before: str | None = None
+    field: str | None = None
+    selected_nothing: bool = False  # cmd+a in an empty line or cell: only typing may follow
+    field_chars: int | None = None  # of the whole text; `field` may be its start
 
 
 class Executor:
