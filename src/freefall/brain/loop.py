@@ -2078,8 +2078,11 @@ class Brain:
         return page_text.block(got)
 
     def _read_here(self):
-        """Fork: the PageText that was read of the page this turn shows, else None."""
-        return self._read[1] if self._read is not None and self._read[0] == self._page else None
+        """Fork: the PageText that was read of the page this turn shows, else None. A Private table names no app or page:
+        what neither side says does not tell two pages apart."""
+        if self._read is None or any(x and y and x != y for x, y in zip(self._read[0], self._page)):
+            return None
+        return self._read[1]
 
     def _review(self) -> bool:
         """The page says it takes a payment or shows an order for review: its title, address or a heading, or a text that

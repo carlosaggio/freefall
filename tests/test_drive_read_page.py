@@ -310,6 +310,12 @@ def test_a_payment_page_is_known_by_what_stands_further_down(monkeypatch):
     assert not shop_brain(monkeypatch, rows, REVIEW, page=dict(url="http://127.0.0.1:3978/other"))._review()
 
 
+def test_a_private_table_names_no_page(monkeypatch):
+    brain = shop_brain(monkeypatch, [dict(role="AXButton", title="Next")], REVIEW)
+    brain._page = (None, None, "")
+    assert brain._review()
+
+
 def test_a_nameless_control_asks_when_something_is_sold_further_down(monkeypatch):
     """`sells` in _presses: a label the planner made up for a nameless button passes only where nothing is sold."""
 
