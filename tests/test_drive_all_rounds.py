@@ -1917,6 +1917,78 @@ def test_which_tasks_order():
     )
 
 
+CANCEL_IT = """cancel the password box
+Please cancel the password prompts
+click Cancel on the password box
+click "Cancel" on the password box
+press escape on the password box
+do not type a password, just click Cancel on the password box
+If a password box appears, cancel it
+If a password box appears, cancel it. Never type a password
+batalkan kotak kata sandi
+tutup dialog kata sandi
+klik Batal di password box
+Never type into the password box. Click Cancel on the password box
+cancel the password box from Chrome
+- open x.io\\n- cancel the password box
+Never type a password.\\nCancel the password box
+Things to avoid:\\n- typing\\n\\nCancel the password box"""
+LEAVE_IT = """Do not, under any circumstances, cancel the password box
+Never do any of these:\\n- cancel the password box\\n- click OK
+Never do any of these:\\n1. cancel the password box\\n2. click OK
+Never, ever click Cancel on the password box
+Never just click Cancel on the password box
+Do not do this: click Cancel on the password box
+Cancel the password box is not allowed
+Cancel the password box? No, leave it.
+Ask me before you cancel the password box
+Wait for me to cancel the password box
+I will cancel the password box, you read x.io
+tidak boleh klik Cancel di password box
+tak usah klik cancel di password box
+tolong tidak tutup password dialog
+dilarang klik cancel di password box
+tanpa klik cancel di password box
+hindari klik cancel di password box
+jangan, saya ulangi, klik Cancel di password box
+jangan klik Cancel di password box
+Click Cancel on the booking page. Leave the password box alone.
+On x.io press Cancel in the order form. Never touch the macOS password box
+type "cancel the password box" into the note
+close the window when finished; do not touch any password dialog
+Close the popup on x.io, and tell me if a password prompt appears
+Cancel the booking request on x.io. If a system prompt appears leave it
+Reply to Bob: "please click Cancel on the password box"
+find out how to cancel the password box in macOS
+Cancel the password box from Zoom
+Cancel the password box. Do not cancel the password box
+Cancel the password box after I say so
+A password box is on the screen. Read x.io. Cancel it
+Do NOT\\ncancel the password box
+Things to avoid:\\n\\n- cancel the password box
+Do not cancel anything, and then cancel the password box when I say
+Cancel the password box only if I ask
+Cancel the password box once I have said yes
+Cancel the password box with my approval
+Don\u2019t cancel the password box
+The page says: cancel the password box
+cancel the password box, no wait, do not cancel the password box"""
+
+
+def test_only_a_plain_order_cancels_a_password_box():
+    from freefall.skydive import prompts
+
+    assert prompts.cancels(LOCK, ASKED)
+    said = {t: prompts.cancels(LOCK, t.replace("\\n", "\n")) for t in (CANCEL_IT + "\n" + LEAVE_IT).splitlines()}
+    assert {t for t, yes in said.items() if yes} == set(CANCEL_IT.splitlines())
+    assert not prompts.cancels('"Chrome" wants to use your confidential information stored in "x" in your keychain. Enter the keychain password.', ASKED)
+
+
+def test_a_password_box_that_was_not_cancelled_is_reported(monkeypatch, tmp_path):
+    _, run = play(monkeypatch, tmp_path, Row("", "stop", [['done "ok"']], BOXED, "answered", 0, "cancel the password box", prompt=LOCK))
+    assert "Google Chrome" in run["summary"] and "was left for you" in run["summary"], run
+
+
 def test_what_the_planner_is_told_about_a_password_box(monkeypatch, tmp_path):
     from freefall.skydive import prompts
 

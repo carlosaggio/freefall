@@ -2275,14 +2275,15 @@ class Brain:
         """The apps this job works in."""
         return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
 
-    def _strange_prompts(self) -> list[str]:
-        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py)."""
+    def _strange_prompts(self, at_end: bool = False) -> list[str]:
+        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py). At the end
+        also a password box it was to cancel: still there, so not cancelled."""
         from ..skydive import prompts
 
         shown = getattr(self.elements, "prompts", None) or []
         self._askers.update(filter(None, map(prompts.asker, shown)))
         task = self.task or ""
-        out = [prompts.who(t) for t in shown if not prompts.cancels(t, task) and not prompts.ours(t, task, self._own_apps())]
+        out = [prompts.who(t) for t in shown if (at_end or not prompts.cancels(t, task)) and not prompts.ours(t, task, self._own_apps())]
         self.prompts_left.update(dict.fromkeys(out))
         return out
 
@@ -3414,7 +3415,7 @@ class Brain:
                     result = await self._run_learned(task)
                 else:
                     result = await self._run(task)
-                self._strange_prompts()
+                self._strange_prompts(at_end=True)
                 if left := [n for n in self.prompts_left if n not in (result.summary or "")]:
                     from ..skydive.prompts import LEFT
 
