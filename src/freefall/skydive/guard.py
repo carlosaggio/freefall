@@ -72,12 +72,12 @@ _WINDOW = (
 _GONE = re.compile(
     rf"[^,:]{{0,40}}\b{_WINDOW} (?:(?:is|are)(?:n['\u2019]t| not)|n\u00e3o est\u00e1|tidak|belum) (?:visible|showing|shown|on (?:the )?screen|in front|vis\u00edvel|terlihat|tampil)"
     rf"(?: (?:on|in) (?:this|the) (?:desktop|screen))?"
-    rf"|(?:there is|it shows|i see) no (?:\w+ ){{0,2}}{_WINDOW}(?: visible| showing)?|[^,:]{{1,30}} is(?:n['\u2019]t| not) showing a window"
+    rf"|(?:there is|it shows|i see) no (?:\w+ ){{0,2}}windows?(?: visible| showing)?|[^,:]{{1,30}} is(?:n['\u2019]t| not) showing a window"
     rf"|(?:i can(?:['\u2019]t|not) see|n\u00e3o vejo) (?:\w+ ){{0,3}}{_WINDOW}", re.I)
 _OPEN_IT = re.compile(
     r"(?:please|could you|can you|you need to|tolong|mohon|por favor|voc\u00ea pode),? "
     r"(?:open|reopen|show|restore|unhide|unminimi[sz]e|bring|switch to|buka(?:kan)?|tampilkan|abr[ae]|abrir|mostr[ae]r?) "
-    rf"(?:it|(?:(?!you|me\b)[\w'\u2019]+ ){{0,3}}{_WINDOW})(?: (?:to the front|forward|again|first|back))?(?: or share its url)?", re.I)
+    rf"(?:it|(?:(?!you|me\b)[\w'\u2019]+ ){{0,3}}{_WINDOW})(?: (?:to the front|forward|first))?(?: or share its url)?", re.I)
 # What the user decides, or does alone, a condition or a choice, and work that is finished. A line with one is never sent back.
 _USERS_OWN = re.compile(
     r"\b(?:delet\w*|remov\w*|eras\w*|send|sent|sending|repl(?:y|ied)|post|publish|submit|accept|allow|install|sign(?:ature)?|pay\w*|buy\w*|order\w*|purchas\w*|transfer\w*|"
@@ -95,7 +95,10 @@ def hands_back_a_step(said: str, task: str) -> bool:
     if _USERS_OWN.search(said or "") or _ASKS_FIRST.search(task or ""):
         return False
     parts = [part.strip() for part in re.split(r"[.!?;]+(?:\s|$)|, (?=tolong|mohon|please)", said or "", flags=re.I) if part.strip()]
-    return len(parts) == 2 and bool(_GONE.fullmatch(parts[0]) and _OPEN_IT.fullmatch(parts[1]))
+    # "I quit it, so its window is not visible" is finished work; "the right form" is a choice.
+    if len(parts) != 2 or re.search(r"\b(?:so|and|because|since|e|jadi|dan|karena|porque)\b|^i (?!can|see no)", parts[0], re.I) or re.search(r"\bright\b", parts[1], re.I):
+        return False
+    return bool(_GONE.fullmatch(parts[0]) and _OPEN_IT.fullmatch(parts[1]))
 
 
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a

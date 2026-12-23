@@ -412,7 +412,13 @@ QUESTIONS = ["Should I search YouTube or Google?", "Sent the message to Ana.", "
              "There are no flights on this page under $200. Shall I raise the limit?", "Would you switch the browser to English or keep Indonesian?",
              "This app is not open source. Should the licence page be saved anyway?", "Please open the page and read the terms; I need your decision on the plan.",
              "Can you show me the page you mean?", "Please bring the window seat upgrade up with Ana.", "The Notes window is not visible.",
-             "Notes is not showing a window.", "The window is not visible. Can you show me the page you mean?", "Please open it."]
+             "Notes is not showing a window.", "The window is not visible. Can you show me the page you mean?", "Please open it.",
+             # The fourth's: finished work, something that does not exist, a choice.
+             "I quit Notes so its window is not visible. Please open it again.", "I turned it off so the page is not visible. Please show it again.",
+             "I quit Notes and its window is not visible. Please open it.", "I closed the app window is not visible. Please open it.",
+             "Fechei o Notas e a janela n\u00e3o est\u00e1 vis\u00edvel. Por favor, abra a janela.", "Saya tutup aplikasi jadi jendela tidak terlihat. Mohon buka jendela.",
+             "There is no refund form. Can you open the complaint form?", "There is no cancel page. Could you open the chat app?",
+             "There is no Budi form. Can you show the 2026 form?", "The two forms are not visible. Can you show the right form?"]
 
 
 def test_only_a_step_on_the_screen_is_sent_back():
