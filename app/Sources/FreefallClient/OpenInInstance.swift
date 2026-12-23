@@ -4,7 +4,8 @@ import FreefallCore
 /// Fork: a web address opened in one browser process. macOS opens an address in "Google Chrome" and picks any
 /// running copy; with a second one (its own --user-data-dir) that was the owner's (23 Dec 2026). No macOS call
 /// names a process without the Automation permission, so Drive does what a person does: a new tab, the address,
-/// Return, each key only while that process is in front.
+/// Return, each key only while that process is in front. Always a new load: a page that is shown already may be an old
+/// one, or the browser's own error page.
 extension Executor {
     /// The browser's own address field, as accessibility gives it.
     struct AddressBar: Equatable {
@@ -21,24 +22,32 @@ extension Executor {
         return AddressBar(focused: true, text: f.value)
     }
 
-    /// The process a web address belongs in: the copy of this browser in front, else the one the task works in.
+    /// The process a web address belongs in: the copy of this browser the task works in, else the one in front.
+    /// nil: not known.
     func instance(of pids: [pid_t]) -> pid_t? {
-        frontmostPID().flatMap { pids.contains($0) ? $0 : nil } ?? preferredInstance(pids)
+        preferredInstance(pids) ?? frontmostPID().flatMap { pids.contains($0) ? $0 : nil }
     }
 
-    /// The process in front already shows this address.
-    func shows(_ url: URL, _ pid: pid_t) -> Bool {
-        func bare(_ s: String?) -> String? { s.flatMap { AXPage.address($0, digest: WebPage.digest) }.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 } }
-        guard frontmostPID() == pid, url.fragment == nil, let now = pageAddress(pid) else { return false }
-        // `now` is an address already: its query is a digest, so it is compared as it is.
-        return (now.hasSuffix("/") ? String(now.dropLast()) : now) == bare(url.absoluteString)
+    static let noKnownCopy = "open_failed: several copies of this browser run and it is not known which one this task works in, so the "
+        + "address was not opened. Bring the right one to the front first"
+
+    /// `raiseInstance`: up to 20 tries, 50 ms apart; Stop ends it.
+    func comesForward(_ pid: pid_t, attempt: () -> Bool) -> Bool {
+        for _ in 0..<20 {
+            guard !stopRequested() else { return false }
+            if attempt() { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
     }
 
     /// Opens `url` in `pid` and nowhere else. nil: done; else the outcome's error.
     func openInTab(_ url: URL, pid: pid_t) -> String? {
         func fail(_ why: String) -> String { "open_failed: \(why), so the address was not opened" }
         guard held.isEmpty else { return fail("a key is held down") }
-        guard frontmostPID() == pid || raiseInstance(pid) else { return fail("the browser of this task did not come to the front") }
+        guard frontmostPID() == pid || raiseInstance(pid) else {
+            return stopRequested() ? Self.stoppedLine : fail("the browser of this task did not come to the front")
+        }
         func post(_ cmd: Command) -> String? {
             var after = held
             do {
@@ -65,7 +74,7 @@ extension Executor {
         if let why = post(.type(text: text)) { return why }
         // Takes away what the browser completed by itself.
         if let why = post(.press(keys: ["forwarddelete"])) { return why }
-        guard bar({ $0.focused && ($0.text == nil || $0.text == text) }) else { return fail("the browser's address bar shows something else") }
+        guard bar({ $0.focused && $0.text == text }) else { return fail("the browser's address bar shows something else") }
         return post(.press(keys: ["return"]))
     }
 }

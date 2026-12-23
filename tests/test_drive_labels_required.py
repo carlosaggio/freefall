@@ -47,9 +47,10 @@ def test_a_bare_number_presses_nothing_and_ends_the_reply(monkeypatch, tmp_path)
     assert steps(r)[0] == ("press #3", "press #3", "refused", "refused")
 
 
-def test_a_control_without_a_name_is_pressed_by_its_number(monkeypatch, tmp_path):
-    r, sent, _ = drive(monkeypatch, tmp_path, [["press #1"]], [dict(role="AXButton", ancestor="Toolbar"), *KEYS])
-    assert sent == ["press #1"] and steps(r) == [("press #1", "press #1", "missing", "ok")]
+def test_a_control_without_a_name_is_pressed_once_it_was_said_what_it_is(monkeypatch, tmp_path):
+    turns = [["press #1"], ['press #1 "Point"']]
+    r, sent, _ = drive(monkeypatch, tmp_path, turns, [dict(role="AXButton", ancestor="Toolbar"), *KEYS])
+    assert sent == ["press #1"] and [s[2] for s in steps(r)] == ["missing", "matched"]
 
 
 @pytest.mark.parametrize(

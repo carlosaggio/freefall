@@ -176,8 +176,8 @@ ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N "label"          (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
 type #N "text"            (focus field #N and type into it)
-focus #N                  (focus element #N)
-- The label is required: the element's name exactly as the list shows it, e.g. press #11 "4" for `#11 button "4"`. When it does not fit the number, the label decides. Only an element the list shows without a name is pressed as press #N.
+focus #N "label"          (focus element #N)
+- The label is required: the element's name exactly as the list shows it, e.g. press #11 "4" for `#11 button "4"`. When it does not fit the number, the label decides. An element the list shows without a name (or only as "button", or with a code such as "btn-13") gets the words you read on it in the picture, for an icon what it does: press #13 "Next". The same after coordinates: click X Y "Next". Without them nothing is pressed.
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.

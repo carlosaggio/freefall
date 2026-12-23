@@ -102,6 +102,50 @@ def pays(text: str) -> bool:
     return bool(text) and bool(PAYMENT.search(normalize(text).replace("_", " ")))
 
 
+_ORDERING = re.compile(r"(?<!in )\border(?:ing|s)?\b(?! (?:by|history|list|status|details|number)\b)|\bpesanan\b|\bcheckout\b", re.I)
+
+
+def wants_payment(task: str) -> bool:
+    """The task asks to pay or to order something (a clause that forbids it does not count)."""
+    text = drop_prohibitions(f"Task: {task or ''}")
+    return pays(text) or bool(ORDERS.search(text) or _ORDERING.search(text))
+
+
+# The text a task gives for a credential field: "type X into the Password field", "password: X".
+_TYPE = r"\b(?:type|enter|put|write|paste|fill in|fill|input|use|key in|ketik|ketikkan|isi|masukkan|escribe|digite)"
+_SAID = r"(?:[\"'\u201c](?P<q{0}>[^\"'\u201c\u201d]{{1,200}})[\"'\u201d]|(?P<t{0}>[^\s,;\n][^,;\n]{{0,100}}?))"
+_FIELD_END = r"(?=[,;\n:]|\.(?:\s|$)|\b(?:then|and|but|field|box|lalu|dan)\b|$)"
+_INTO_FIELD = re.compile(
+    rf"{_TYPE}\s+(?:the (?:text|word|code|number)\s+)?{_SAID.format(1)}\s+(?:into|in|as|to|for|on|ke|di|sebagai)\s+(?P<field>[^,;\n]{{1,60}}?){_FIELD_END}",
+    re.I,
+)
+_FIELD_WITH = re.compile(
+    rf"(?P<field>[^,;:=\n\"]{{1,60}}?)\s*(?:\b(?:field|box)\b)?\s*(?::|=|\bwith\b|\bdengan\b)\s*{_SAID.format(1)}(?=[,;\s]|$)", re.I
+)
+# "password abc-1", "Email a@b.c and hunter2 in Password"
+_SECRET_THEN = re.compile(r"(?P<field>\b\w+ ?\w+)\s+(?:[\"'\u201c](?P<q1>[^\"'\u201c\u201d]{1,200})[\"'\u201d]|(?P<t1>(?=\S*\d)[^\s,;]+))", re.I)
+_AND_INTO = re.compile(r"\band\s+(?P<q1>(?P<t1>[^\s,;]+))\s+(?:into|in|as)\s+(?P<field>(?:the |my )?\w+(?: \w+)?)", re.I)
+_JUST_CODE = re.compile(r"^\W*(?:the|my|this|a|kolom)?\W*(?:code|card|card details|kode|kartu)\W*$", re.I)
+
+
+def secret_texts(task: str) -> list[str]:
+    """The texts this task gives for a password, code or card field."""
+    out = []
+    for pattern in (_INTO_FIELD, _FIELD_WITH, _SECRET_THEN, _AND_INTO):
+        for m in pattern.finditer(task or ""):
+            what = m["field"]
+            # "tell ana the confirmation code 4821" is a message, no field.
+            field = pattern in (_INTO_FIELD, _AND_INTO) or re.search(_TYPE, what, re.I)
+            if (names_credentials(what) or _JUST_CODE.match(what)) if field else SECRET_LINE.search(what):
+                out.append((m["q1"] or m["t1"] or "").strip("\"'\u201c\u201d ").rstrip("."))
+    return [t for t in dict.fromkeys(out) if len(t) > 2 or t.isdigit()]
+
+
+def types_secret(text: str, task: str) -> bool:
+    """`text` holds, as whole words, what the task gives for a credential field."""
+    return any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text or "", re.I) for t in secret_texts(task))
+
+
 def names_credentials(text: str) -> bool:
     return bool(text) and bool(SECRET_FIELD.search(text))
 
@@ -128,7 +172,7 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
 
     `line` is the command as written, `reason` the gate's reason for asking,
     `task` the user's task text, `target` what the step lands on when known
-    (element description), else "". `backend` is who scored the risk: a model
+    (element description, with its name or the one the planner wrote for it), else "". `backend` is who scored the risk: a model
     that saw the step and scored it risky is believed (it still asks); the
     offline keyword list's score is not (it reads the task's words, not the
     step), so the checks below decide instead."""
@@ -142,7 +186,8 @@ def acts_first(line: str, reason: str, task: str, target: str = "", backend: str
         return False
     if line.lstrip().startswith(("type", "paste")) and SECRET_LINE.search(line):
         return False  # `type "my password is x"`: credentials are typed by Carlos or AutoFill only
-    blind = not target or any(b in reason for b in BLIND)
+    # "button" alone: the control is known and its name is not. That let three orders through (23 Dec 2026).
+    blind = '"' not in (target or "") or any(b in reason for b in BLIND)
     if blind and (pays(wanted := drop_prohibitions(f"Task: {task or ''}")) or ORDERS.search(wanted)):
         return False
     return True

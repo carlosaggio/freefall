@@ -151,6 +151,7 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self.lands_on = None  # fork: the named control the line being finalized presses, set by the brain
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -256,7 +257,7 @@ class WireGate(SafetyGate):
             cmd.raw,
             verdict.reason,
             getattr(task, "title", "") or "",
-            element_describe(el) if el else "",
+            self.lands_on or (element_describe(el) if el else ""),
             getattr(verdict, "backend", "") or "",
         )
 

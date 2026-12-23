@@ -5,8 +5,10 @@ Don't Allow, only when it belongs to the job:
 
 - who asks is read only from the sentences macOS writes, where the quoted name is the subject ("X" would like to
   ..., "X" wants to ..., Allow "X" to ...). Any other sentence says nothing, so it is nobody's prompt here;
-- the task names that app, whole and in the same capitals, and does not exclude it ("do not use Zoom"), or it asks
-  in so many words for a macOS (system) prompt;
+- the task uses that app: it says so ("open Zoom", "in Zoom", "with Zoom", "the prompt from Zoom"), whole and in the
+  same capitals, or it is the app the job is driving and the task does not speak of it otherwise. Any other mention
+  ("leave Zoom alone", "close Zoom") is no use. Or the task asks in so many words for a macOS (Mac) prompt. "System
+  prompt" and "system alert" are ordinary words of a page;
 - a keychain prompt is never answered.
 
 Whose it is, the Mac app reads right before a line would answer it (capability `prompts.checked`) and refuses with
@@ -43,12 +45,23 @@ _KEYCHAIN = re.compile(r"keychain|confidential information|rantai kunci", re.I)
 # A task that asks for a macOS prompt, whoever raised it.
 _ASKS = re.compile(
     r"\b(?:allow|deny|accept|approve|decline|answer|grant|dismiss|click|press|izinkan|tolak|jawab)\b[^.;!?\n]*?"
-    r"\b(?:mac ?os|system)(?:['\u2019]s)?\s+(?:\w+\s+)?(?:prompt|dialog|alert)s?"
+    r"\bmac(?: ?os|book)?(?:['\u2019]s)?\s+(?:(?:system|permission|privacy|security)\s+){0,2}(?:prompt|dialog|alert)s?"
     + _AFTER
     + r"(?!\s+(?:box|area|text|editor|input|settings?)\b)"
     r"(?P<whose>\s+(?:for|from|by|of|untuk|dari)\b)?",
     re.I,
 )
+# The words right before the name of an app the task uses, and what may follow after "with".
+_USES = re.compile(
+    r"\b(?:(?:re)?open(?:ing)?|launch|start|run|use|using|join|via|through|into|inside|in|on|within|switch to|go to|buka|jalankan|pakai|gunakan|lewat|di)\s+"
+    r"(?:(?:the|my|a|an|app|aplikasi|google|microsoft)\s+){0,2}$"
+    r"|\b(?:prompt|dialog|alert|request|access)s?\s+(?:for|from|by|of|to|untuk|dari)\s+(?:the\s+)?$",
+    re.I,
+)
+_WITH = re.compile(r"\b(?:with|and|dengan)\s+(?:the\s+)?$", re.I)
+_NAMED_CALL = re.compile(r"\b(?:join|start|open|answer|take|enter|use)\s+(?:the|my|a|an)\s+$", re.I)
+_CLOSED = re.compile(r"\s*(?:is|was|must|should|stays?|open|closed|off|hidden|running|quit|minimi[sz]ed)\b", re.I)
+_CALL = re.compile(r"\s+(?:app|call|meeting|chat|prompt|dialog|window)\b", re.I)
 _NOT = r"\b(?:never|not|cannot|\w+n['\u2019]t|dont|without|except|avoid|instead of|rather than|other than|jangan|tanpa|kecuali|bukan{})\b"
 _NO_APP = re.compile(_NOT.format("") + r"(?!\s+(?:quit|close|leave|exit|hide)\b)", re.I)
 _NO_PROMPT = re.compile(_NOT.format("|no|ignore|skip|leave|leaving"), re.I)
@@ -58,6 +71,7 @@ _BUTTON = re.compile(
 _CLAUSE = re.compile(
     r"[.;!?\n]+(?=\s|$)|,?\s+but\s+|,\s*(?=(?:use|open|launch|start|in|test|join|pakai|gunakan|buka)\b)", re.I
 )
+_ADDRESSES = re.compile(r"\b\w+://\S+")
 _QUOTES = re.compile(r"[\"\u201c]([^\"\u201c\u201d]*)[\"\u201d]")
 # A UI test may open one of these before it has seen its first page.
 BROWSERS = (
@@ -102,25 +116,49 @@ def names(app: str, task: str) -> bool:
 
 
 def works_with(app: str, task: str) -> bool:
-    """The task names this app as it is written, to work with it: not in a message, an address or a page's name,
+    """The task says it uses this app, by its name as it is written: not in a message, an address or a page's name,
     and nowhere to stay away from it."""
     task = _QUOTES.sub(lambda m: f" {m[1]} " if m[1] in (app, _short(app)) else " ", task)
     if app.casefold() in _PAGE_NAMES and named_app(task, [app]) is None:
         return False
     found = [
-        m.start()
-        for n in {app, _short(app)}
+        m
+        for n in sorted({app, _short(app)}, key=len, reverse=True)
         for m in re.finditer(rf"(?<![\w./@:-]){re.escape(n)}(?![/@]|\.\w)(?i:{_AFTER})", task)
     ]
-    return bool(found) and not any(_excluded(_NO_APP, task, at) for at in found)
+
+    def used(m) -> bool:
+        before, after = task[: m.start()], task[m.end() :]
+        if _CLOSED.match(after):
+            return False
+        return bool(
+            _USES.search(before)
+            or _WITH.search(before)
+            and _clause_verb(before)
+            or _NAMED_CALL.search(before)
+            and _CALL.match(after)
+        )
+
+    return any(map(used, found)) and not any(_excluded(_NO_APP, task, m.start()) for m in found)
 
 
-def ours(text: str, task: str) -> bool:
-    """May this task answer the prompt?"""
+def _clause_verb(before: str) -> bool:
+    """ "start a call with Zoom", "open Mail and Zoom": the clause opens, starts, joins or uses something."""
+    clause = before[max((m.end() for m in _CLAUSE.finditer(before)), default=0) :]
+    return (
+        re.search(r"\b(?:open|launch|start|join|use|call|work|send|record|buka|pakai|gunakan)\b", clause, re.I)
+        is not None
+    )
+
+
+def ours(text: str, task: str, own: list[str] | tuple = ()) -> bool:
+    """May this task answer the prompt? `own`: the apps the job is driving."""
+    from .task_apps import same
+
     name = asker(text)
     if name is None or _KEYCHAIN.search(text):
         return False
-    if works_with(name, task):
+    if works_with(name, task) or (any(n and same(n, name) for n in own) and not names(name, _ADDRESSES.sub(" ", task))):
         return True
     # A prompt "from Zoom" is Zoom's only.
     return any(not m["whose"] and not _excluded(_NO_PROMPT, task, m.end()) for m in _ASKS.finditer(task))

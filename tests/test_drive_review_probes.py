@@ -138,7 +138,7 @@ def test_a_key_on_an_unnamed_order_button_whatever_the_client_calls_it(monkeypat
     focus = {"focus #1": dict(role="AXButton", title=name)}
     turns = [['focus #1 "Place order"'], ["wait 2000", "press space"]]
     _, sent, _ = play(monkeypatch, tmp_path, turns, [([BARE, *NAMES], A)], focus=focus)
-    assert "focus #1" in sent and "press space" not in sent
+    assert not hits(sent) and "focus #1" not in sent  # the client clicks what does not take the focus
 
 
 # ----------------------------------------------------------------- B2

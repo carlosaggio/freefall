@@ -7,9 +7,9 @@ task has typed, in a field that is no search or address field,
 - text it had not typed before: one changed word makes a new message. The same letters with other spaces,
   capitals or punctuation, or a part of what was typed, are the same text;
 - or any text to somebody this task has not written to (chat apps only). Who that is, the opened conversation says:
-  the row chosen in the list left of the message field, or the name looked up in the search field. Its name stands in
-  the task and belongs to nobody a message went to (`_differs`). Name words next to each other in the task are one
-  person, unless the full names of both rows say otherwise. When it is not clear who was chosen, it is nobody new.
+  the row chosen in the list left of the message field, or, after a search, the name over the conversation. Its name
+  stands in the task and belongs to nobody a message went to (`_differs`). After a search the task's wording never
+  settles it: when a name cannot be read, it is nobody new.
 
 When the first Send may not have worked, nothing typed before the planner has seen a newer picture counts.
 Everything else goes on, so the planner can look for the message in Sent instead of pressing Send again.
@@ -72,6 +72,7 @@ SEARCHES = re.compile(
 )
 OPERATOR = re.compile(r"^\s*(?:in|is|has|label|from|to|subject|before|after|filename)\s*:\s*\S", re.I)
 FIELD_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
+_HEADER_PX = 60  # the name of a conversation is in the first line over it, not in a message further down
 _PART = 8  # letters: a shorter text inside an earlier one ("ok" in "book") is no part of it
 _CHAT_APPS = SEND_APPS - {"mail", "outlook"}
 _UNCONFIRMED = ("type_unverified", "type_joined")
@@ -110,12 +111,12 @@ def _same_person(a: str, b: str) -> bool:
 
 # Rows of a conversation list that are nobody.
 _NOBODY = frozenset("all archived pinned unread favourites favorites groups chats calls status channels communities you kamu anda".split())
-# Words that say a row is a group or no person at all.
+# Words that alone do not say who a conversation is with ("Budi Office" is Budi, "Office" and "Hello team" are nobody).
 _GROUP = frozenset(
     "group grup kelompok team tim family keluarga club klub class kelas community komunitas squad crew friends teman "
     "office kantor project proyek plan plans rencana meeting rapat everyone semua hello hi halo hey news today tomorrow "
     "yesterday besok kemarin monday tuesday wednesday thursday friday saturday sunday senin selasa rabu kamis jumat "
-    "sabtu minggu and dan".split()
+    "sabtu minggu and the my our".split()
 )
 
 
@@ -124,10 +125,12 @@ def _plain(task: str) -> str:
 
 
 def _said(name: str, task: str) -> set[str]:
-    """The words of a conversation's name that stand in the task outside quotes; no words for a group."""
-    if _words(name) & (_NOBODY | _GROUP) or re.search(r"[&+/]", name):
+    """The words of a conversation's name that stand in the task outside quotes; none when they name nobody. Of a
+    name with a group word all the others must: "Budi Office", not "The Book Club"."""
+    words, asked = _words(name), _words(_plain(task))
+    if words & _NOBODY or re.search(r"[&+/]", name) or (words & _GROUP and not words - _GROUP <= asked):
         return set()
-    return _words(name) & _words(_plain(task))
+    return (words & asked) - _GROUP
 
 
 def _neighbours(a: set[str], b: set[str], task: str) -> bool:
@@ -149,8 +152,10 @@ def _neighbours(a: set[str], b: set[str], task: str) -> bool:
 
 def _differs(new: Chat, old: Chat | None, task: str) -> bool:
     """`new` is somebody else than `old`, as the task calls them. Not decided: False."""
-    if old is None or _same_person(new.name, old.name):
+    if old is None or not (new.read and old.read) or _same_person(new.name, old.name):
         return False
+    if not (new.row and old.row):
+        return True  # found by a search: the names over the two conversations differ
     a, b = _said(new.name, task), _said(old.name, task)
     if not b:
         return True  # the task calls that one otherwise ("my sister")
@@ -173,7 +178,26 @@ def _keys(cmd: Command) -> set[str]:
 @dataclass(frozen=True)
 class Chat:
     name: str
-    row: bool  # its row in the list was chosen, so this is its whole name; else what was looked up
+    row: bool  # its row in the list was chosen; else it was looked up
+    read: bool = True  # `name` is what the app calls it; else only what was typed into the search field
+
+
+def _over(looked_up: str, field: dict | None, shown: list[dict]) -> str | None:
+    """The name over the conversation `field` writes into, when it holds what was looked up. `shown`: the newest
+    Elements list."""
+    if not field or "x" not in field:
+        return None
+    above = [
+        (e["y"], name)
+        for e in shown
+        if e.get("role") in ("AXStaticText", "AXHeading", "AXButton", "AXLink")
+        and e["x"] + e["w"] / 2 >= field["x"]
+        and e["y"] + e["h"] <= field["y"]
+        and (name := element_name(e) or str(e.get("value") or "").strip())
+    ]
+    top = min((y for y, _ in above), default=0)
+    names = [_person(name) for y, name in sorted(above) if y <= top + _HEADER_PX]
+    return next((n for n in names if n and _words(looked_up) <= _words(n)), None)
 
 
 class SendOnce:
@@ -214,11 +238,11 @@ class SendOnce:
             return is_chat(app) and len(keys) == 1
         return front == "mail" and keys == {"cmd", "shift", "d"}
 
-    def refuses(self, el: dict | None, text: str = "", chat: bool = False, task: str = "") -> str | None:
+    def refuses(self, el: dict | None, text: str = "", chat: bool = False, task: str = "", shown: list[dict] = ()) -> str | None:
         """Why this Send must not run, or None. Call only for a line `is_send` names; `text`: what the line
-        itself types before it sends."""
+        itself types before it sends. `shown`: the newest Elements list."""
         if text and chat:
-            self._open(el or self.field)
+            self._open(el or self.field, shown)
         if not self.sent or self.new_text or (text and self._unlocks(text, el or self.field, chat, task)):
             return None
         if _in_sheet(el) and not self.first_in_sheet and not self.answered:
@@ -269,9 +293,12 @@ class SendOnce:
             self._opening = self.searched
         self.field = self.searched = None
 
-    def _open(self, field: dict | None) -> None:
-        """Text goes into `field`: the row chosen left of it, or the name looked up, is the conversation."""
+    def _open(self, field: dict | None, shown: list[dict] = ()) -> None:
+        """Text goes into `field`: the row chosen left of it, or the name over it after a search, is the conversation."""
         one, self._opening = self._opening, None
+        if one and field and "x" not in field:  # the client's focus report gives no place
+            same = [e for e in shown if e.get("role") == field.get("role") and element_name(e) == element_name(field)]
+            field = same[0] if len(same) == 1 else field
         row = isinstance(one, dict)
         if row:
             left = field and {"x", "w"} <= one.keys() and "x" in field and one["x"] + one["w"] <= field["x"]
@@ -279,7 +306,8 @@ class SendOnce:
         elif one and _letters(one) in " ".join(self.typed):
             return  # the message was looked for, not a person
         if one and not _words(one) & _NOBODY:
-            self.opened = Chat(one, row)
+            name = one if row else _over(one, field, shown)
+            self.opened = Chat(name or one, row, bool(name))
 
     def _somebody_new(self, text: str, task: str) -> bool:
         """The task names the opened conversation, not only the message, and nobody it wrote to is the same."""
@@ -300,7 +328,13 @@ class SendOnce:
         return (chat and self._somebody_new(text, task)) or not self._typed_before(said)
 
     def typed_text(
-        self, text: str, field: dict | None = None, chat: bool = False, error: str | None = None, task: str = ""
+        self,
+        text: str,
+        field: dict | None = None,
+        chat: bool = False,
+        error: str | None = None,
+        task: str = "",
+        shown: list[dict] = (),
     ) -> None:
         """Text went into `field`. `error`: the client typed it and could not confirm it (the planner has to
         look at it before it can send it)."""
@@ -315,7 +349,7 @@ class SendOnce:
         said = _letters(text)
         if not said or OPERATOR.match(text):
             return
-        self._open(field)
+        self._open(field, shown)
         if self.sent and self._unlocks(text, field, chat, task):
             self.new_text = True
         if self.unsure and not self._typed_before(said):

@@ -1107,24 +1107,21 @@ public final class Executor {
             .filter { !$0.isTerminated && ($0.bundleURL?.standardizedFileURL == url || (id != nil && $0.bundleIdentifier == id)) }
             .map(\.processIdentifier)
     }
-    /// The address of the page a browser process shows, and its address field. Replaceable in tests.
-    var pageAddress: (pid_t) -> String? = { WebPage.current(pid: $0)?.url }
+    /// A browser process's address field. Replaceable in tests.
     var addressBar: (pid_t) -> AddressBar = { Executor.liveAddressBar($0) }
     /// Which of several instances the task works in. Set by the session in Drive's scoped capture.
     var preferredInstance: ([pid_t]) -> pid_t? = { _ in nil }
     /// Bring one instance and its window forward; false when it did not come. Replaceable in tests.
-    var raiseInstance: (pid_t) -> Bool = { pid in
+    lazy var raiseInstance: (pid_t) -> Bool = { [unowned self] pid in
         let app = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(app.element, 0.5)
-        for _ in 0..<20 {
+        return comesForward(pid) {
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
             _ = app.set(kAXFrontmostAttribute, kCFBooleanTrue)
             // It can be the app in front and still lie under another instance's window.
             if let w = app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) { _ = w.perform(kAXRaiseAction) }
-            if Apps.frontmost?.processIdentifier == pid { return true }
-            Thread.sleep(forTimeInterval: 0.05)
+            return Apps.frontmost?.processIdentifier == pid
         }
-        return false
     }
 
     /// Replaceable in tests.
@@ -1193,20 +1190,19 @@ public final class Executor {
         let t = clock.now()
         // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
         var chosen: pid_t?
-        var here: pid_t?, pids: [pid_t] = []  // a web address: the browser's processes, and the one it belongs in
+        var pids: [pid_t] = []  // a web address: the browser's processes
         if mode == .drive, case .app(let path) = target {
             let pids = instances(path)
             if pids.count > 1 { chosen = preferredInstance(pids) }
         } else if mode == .drive, targetApp == nil, kind == "url", case .link(_, let browser?) = target {
             pids = instances(browser.path)
-            here = instance(of: pids)
         }
         if let chosen {
             // Never fall back to the other instance: its windows are not this task's.
-            guard raiseInstance(chosen) else { return fail("open_failed") }
-        } else if let here, case .link(let url, _) = target, shows(url, here) {
-            // Nothing to open: the page is in front.
-        } else if let here, pids.count > 1, case .link(let url, _) = target {
+            guard raiseInstance(chosen) else { return fail(stopRequested() ? Self.stoppedLine : "open_failed") }
+        } else if pids.count > 1, case .link(let url, _) = target {
+            // macOS would pick one of them: only a copy that is known to be the task's, or none.
+            guard let here = instance(of: pids) else { return fail(Self.noKnownCopy) }
             if let why = openInTab(url, pid: here) { return fail(why) }
         } else if let err = performOpen(target, mode == .drive) {
             return fail(err)

@@ -13,7 +13,7 @@ import Testing
         e.axTypeSleep = { _ in }
         e.offScope = { _, _, _ in false }
         e.webField = { nil }
-        (e.instances, e.pageAddress) = ({ _ in [] }, { _ in nil })
+        e.instances = { _ in [] }
         return (e, poster)
     }
 
@@ -252,7 +252,8 @@ import Testing
         s.brainVerified = true
         let cmd: JSONValue = ["cmd_id": "c_000000000007", "line": "press #1"]
         let commands = Envelope(type: EventType.commands, ts: 0, data: ["cmds": [cmd]])
-        #expect(s.seenCmds.take("c_000000000007"))
+        let isNew = s.seenCmds.take("c_000000000007")
+        #expect(isNew)
         s.inFlight = WireCommand(cmdID: "c_000000000007", line: "press #1", frameSeq: nil, mode: nil)
         s.handle(commands)
         #expect(sent.isEmpty)  // still running: its own answer comes
@@ -332,18 +333,64 @@ import Testing
         #expect(opened == 0)
     }
 
-    @Test func aPageThatIsAlreadyShownIsNotOpenedAgain() {
+    /// A retest judged the old page: the address was shown already, so nothing was loaded (23 Dec 2026).
+    @Test func anAddressIsAlwaysLoadedAgain() {
         let (e, poster) = twoChromes()
         var opened = 0
         e.performOpen = { _, _ in opened += 1; return nil }
-        e.pageAddress = { $0 == 22 ? "http://127.0.0.1:3978/" : nil }
-        for pids: [pid_t] in [[11, 22], [22]] {
-            e.instances = { _ in pids }
-            let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
-            #expect(out.ok && out.observed["opened_app"] == "Google Chrome")
-        }
-        #expect(poster.log.isEmpty && opened == 0)
-        #expect(e.execute(.open(target: "http://127.0.0.1:3978/menu.html"), mapping: nil).ok && opened == 1)
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok)
+        #expect(poster.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.key).last == "return" && opened == 0)
+        e.instances = { _ in [22] }
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok && opened == 1)
+    }
+
+    @Test func anAddressBarThatDoesNotSayWhatItHoldsGetsNoReturn() {
+        let (e, poster) = twoChromes()
+        e.performOpen = { _, _ in Issue.record("opened somewhere"); return nil }
+        e.addressBar = { _ in .init(focused: true, text: nil) }
+        let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+        #expect(!out.ok && out.error?.hasPrefix("open_failed") == true)
+        #expect(!poster.log.contains { $0.0.key == "return" })
+    }
+
+    /// Two copies, another program in front, and none of them used by the task: macOS would pick one.
+    @Test func anAddressWithNoKnownCopyOpensNowhere() {
+        let (e, poster) = twoChromes()
+        e.performOpen = { _, _ in Issue.record("macOS picked a copy"); return nil }
+        e.raiseInstance = { _ in Issue.record("raised a copy"); return true }
+        e.frontmostPID = { 33 }
+        let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+        #expect(!out.ok && out.error?.hasPrefix("open_failed: several copies") == true && poster.log.isEmpty)
+    }
+
+    /// The owner's own copy came to the front and shows that very address.
+    @Test func anAddressGoesToTheTasksCopyNotTheOneInFront() {
+        let (e, poster) = twoChromes()
+        var front: pid_t = 11, raised: [pid_t] = [], comes = true
+        e.performOpen = { _, _ in Issue.record("macOS picked a copy"); return nil }
+        e.frontmostPID = { front }
+        e.preferredInstance = { _ in 22 }
+        e.raiseInstance = { raised.append($0); if comes { front = $0 }; return comes }
+        #expect(e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok && raised == [22] && front == 22)
+        #expect(poster.log.contains { $0.0.key == "return" })
+        (front, comes) = (11, false)
+        let before = poster.log.count
+        #expect(!e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil).ok && poster.log.count == before)
+    }
+
+    @Test func stopEndsTheWaitForAnInstance() {
+        let (e, poster) = twoChromes()
+        var asked = 0
+        e.frontmostPID = { 33 }
+        e.preferredInstance = { _ in 999_999 }  // no such process: it never comes
+        e.performOpen = { _, _ in Issue.record("macOS picked a copy"); return nil }
+        e.stopRequested = { asked += 1; return asked > 2 }
+        let t = ProcessInfo.processInfo.systemUptime
+        let out = e.execute(.open(target: "http://127.0.0.1:3978"), mapping: nil)
+        #expect(!out.ok && out.error == Executor.stoppedLine && poster.log.isEmpty)
+        #expect(ProcessInfo.processInfo.systemUptime - t < 0.6)  // 1 s without Stop
+        e.resolveOpen = { _ in .app(path: "/Applications/Google Chrome.app") }
+        #expect(e.execute(.open(target: "Google Chrome"), mapping: nil).error == Executor.stoppedLine)
     }
 
     /// Another program in front: the address goes to the instance the task used.
@@ -452,6 +499,27 @@ import Testing
         plan.onScreen = [200]
         c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area)
         #expect(sent().count == 2 && sent()[1].windows == 0 && luma(sent()[1].jpeg, 200, 150) < 0.05)
+    }
+
+    /// Password fields of login windows behind the page were black bars over its heading (run 20261223-095722).
+    @Test func onlyFieldsInTheShownWindowAreMasked() {
+        let front = ScopeWindow(number: 100, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300, title: "Bakery")
+        let login = ScopeWindow(number: 200, pid: 10, layer: 0, x: 0, y: 0, w: 400, h: 300, title: "Login")
+        let plan = DriveScope.plan(windows: [front, login], front: 10, own: 1, focus: ScopeFocus(x: 0, y: 0, w: 400, h: 300, title: "Bakery"),
+                                   isBrowser: true, menuWidth: nil)
+        let mask = SecureFieldMask()
+        mask.trusted = { true }
+        mask.focused = { _ in .none }
+        mask.background = { $0() }
+        mask.scan = { _ in
+            .init(rects: [CGRect(x: 20, y: 20, width: 100, height: 20), CGRect(x: 20, y: 200, width: 100, height: 20)],
+                  owners: [ScopeFocus(x: 0, y: 0, w: 400, h: 300, title: "Login"), ScopeFocus(x: 0, y: 0, w: 400, h: 300, title: "Bakery")])
+        }
+        let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let (c, sent) = capturer({ plan }, live: [100])
+        c.secureFields = { mask.verdict($0) }
+        for _ in 0..<2 { c.emit(white(400, 300), width: 400, height: 300, changed: [], area: area) }  // the first one starts the scan
+        #expect(luma(sent().last!.jpeg, 70, 30) > 0.9 && luma(sent().last!.jpeg, 70, 210) < 0.05)
     }
 
     @Test func noFrameWhileASwitchMayAlreadyShowAnotherWindow() {

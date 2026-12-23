@@ -743,7 +743,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let plan = scopePlan()
             followScope(plan)
             // While a switch is under way the pixels may already hold what was asked for then.
-            guard !plan.overshows(live: scopePending ? scopeLive.union(scopeTried) : scopeLive), let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard !plan.overshows(live: scopePending ? scopeLive.union(scopeTried) : scopeLive), let fields = maskFields(.window(front: Apps.frontmost?.processIdentifier, plan: plan)) else { return }
             let rects = CaptureSource.maskRects(windows: plan.rects(live: scopeLive), mapping: Mapping(shotW: width, shotH: height, display: area))
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let jpeg = Self.jpeg(Self.masked(image, rects: rects, height: height), quality: options.jpegQuality, context: ci), !stopped else { return }

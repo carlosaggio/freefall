@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..commands import element_name, element_names, quote
+from ..commands import element_name, element_names, quote, usable_name
 
 LIMITS = {"sensitive": 5.0, "standard": 10.0, "controller": 16.0}
 
@@ -58,6 +58,10 @@ DRIVE_FORWARD = (
 # returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).
 HARD_STOP_PROMPT = "a macOS permission or authentication prompt: only Carlos answers it"
 HARD_STOP_SECRET = "a password or credential field: Freefall never types credentials (use macOS AutoFill)"
+HARD_STOP_TEXT = (
+    "the task gives this text for a password, code or card field. Freefall never types credentials, into any field. "
+    "Type it yourself, then tell me to continue"
+)
 # The Mac app looks at the real focus right before it types (capability `type.checked`) and posts nothing that would
 # reach a password field: `password_field`, `password_field: <what>`. What the person is told.
 _YOURS = "Type the password yourself, then tell me to continue"
@@ -281,6 +285,16 @@ def enters_text(cmd) -> bool:
     return len(keys[-1]) == 1 or keys[-1] == "space"
 
 
+# A control the app gives no usable name for (run 20261223-095330 placed three orders with a button whose text was only
+# in its picture): it is never pressed before the planner writes what it says.
+NAME_IT = (
+    "{what} has no name in the Elements list, so it was not pressed. Read it in the picture and write what it says, "
+    "for an icon what it does: {how}. Its colour or place is not enough"
+)
+NO_NAME_STOP = (
+    "{what} has no name and it could not be told what it does. This job orders or pays, so it was not pressed. "
+    "Press it yourself if it is the right one"
+)
 MAX_BARE = 2  # Drive: bare `press #N` lines refused in a row before one may run
 _SENDS = __import__("re").compile(
     r"\b(?:send|enviar|kirim|envoyer|senden|invia|verzenden|reply|post|publish|submit|forward|share|trash|discard|transfer"
@@ -300,9 +314,9 @@ def label_missing(el: dict, refused: int) -> str | None:
     """Why `press #N` without a label must not run on this control, or None. `refused`: how many were
     refused in a row before it. A control without a name has no label to write. After MAX_BARE refusals the
     number alone will do for one press, except for a control that sends, deletes, orders, signs in and the like."""
-    name = element_name(el)
+    name = usable_name(el)
     if not name:
-        return None
+        return None  # NAME_IT asks for that
     if refused >= MAX_BARE and not any(acts_for_good(t, el.get("url")) for t in element_names(el)):
         return None
     return f"a press needs the control's name: press #N {quote(name[:60])} if that is the one you mean"

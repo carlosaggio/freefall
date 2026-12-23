@@ -66,6 +66,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// Where the frame comes from.
     public enum Scope: Equatable, Sendable {
         case screen(front: pid_t?)  // the whole display; `front` is the app the scan covers
+        case window(front: pid_t?, plan: DrivePlan)  // Drive: of that app only what the plan shows
         case app(pid_t)  // Private mode: the shared app only
     }
 
@@ -90,7 +91,7 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private let lock = NSLock()
     /// The last scan: its app, when, and the password fields found.
-    private var last: (pid: pid_t, at: Double, rects: [CGRect])?
+    private var last: (pid: pid_t, at: Double, found: Scan)?
     private var scanning = false
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
@@ -113,7 +114,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
         let pid: pid_t?
         switch scope {
-        case .screen(let front): pid = front
+        case .screen(let front), .window(let front, _): pid = front
         case .app(let p): pid = p
         }
         // A page that would not say where its focus is: only once a check of
@@ -122,7 +123,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         out += inPage
         guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
         lock.lock()
-        let known = last?.pid == pid ? last?.rects ?? [] : []
+        let known = last?.pid == pid ? last?.found : nil
         let due = !scanning && (last?.pid != pid || now() - (last?.at ?? 0) >= ttl)
         if due { scanning = true }
         lock.unlock()
@@ -130,7 +131,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
-                last = (pid, now(), found.rects)
+                last = (pid, now(), found)
                 scanning = false
                 let first = found.capped && cappedLogged.insert(pid).inserted
                 lock.unlock()
@@ -151,7 +152,14 @@ public final class SecureFieldMask: @unchecked Sendable {
             }
         }
         if let pageHold { return .hold(pageHold) }
-        out += known
+        guard let known else { return .mask(out) }
+        // The scan covers all windows of the app; those behind the shown one are not in Drive's picture.
+        var plan: DrivePlan?
+        if case .window(_, let shown) = scope { plan = shown }
+        for (i, f) in known.rects.enumerated() {
+            let owner = i < known.owners.count ? known.owners[i] : nil
+            if plan?.hides((Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)), in: owner) != true { out.append(f) }
+        }
         return .mask(out)
     }
 
@@ -318,7 +326,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         var app: AXRead<E>
         var fallback = false
         switch scope {
-        case .screen(let front):
+        case .screen(let front), .window(let front, _):
             app = ax.focusedApp()
             if case .failed(.cannotComplete) = app, let front, ax.frontOnTop(front) {
                 app = .value(ax.app(front))
@@ -728,7 +736,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     static func probeFocused(_ scope: Scope) -> FocusedField {
         prober.run(limit: focusWait) {
             switch scope {
-            case .screen(let front): if let front { enableManualAccessibility(pid: front) }
+            case .screen(let front), .window(let front, _): if let front { enableManualAccessibility(pid: front) }
             case .app(let pid): enableManualAccessibility(pid: pid)
             }
             return focusedField(scope, liveAX)
@@ -789,6 +797,8 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// or after `deadline` seconds, so a hung app cannot stall later scans.
     public struct Scan: Equatable, Sendable {
         public var rects: [CGRect]
+        /// The window each of them is in, where it says so.
+        public var owners: [ScopeFocus?] = []
         public var capped = false  // stopped at maxNodes or the deadline: fields past it are not found
         public var unplaced = false  // a password field without usable bounds
     }
@@ -803,27 +813,33 @@ public final class SecureFieldMask: @unchecked Sendable {
         func late() -> Bool { ProcessInfo.processInfo.systemUptime >= end }
         func text(_ r: AXRead<String>) -> String { if case .value(let s) = r { return s }; return "" }
         var out = Scan(rects: [])
-        // (element, role): the role is read when an element is pushed, so web
+        // (element, role, window): the role is read when an element is pushed, so web
         // areas can go on top and be walked before their siblings.
-        func tagged(_ els: [AXUIElement]) -> [(AXUIElement, String)] {
-            var tagged: [(AXUIElement, String)] = []
-            for el in els {
+        func tagged(_ els: [AXUIElement], in window: Int?) -> [(AXUIElement, String, Int)] {
+            var tagged: [(AXUIElement, String, Int)] = []
+            for (i, el) in els.enumerated() {
                 if late() { out.capped = true; break }
                 AXUIElementSetMessagingTimeout(el, messagingTimeout)
-                tagged.append((el, text(string(el, kAXRoleAttribute))))
+                tagged.append((el, text(string(el, kAXRoleAttribute)), window ?? i))
             }
             return tagged.filter { $0.1 != "AXWebArea" } + tagged.filter { $0.1 == "AXWebArea" }
         }
-        var stack = tagged(elements(app, kAXWindowsAttribute))
+        let windows = elements(app, kAXWindowsAttribute)
+        /// Read only for a window with a password field in it.
+        func place(_ i: Int) -> ScopeFocus? {
+            guard case .value(let f) = frame(windows[i]), usable(f) else { return nil }
+            return ScopeFocus(x: Double(f.minX), y: Double(f.minY), w: Double(f.width), h: Double(f.height), title: text(string(windows[i], kAXTitleAttribute)))
+        }
+        var stack = tagged(windows, in: nil)
         var seen = 0
-        while let (el, role) = stack.popLast() {
+        while let (el, role, window) = stack.popLast() {
             guard seen < maxNodes, !late() else { out.capped = true; break }
             seen += 1
             if ElementContext.isSecure(role: role, subrole: text(string(el, kAXSubroleAttribute))) {
-                if case .value(let f) = frame(el), usable(f) { out.rects.append(f) } else { out.unplaced = true }
+                if case .value(let f) = frame(el), usable(f) { out.rects.append(f); out.owners.append(place(window)) } else { out.unplaced = true }
                 continue  // nothing under a password field is read
             }
-            stack += tagged(elements(el, kAXChildrenAttribute))
+            stack += tagged(elements(el, kAXChildrenAttribute), in: window)
         }
         return out
     }

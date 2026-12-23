@@ -39,8 +39,11 @@ from ..commands import (
     element_name,
     element_names,
     element_describe,
+    element_role,
     parse_line,
     quote,
+    says_nothing,
+    usable_name,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -360,6 +363,13 @@ def guard_forward_turns():
     return DRIVE_FORWARD_TURNS
 
 
+def _same_place(a: dict, b: dict) -> bool:
+    """The same control: its place, or its kind when the client's focus report gives no place."""
+    if "x" not in a or "x" not in b:
+        return a.get("role") == b.get("role")
+    return all(abs(a[k] - b[k]) <= SAME_PLACE_PX for k in ("x", "y", "w", "h"))
+
+
 def secure_element(el: dict | None) -> bool:
     return bool(el) and "secure" in f"{el.get('role')} {el.get('subrole') or ''}".lower()
 
@@ -587,6 +597,8 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._nameless = 0  # Drive: lines in a row that would have pressed a control nobody named
+        self._called: tuple | None = None  # (control, label) of the `focus #N "label"` that ran last, for one key
         self._bare = 0  # Drive: `press #N` lines without a label refused in a row
         self._said: list[tuple] = []  # (page, place, label) the planner wrote for controls without a name
         self._page: tuple = (None, None, "")  # app, address and title of this turn's table
@@ -1497,6 +1509,15 @@ class Brain:
                 await self.gate.finalize(cmd, Verdict("deny", "refused earlier in this UI test"))
                 self._carry_on_refused(cmd, timing, self.ui_test.refused_again(known))
                 return
+        if (nameless := self._nameless_control(cmd)) is not None:
+            told, stop = nameless
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "a control without a name"))
+            self._look_again(cmd, timing, told, "a control without a name")
+            if stop:
+                self.killswitch.trigger(stop)
+            return
         if await self._after_secret(cmd) and self._hard_stop(cmd, plan) is None:
             from ..skydive.guard import SECRET_BEFORE
 
@@ -1560,6 +1581,7 @@ class Brain:
 
                 # Fork: an ordering or paying control always asks in Drive, however harmless it was scored.
                 checked = Verdict("confirm", f"{PAY_REASON} {element_describe(pay)}", checked.risk, checked.decision_ms, checked.backend)
+            self.gate.lands_on = self._lands_on(cmd)
             verdict = await self._finalize(cmd, checked)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
@@ -1613,7 +1635,7 @@ class Brain:
         from ..skydive import prompts
 
         if why is None and self.ui_test is not None and self._drive():
-            own = self.apps.names if self.apps is not None else [self._front_at_plan or ""]
+            own = self._own_apps()
             if (app := prompts.opens_unnamed(cmd, self.task, own, bool(self.ui_test.checklist.pages))) is not None:
                 why = prompts.NOT_NAMED.format(app=app)
             else:
@@ -1690,7 +1712,7 @@ class Brain:
                     return
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
-            if prompts.ours(asked, self.task) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
+            if prompts.ours(asked, self.task, self._own_apps()) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 asked = prompts.text_of(res.error)
             if asked is not None:
@@ -1708,7 +1730,7 @@ class Brain:
                 self.sends.acted(cmd, target_el, self.frontmost_app())
             if cmd.verb in ("type", "el_type", "paste"):
                 into = target_el or self.client_focus() or self.sends.field
-                self.sends.typed_text(cmd.args.get("text", ""), into, chat, res.error, self.task)
+                self.sends.typed_text(cmd.args.get("text", ""), into, chat, res.error, self.task, self._shown_now())
             if sending:
                 self.sends.ran(send_el, res.error)
                 self._send_t = self.clock.now()
@@ -1721,6 +1743,9 @@ class Brain:
             self.ui_test.checklist.ran(cmd, target_el)
             if cmd.verb == "note":
                 self.ui_test.note(cmd.args["text"], frame.jpeg)
+        if res.error is None and cmd.verb in MUTATING:
+            self._nameless = 0
+            self._called = (command_element(cmd), cmd.label) if cmd.verb == "el_focus" and cmd.label else None
         if res.error is None:
             self._ran.append(cmd)
             self.seen.line(cmd)
@@ -1846,12 +1871,115 @@ class Brain:
         """Fork (Drive): the ordering or paying button or link this line presses, or None."""
         from ..skydive.act_first import order_control, payment_control
 
+        if not self._drive():
+            return None
         els = []
-        if self._drive() and cmd.verb in ("click", "double", "el_press"):
+        if cmd.verb in ("click", "double", "el_press", "el_focus", "el_type"):
             els = self._elements_under(cmd)
-        elif self._drive() and cmd.verb == "press" and {str(k).lower() for k in cmd.args.get("keys", [])} <= {"return", "enter", "space"}:
+        elif cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
+            els = [n for e in self._pressed(cmd) for n in self._as_named(e, cmd.label)]
+        elif self._keys_press(cmd):
             els = self._on_focus()
+        if cmd.label and cmd.verb in ("click", "double", "drag") and not self._pressed(cmd):
+            els = [*els, {"role": "AXButton", "title": cmd.label, "label": cmd.label, "said": True}]  # the list has nothing there
         return payment_control(els) or next((el for el in els if el.get("said") and order_control(el["label"])), None)
+
+    @staticmethod
+    def _keys_press(cmd: Command) -> bool:
+        """Return, Enter or Space of this line presses the control that has the focus."""
+        a = cmd.args
+        if cmd.verb in ("press", "hold"):
+            keys = {str(k).lower() for k in a.get("keys") or [a.get("key")]}
+            return bool(keys & {"return", "enter", "space"}) and not keys & {"cmd", "ctrl", "control"}
+        return cmd.verb == "type" and any(c in str(a.get("text") or "") for c in " \n\r")
+
+    def _pressed(self, cmd: Command) -> list[dict]:
+        """Fork: the control of the Elements list this line would press, as the app gives it (none or one).
+        `focus #N` and `type #N` are in it: the client clicks a control that does not take the focus."""
+        from ..elements import ACTIONABLE
+        from ..skydive.send_once import FIELD_ROLES
+
+        a, el = cmd.args, command_element(cmd)
+        if cmd.verb in ("el_press", "el_focus", "el_type"):
+            found = [el] if el else []
+        elif self._keys_press(cmd):
+            focus, last = self.client_focus(), self.sends.field
+            # The report may name a control after what is around it (`_on_focus`).
+            same = last and not usable_name(last) and (focus is None or focus.get("role") == last.get("role"))
+            found = [last if same else focus] if focus or same else []
+        else:
+            if cmd.verb in ("click", "double") and a.get("button", "left") == "left" and "x" in a:
+                points = [(a["x"], a["y"])]
+            elif cmd.verb == "drag":  # inside one control it is a click
+                points = [(a["x1"], a["y1"]), (a["x2"], a["y2"])]
+            elif cmd.verb == "hold" and a.get("key") == "mouse" and (at := self._hold_points.get(id(cmd)) or self._pointer_at):
+                points = [at]
+            else:
+                return []
+            rows = self.table.elements.values() if self.table is not None else ()
+            over = [e for e in rows if all(e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"] for x, y in points)]
+            found = sorted((e for e in over if e.get("role") in ACTIONABLE), key=lambda e: e["w"] * e["h"])[:1]
+        return [e for e in found if e.get("role") in ACTIONABLE - FIELD_ROLES]
+
+    def _written_in(self, el: dict) -> list[str]:
+        """The words the Elements list shows inside this control."""
+        if "x" not in el or self.table is None:
+            return []
+        inside = [
+            e
+            for e in self.table.elements.values()
+            if e.get("role") in ("AXStaticText", "AXHeading", "AXImage")
+            and el["x"] <= e["x"] + e["w"] / 2 < el["x"] + el["w"]
+            and el["y"] <= e["y"] + e["h"] / 2 < el["y"] + el["h"]
+            and e["w"] * e["h"] <= el["w"] * el["h"]
+        ]
+        return [t for e in inside if (t := usable_name(e) or str(e.get("value") or "").strip()) and not says_nothing(t)]
+
+    def _label_for(self, cmd: Command, el: dict) -> str:
+        """What the planner wrote on this line for a control without a name, or on the `focus` line before this key."""
+        label = cmd.label or ""
+        if not label and self._called is not None and self._keys_press(cmd) and _same_place(self._called[0], el):
+            label = self._called[1]
+        own = {str(el.get(k) or "").strip().casefold() for k in ("id", "title", "label")}
+        return "" if label.strip().casefold() in own else label
+
+    def _lands_on(self, cmd: Command) -> str | None:
+        """The named control this line presses, for the gate's answer in Drive; None: as the app gives it."""
+        if not self._drive() or cmd.verb == "el_type" or not (els := self._pressed(cmd)):
+            return None
+        el = els[0]
+        if not usable_name(el) and (label := self._label_for(cmd, el) or " ".join(self._written_in(el))):
+            return element_describe({"role": el.get("role"), "title": label})
+        return element_describe(el) if usable_name(el) and self._keys_press(cmd) else None
+
+    def _nameless_control(self, cmd: Command) -> tuple[str, str | None] | None:
+        """Fork (Drive): the line would press a control the app gives no usable name for and the planner did not
+        say what it is: (what the planner is told, why the run stops or None). None: the line may go on.
+
+        A name that says nothing ("the blue button") is asked about once more; the second one will do, unless the
+        job orders or pays, or the page speaks of it."""
+        from ..skydive.act_first import pays, wants_payment
+        from ..skydive.guard import NAME_IT, NO_NAME_STOP
+
+        if not self._drive() or self.cfg.dry_run or self._releasing or not (els := self._pressed(cmd)):
+            return None
+        el = els[0]
+        if usable_name(el) or self._written_in(el):
+            return None
+        label = self._label_for(cmd, el)
+        if label and not says_nothing(label):
+            return None
+        wants = wants_payment(self.task or "")
+        rows = self.table.elements if self.table is not None else {}
+        self._nameless += 1
+        if self._nameless > 1 and cmd.label and not wants and not any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values()):
+            return None
+        n = next((k for k, e in rows.items() if _same_place(e, el)), None)
+        verb = "focus" if self._keys_press(cmd) or cmd.verb == "el_focus" else "press"
+        what = f"{element_role(el)} #{n}" if n else f"the {element_role(el)} that has the focus"
+        told = NAME_IT.format(what=what, how=f'{verb} #{n or "N"} "what it says"')
+        stop = NO_NAME_STOP.format(what=what) if self._nameless > 1 and wants and self.ui_test is None else None
+        return told, stop
 
     def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
         """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
@@ -1860,7 +1988,7 @@ class Brain:
         from ..skydive.act_first import names_credentials
         from ..skydive.send_once import FIELD_ROLES
 
-        if element_name(el):
+        if usable_name(el):
             return [el]
         box = tuple(el.get(k) or 0 for k in ("x", "y", "w", "h"))
         said = [e for e in self._said if all(abs(a - b) <= SAME_PLACE_PX for a, b in zip(e[1], box))]
@@ -1878,7 +2006,9 @@ class Brain:
             if not (other(e[0], self._page) and any(n[2] != e[2] and other(e[0], n[0]) for n in said[i + 1 :]))
         ]
         names = [e[2] for e in said if el.get("role") not in FIELD_ROLES or names_credentials(e[2])]
-        return [{**el, "label": t, "said": True} for t in names] or [el]
+        if el.get("role") not in {*FIELD_ROLES, "AXRow", "AXCell"}:
+            names += self._written_in(el)
+        return [{**el, "title": t, "label": t, "said": True} for t in dict.fromkeys(names)] or [el]
 
     def _turn_page(self, table) -> None:
         """Fork: the app, address and title this turn's table shows (`_as_named`)."""
@@ -1896,7 +2026,7 @@ class Brain:
         focus, last = self.client_focus(), self.sends.field
         if focus is None:
             return self._as_named(last) if last else []
-        same = last and not element_name(last) and focus.get("role") == last.get("role")
+        same = last and not usable_name(last) and focus.get("role") == last.get("role")
         return [focus, *([e for e in self._as_named(last) if e.get("said")] if same else [])]
 
     def _names_secret(self, el: dict, label: str | None = None) -> bool:
@@ -1945,10 +2075,13 @@ class Brain:
     def _hard_stop(self, cmd: Command, plan: dict | None) -> str | None:
         """Fork: the two stops that hold whatever the confirmation setting (skydive/guard.hard_stop)."""
         from ..skydive import guard
+        from ..skydive.act_first import types_secret
         from ..skydive.send_once import FIELD_ROLES
 
         if self.cfg.dry_run or cmd.verb not in MUTATING:
             return None
+        if self._drive() and cmd.verb in ("type", "el_type", "paste") and types_secret(str(cmd.args.get("text") or ""), self.task):
+            return guard.HARD_STOP_TEXT
         el = command_element(cmd)
         els = self._as_named(el) if el is not None else []
         if not self.cfg.typing_checked:  # an older client: what is known here about the focus
@@ -2026,7 +2159,7 @@ class Brain:
             from ..skydive.send_once import is_chat
 
             text = str(cmd.args.get("text") or "") if cmd.verb in ("type", "el_type") else ""
-            if (sent := self.sends.refuses(send_el, text, is_chat(self.frontmost_app()), self.task)) is not None:
+            if (sent := self.sends.refuses(send_el, text, is_chat(self.frontmost_app()), self.task, self._shown_now())) is not None:
                 return sent
             if self._unsure_t is not None:
                 return LOOK_BEFORE_SEND
@@ -2074,10 +2207,11 @@ class Brain:
             return []
         a = cmd.args
         points = [(a[x], a[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in a and y in a]
+        aimed = self._pressed(cmd) if cmd.label else []
         found = [
             named
             for el in self.table.elements.values()
-            for named in self._as_named(el)
+            for named in self._as_named(el, cmd.label if any(el is t for t in aimed) else None)
             if any(el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"] for x, y in points)
         ]
         return sorted(found, key=lambda el: el["w"] * el["h"])
@@ -2092,13 +2226,22 @@ class Brain:
         if self.ui_test.refused.spent():
             self.killswitch.trigger(REFUSED_STOP)
 
+    def _shown_now(self) -> list[dict]:
+        """The elements of the newest list the client sent."""
+        table = (self.elements.latest if self.elements is not None else None) or self.table
+        return list(table.elements.values()) if table is not None else []
+
+    def _own_apps(self) -> list[str]:
+        """The apps this job works in."""
+        return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
+
     def _strange_prompts(self) -> list[str]:
         """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py)."""
         from ..skydive import prompts
 
         shown = getattr(self.elements, "prompts", None) or []
         self._askers.update(filter(None, map(prompts.asker, shown)))
-        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "")]
+        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "", self._own_apps())]
         self.prompts_left.update(dict.fromkeys(out))
         return out
 
@@ -2126,7 +2269,7 @@ class Brain:
         It did not; the planner works around it, and a second try in a row stops the run."""
         from ..skydive import prompts
 
-        mine = prompts.ours(text, self.task)
+        mine = prompts.ours(text, self.task, self._own_apps())
         self._prompt_tries += 1
         if not mine:
             self.prompts_left[prompts.who(text)] = None
@@ -2685,7 +2828,7 @@ class Brain:
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     skipped.append(p.raw)
                     continue
-                if getattr(p, "label_use", None) and self._drive() and not self.cfg.guide:
+                if getattr(p, "label_use", None) and command_element(p) and self._drive() and not self.cfg.guide:
                     # Fork: a bare number is how a keypad's 8 was pressed for a 4 (23 Dec 2026).
                     from ..skydive.guard import label_missing
 
@@ -2716,7 +2859,7 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
-                if p.label_use and not secure_element(command_element(p)):
+                if p.label_use and not secure_element(command_element(p) or {}):
                     t.extra["written"] = (p.wrote, p.label_use)
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
@@ -3649,9 +3792,13 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        from ..skydive.done_check import nothing_done
+
         if result.status == "done" and self.sends.unsent:
             # Fork: a second message was refused (skydive/send_once.py): not done, whatever the planner says.
             result.status, result.error = "unverified", f"the message did not go to {' or '.join(self.sends.unsent)}"
+        if result.status == "done" and self.ui_test is None and self._drive() and (left := nothing_done(self.task, self._ran)):
+            result.status, result.error = "unverified", left
         if result.status == "done" and self.ui_test is not None and (left := self.ui_test.incomplete()):
             result.status, result.error = "unverified", left
         # Clocks still waiting for a screen change are not worth waiting for.

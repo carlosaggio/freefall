@@ -54,6 +54,8 @@ public struct DrivePlan: Equatable, Sendable {
     public var menuBar: ScopeWindow?
     /// Every window on the screen now (to tell a closed window from a hidden one).
     public var onScreen: Set<Int> = []
+    /// The other windows of that app on the screen: not shown.
+    public var behind: [ScopeWindow] = []
     public var numbers: Set<Int> { Set(shown.map(\.number)) }
     public init() {}
 
@@ -64,6 +66,24 @@ public struct DrivePlan: Equatable, Sendable {
 
     /// The filter `live` still holds a window that must not be seen any more: such a picture is dropped.
     public func overshows(live: Set<Int>) -> Bool { !live.intersection(onScreen).isSubset(of: numbers) }
+
+    /// The picture certainly does not show this field of the app in front (Quartz points): its window (`owner`, as
+    /// accessibility gives it) is one of those `behind`, or a macOS prompt lies over all of it. When its window cannot
+    /// be told from a shown one, or is not known, the answer is no.
+    public func hides(_ field: (x: Double, y: Double, w: Double, h: Double), in owner: ScopeFocus?) -> Bool {
+        let covered = shown.first { w in
+            DriveScope.systemPrompts.contains(w.owner) && w.alpha >= 1 && w.x <= field.x && w.y <= field.y
+                && w.x + w.w >= field.x + field.w && w.y + w.h >= field.y + field.h
+        }
+        guard let main = shown.firstIndex(where: { $0.number == main }) else { return covered != nil }
+        if let covered, let at = shown.firstIndex(of: covered), at < main { return true }
+        guard let owner, !owner.title.isEmpty else { return false }
+        func near(_ w: ScopeWindow) -> Bool {
+            abs(w.x - owner.x) <= 3 && abs(w.y - owner.y) <= 3 && abs(w.w - owner.w) <= 3 && abs(w.h - owner.h) <= 3
+        }
+        return behind.contains { near($0) && !$0.title.isEmpty && DriveScope.sameTitle($0.title, owner.title) }
+            && !shown.contains { $0.title.isEmpty ? near($0) : DriveScope.sameTitle($0.title, owner.title) }
+    }
 }
 
 public enum DriveScope {
@@ -155,6 +175,7 @@ public enum DriveScope {
             }
         }
         out.shown = visible.filter { ids.contains($0.number) }
+        out.behind = visible.filter { $0.pid == out.pid && !ids.contains($0.number) }
         return out
     }
 

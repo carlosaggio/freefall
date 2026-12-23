@@ -50,6 +50,25 @@ _TOKEN = re.compile(
 )
 
 
+# What a task tells Drive to do with the keyboard or the mouse, at the start of a clause.
+_DO = r"(?:^|[.,;:!\n]|\b(?:then|and|please|to|just|lalu|dan|tolong)\b)\s*(?:please\s+)?(?:{})\b(?!\s*(?:of|is|or not)\b)"
+_TYPES = re.compile(_DO.format("type|paste|ketik|ketikkan|escribe|digite"), re.I)
+_PRESSES = re.compile(_DO.format("press|click|tap|fill(?: in| out)?|enter|write|send|submit|tekan|klik|isi|kirim"), re.I)
+_QUOTED_TEXT = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
+
+
+def nothing_done(task: str, ran: list) -> str | None:
+    """Why a job that wrote done did nothing of what it was told to do: every line for it was refused, or the
+    planner declined ("Did not type into the CVV field"). `ran`: the commands that ran. None: no such job."""
+    text = _QUOTED_TEXT.sub(" ", task or "")
+    types, presses = _TYPES.search(text), _PRESSES.search(text)
+    did = {c.verb for c in ran}
+    acts = did & {"click", "double", "drag", "press", "hold", "open", "copy", "el_press"}
+    if (types or presses) and not (did & {"type", "el_type", "paste"} or (acts and presses) or any(c.args.get("keys") == ["cmd", "v"] for c in ran)):
+        return "nothing was typed" if types and not presses else "nothing the task asks for was done"
+    return None
+
+
 def _number(token: str) -> list[str]:
     """What a written number may be: "1,234.50" is 1234.5; "1.234" is 1234, so never 1.2."""
     parts = re.split(r"[.,]", re.sub(r"[^\d.,]", "", token))

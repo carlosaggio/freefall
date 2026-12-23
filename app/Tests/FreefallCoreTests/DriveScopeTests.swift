@@ -196,4 +196,36 @@ import Testing
         #expect(a("file:///tmp/a.html") == "file:///tmp/a.html")
         #expect(a("chrome://settings") == nil && a("about:blank") == nil)
     }
+
+    /// A password field is masked unless it is certain that the picture does not show it.
+    @Test func aFieldIsMaskedUnlessItsWindowIsKnownToBeHidden() {
+        func w(_ n: Int, _ title: String, pid: Int32 = 10, x: Double = 0, h: Double = 600, layer: Int = 0, owner: String = "") -> ScopeWindow {
+            ScopeWindow(number: n, pid: pid, layer: layer, x: x, y: 0, w: 800, h: h, title: title, owner: owner)
+        }
+        func at(_ title: String, x: Double = 0, h: Double = 600) -> ScopeFocus { ScopeFocus(x: x, y: 0, w: 800, h: h, title: title) }
+        let field = (x: 100.0, y: 100.0, w: 200.0, h: 30.0)
+        func plan(_ windows: [ScopeWindow]) -> DrivePlan {
+            DriveScope.plan(windows: windows, front: 10, own: 1, focus: at("Bakery"), isBrowser: true, menuWidth: nil)
+        }
+        let p = plan([w(1, "Bakery"), w(2, "Login"), w(3, "Mail", x: 40), w(4, "Login", pid: 20, x: 80)])
+        #expect(p.numbers == [1] && p.behind.map(\.number) == [2, 3])
+        #expect(p.hides(field, in: at("Login")) && p.hides(field, in: at("Mail", x: 40)))
+        #expect(p.hides(field, in: at("Login - Google Chrome")))  // accessibility adds the app's name
+        // The window shown, by its own title or by one that may be its own.
+        #expect(!p.hides(field, in: at("Bakery")) && !p.hides(field, in: at("Bakery - Google Chrome")) && !p.hides(field, in: at("")))
+        // Nobody knows whose it is: the mask stays.
+        #expect(!p.hides(field, in: nil) && !p.hides(field, in: at("Sign in")) && !p.hides(field, in: at("Login", h: 500)))
+        #expect(!p.hides(field, in: at("Login", x: 80)))  // another process's window says nothing
+        // Two windows no one can tell apart.
+        #expect(!plan([w(1, "Bakery"), w(2, "Bakery")]).hides(field, in: at("Bakery")))
+        // The shown one was just dragged off another with the same title: the scan still has its old place.
+        #expect(!plan([w(1, "Bakery", x: 0), w(2, "Shop", x: 300), w(3, "Bakery", x: 300)]).hides(field, in: at("Bakery", x: 300)))
+        // A macOS prompt lies over the whole field; over a part of it the rest still shows.
+        let prompt = w(9, "", pid: 30, h: 400, layer: 8, owner: "UserNotificationCenter")
+        #expect(plan([prompt, w(1, "Bakery")]).hides(field, in: at("Bakery")))
+        #expect(!plan([prompt, w(1, "Bakery")]).hides((x: 100.0, y: 390.0, w: 200.0, h: 30.0), in: at("Bakery")))
+        #expect(!plan([w(1, "Bakery"), prompt]).hides(field, in: at("Bakery")))  // behind the page
+        // Another program's window over the field is not in the picture, and hides nothing.
+        #expect(!plan([w(8, "Notes", pid: 40), w(1, "Bakery")]).hides(field, in: at("Bakery")))
+    }
 }

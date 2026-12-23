@@ -137,6 +137,32 @@ def element_name(el: dict) -> str:
     return ""
 
 
+# Words that say what a control looks like or where it is, not what it does.
+_KIND = frozenset(
+    "button buttons btn icon icons image picture control link element item thing unnamed unlabeled unlabelled nameless untitled tombol ikon gambar".split()
+)
+_LOOKS = frozenset(
+    "a an the this that with without no name label text and at on in of to near big large small little long wide round main primary secondary only single other "
+    "first second third last one blue red green yellow orange purple pink black white gray grey dark light colored coloured top bottom upper lower left right "
+    "middle center centre corner side page form screen window dialog card panel "
+    "biru merah hijau kuning hitam putih besar kecil atas bawah kiri kanan tengah di yang".split()
+)
+
+
+def says_nothing(name: str) -> bool:
+    """A name that does not say what the control does: "", "button", "the blue button", "#13"."""
+    words = re.findall(r"\w+", name.casefold())
+    if not words:
+        return not name.strip()  # "+" and "→" are what a control shows
+    return bool(re.fullmatch(r"\W*#\d+\W*", name)) or (bool(_KIND & set(words)) and set(words) <= _KIND | _LOOKS)
+
+
+def usable_name(el: dict) -> str:
+    """The first name the app gives that says something. Its own id for the control ("btn-13") is none."""
+    names = (v.strip() for k in NAME_KEYS if k != "id" and isinstance(v := el.get(k), str))
+    return next((v for v in names if not says_nothing(v)), "")
+
+
 def element_role(el: dict) -> str:
     """AXButton -> button, AXTextField -> textfield."""
     r = str(el.get("role") or "")
@@ -202,7 +228,8 @@ class Command:
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
     # Fork, `press #N "label"`: the line and the label as the model wrote them, and what the label did:
-    # "missing", "matched" or "re-resolved" (it found another number). None for every other line.
+    # "missing", "matched" or "re-resolved" (it found another number); "given" on a click by coordinates.
+    # None for every other line.
     wrote: str | None = None
     label: str | None = None
     label_use: str | None = None
@@ -336,7 +363,7 @@ def _labelled(n: int, label: str, elements) -> int | str:
     numbers of a keypad now and then; the label then finds the one it means. A string says why none is."""
 
     def own(el) -> list[str]:
-        return element_names(el) if isinstance(el, dict) and element_name(el) else []
+        return element_names(el) if isinstance(el, dict) and usable_name(el) else []
 
     want, el = _plain_label(label), elements.get(n)
     if any(want == _plain_label(t) for t in own(el)):
@@ -506,6 +533,15 @@ def parse_line(
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
 
+    said = ""
+    if verb in {"click", "double", "drag"} and (q := re.match(r"([^\"'(]*?)(?:\s*:\s*|\s+)([\"'].+)$", rest, re.S)) and re.match(_NUM, rest):
+        # Fork: what the control there says, as in `press #N "label"`. The client gets the line without it.
+        said = _press_label(q[2])
+        if said is None:
+            return bad(f'{verb} takes one quoted label at its end: {verb} X Y "what it says"')
+        rest = q[1]
+        wrote, raw = raw, f"{verb_word} {rest}"
+    named = dict(source=wrote, wrote=wrote, label=said, label_use="given") if said else {}
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 
     if verb in {"move", "double"}:
@@ -514,7 +550,7 @@ def parse_line(
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
-        return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+        return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index, **named)
 
     if verb == "click":
         xy = _nums(tokens, 2)
@@ -534,7 +570,7 @@ def parse_line(
                 return bad(f"unknown click option {t!r}")
         if not 1 <= count <= 3:
             return bad("click count must be 1-3")
-        return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
+        return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index, **named)
 
     if verb == "drag":
         v = _nums(tokens, 4)
@@ -542,7 +578,7 @@ def parse_line(
             return bad("drag needs X1 Y1 X2 Y2")
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
-        return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
+        return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index, **named)
 
     if verb == "scroll":
         v = _nums(tokens, 4)
@@ -691,7 +727,9 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":
         a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
-    out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
+    out = Command(
+        cmd.verb, a, cmd.raw, cmd.index, source=cmd.as_written, wrote=cmd.wrote, label=cmd.label, label_use=cmd.label_use
+    )
     out.raw = format_command(out)
     return out
 

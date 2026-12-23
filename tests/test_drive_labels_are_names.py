@@ -17,13 +17,13 @@ HELLO = f'type #{BODY} "Hello, we start at nine"'
 
 # ------------------------------------------------------------------ B: sends
 @pytest.mark.parametrize(
-    "again", [['press #3 "Send"'], ["press #3"], ["focus #3", "press space"], ['press #3 "Point"'], ["click 30 27"]]
+    "again", [['press #3 "Send"'], ["press #3"], ['focus #3 "Send"', "press space"], ['press #3 "Point"'], ["click 30 27"]]
 )
 def test_a_send_without_a_name_fires_once(monkeypatch, again):
     monkeypatch.setitem(ELS[2], "title", "")
     sent, told = send_run(monkeypatch, [HELLO, 'press #3 "Send"', *again])
     assert sent.count("press #3") == 1 and again[-1] not in sent[sent.index("press #3") + 1 :]
-    assert SENT_ALREADY[:40] in told
+    assert SENT_ALREADY[:40] in told or "has no name in the Elements list, so it was not pressed" in told
 
 
 def test_a_label_given_with_focus_is_remembered(monkeypatch):

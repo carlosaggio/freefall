@@ -79,7 +79,13 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   controls that send, delete, order, sign in, publish, confirm and the like. When number and label disagree the one enabled control with exactly that label is pressed; with none
   or several, nothing is. "Send" is not "Send later". On a control without a name the label (from `press`, `click` or `focus`) is its
   name for every rule that refuses: one Send, paying, the refused list of a UI test, no typing into "Password". Every label given at that place counts (4 px
-  either way) and any one of them is enough to refuse. An old one stops counting only when the planner writes a different label there and the app, address or title is another; a bare number, click or key keeps it. The safety gate never uses labels.
+  either way) and any one of them is enough to refuse. An old one stops counting only when the planner writes a different label there and the app, address or title is another; a bare number, click or key keeps it. The safety gate reads a label only as the name of a control that has none.
+- **Controls without a name.** A line that activates a control the app gives no usable name for (`press #N`, `click`, `double`, `drag` inside it,
+  a held mouse, `focus #N`, or Return, Space or typed text on it) never runs before the planner has written what it says: `press #13 "Next"`,
+  `click 362 326 "Next"`, `focus #13 "Next"`. Words the Elements list shows inside the control count as its name. The first line is refused and the
+  planner told to read it in the picture; the label is then judged by the payment rule. A label that says nothing ("button", "blue button") is asked for again;
+  after that it will do, unless the task orders or pays or the page speaks of it: then it is refused, and when the task orders or pays the run stops with the reason.
+  Plain page area, text fields and named controls need no label. A wrong but specific label is believed.
 - **Passwords.** The Mac app decides, because only it knows where the focus is. Right before every piece of text, character
   key or paste it reads the focused element and secure input again (`TextTarget.swift`; after a click, Tab, Return or the
   like it first waits 0.25 s, and a "no" is asked again for about half a second). It posts nothing and answers `password_field` when a password field has the focus,
@@ -89,17 +95,21 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   yourself, then tell me to continue"; a UI test lists the field under check by hand and goes on. The brain only refuses `type #N` at a control named,
   or labelled by the planner, as a password. A field whose title, description, placeholder or linked label is a password, code or card word
   counts as one too (`: named`), in the Mac app and, from the reported focus, in the brain; both have the same word list. After "Forgot password?" or "Show password" typing goes ahead. With an older Mac app the brain keeps its own rule: no
-  text after such a control until an ordinary, named field is reported with the focus. Not covered: a password shown as plain
+  text after such a control until an ordinary, named field is reported with the focus. Text the task gives for a password, code or card
+  field is refused in every field. Not covered: a password shown as plain
   text in a field without such a name, Edit > Paste from the menu, Background mode. The Mac app never gets the label. `run.json`
   (`written`, `label`) and `summary.md` show the line as written and whether its label was missing, matched, re-resolved or refused; nothing of that for password fields.
-- **macOS prompts** ("X" would like to access ...) are answered, Allow or Don't Allow, only when the task names the program that asks, in the
-  same capitals and without excluding it ("do not use Zoom"), or asks for a macOS (system) prompt in so many words. Who asks is read only from the
+- **macOS prompts** ("X" would like to access ...) are answered, Allow or Don't Allow, only when the job drives the program that asks, the task uses it
+  (open, in, with, using, join ... "Zoom", in the same capitals; "Leave Zoom alone" or "Close Zoom" does not count), or the task asks for a macOS prompt with the word macOS or Mac. Who asks is read only from the
   sentences macOS writes with the quoted name as the subject; any other text, and every keychain prompt, is left alone. The Mac app checks right before a click, a press, Return,
   Escape, Space or any key a prompt would take (`SystemPrompt.swift`, capability `prompts.checked`) and answers `system_prompt: <its text>`. Return, Escape and Space
   go through while accessibility says the app in front has the keyboard. A prompt the planner has not seen yet is looked at first; then
   the brain (`skydive/prompts.py`) sends the line again with that text when the prompt is the task's, and the app lets it answer that prompt only. Another
   program's prompt stays: the task's app is brought back in front, a second try in a row ends the run with "a macOS prompt from X is waiting for you",
   and the summary always names it.
+- **Which password fields are blacked out.** The scan covers every window of the app. A field is left out of the mask only when its window is certainly not in
+  the picture (it matches, by place and title, a window behind, and no shown one by title), or a macOS prompt covers it whole. Unknown means masked.
+- **A job that did nothing** of what it was told to type or press ends as `unverified`, whatever the planner wrote.
 - **Login pages with nothing focused** are shown with every password field blacked out, once a complete check of the page found
   them all and each says where it is. Otherwise the picture is held as before, and the job ends after about 5 s with a plain message.
 - **Click targets are no apps**: "click on News", "scroll to Home".
@@ -108,8 +118,9 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
 - **One Send per message.** A click, press, Return or Space on a Send control, cmd+return, and Return in a chat app count as a Send
   (not Return in a search or address field). A second one needs text that was not typed before, in a field that is no
   search or address field (one changed word is enough), or, in a chat app, somebody not written to yet: the conversation
-  opened (its row in the list, or the name looked up) has a name that stands in the task and is nobody a message went to. Name words next to
-  each other are one person ("ana pratiwi"), unless both rows' full names say otherwise. Groups, "You" and names in the message do not count. Known limit:
+  opened (its row in the list) has a name that stands in the task and is nobody a message went to. After a search the name of the chat that
+  really opened decides: it is read above the message field and compared with those already written to. The same chat gets no second Send, nor does one whose name cannot be read.
+  A row's whole name may hold a group word ("Budi Office"). Groups, "You" and names in the message do not count. Known limit:
   a person the task only mentions counts too, when the planner opens that chat. A run in which such a second message was refused ends as `unverified` and names who did not get it. When it is not clear who was chosen, the Send is
   refused. After a Send that may have failed only text typed after a newer picture counts.
 - **Stop** ends the read-back, the caret step and a long text at once; an app that hangs delays it by about a second at most.
@@ -122,10 +133,10 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   `--retest feedback.json`. Findings carry the page, a screenshot path and a suggested fix.
 - **A UI test stays in its app and on its site.** `open` of an app the task does not name is refused; a browser may be opened until the first page was seen. A run that wrote done but did not open
   every page of the navigation (links on two or more pages it saw), saw no page at all, or was on a site the task does not name, ends as `incomplete` (`unverified` to the caller) and names
-  the pages (`pages_missed`); it is told once before. A task for a page or form it names ("the contact form", "only the Menu page") is held to the pages it names. localhost and 127.0.0.1 are one site.
-- **Two copies of one browser** (a second `--user-data-dir`). macOS opens an address in any of them, so Drive opens it itself in the process in front, or the one the task
-  used: new tab, address, Return, each key only while that process is in front and the address bar has the focus (`OpenInInstance.swift`). When that does not work the address is not opened (`open_failed`).
-  A page already shown is not opened again. From a task's start to its end the picture, the element table and the keys stay in the process the task used of each app: another copy in front shows black.
+  the pages (`pages_missed`); it is told once before. Only a task that tests one page or form ("test the contact form at ...", "only the Menu page") is held to the pages it names; one that just mentions a page is not. Black areas and macOS prompts are not part of the page and no faults. localhost and 127.0.0.1 are one site.
+- **Two copies of one browser** (a second `--user-data-dir`). macOS opens an address in any of them, so Drive opens it itself in the process the task
+  used, else the one in front; when neither is known it is not opened: new tab, address, Return, each key only while that process is in front and the address bar has the focus and shows that address (`OpenInInstance.swift`). When that does not work the address is not opened (`open_failed`).
+  An address is always loaded anew, also when it is shown already. From a task's start to its end the picture, the element table and the keys stay in the process the task used of each app: another copy in front shows black.
 - **Refused controls in a UI test.** A payment, order or sign-in control the gate refuses is listed under "Check by hand"
   (`check_by_hand` in `feedback.json`) and the test goes on. Any later line that would reach it, by click, key,
   number or address, is refused before the gate, and so is Return or a typed line break in a field of that page (search fields and the
