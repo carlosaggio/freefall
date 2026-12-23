@@ -182,6 +182,9 @@ fn client_payloads_round_trip_with_every_field() {
     check::<RoutineStep>(&s, "RoutineStep");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
+    check::<PageText>(&s, "PageText");
+    check::<PageLine>(&s, "PageLine");
+    check::<PagePart>(&s, "PagePart");
 }
 
 #[test]

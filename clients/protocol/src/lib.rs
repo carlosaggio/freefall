@@ -39,6 +39,8 @@ pub mod ev {
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
     /// the `draw` capability, which this client does not have yet.
     pub const DRAW_EVENT: &str = "draw.event";
+    /// Fork: the answer to `page.read`; sent only by the Mac app (capability `page.read`).
+    pub const PAGE_TEXT: &str = "page.text";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -55,9 +57,11 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Fork: never sent to a client without the capability `page.read`, so not to this one.
+    pub const PAGE_READ: &str = "page.read";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -77,8 +81,9 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
+    ev::PAGE_TEXT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,6 +99,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::PAGE_READ,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.

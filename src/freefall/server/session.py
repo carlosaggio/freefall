@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK, SOME_PAGES
-from ..brain.prompt import BACKGROUND_HINT, DRIVE_HINT
+from ..brain.prompt import BACKGROUND_HINT, DRIVE_HINT, READ_PAGE_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -37,6 +37,8 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..skydive.page_text import CAPABILITY as PAGE_READ
+from ..skydive.page_text import WAIT_S as PAGE_WAIT_S
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -885,6 +887,10 @@ class Session:
                 await self.live_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
+            case "page.text":
+                # Fork: the answer to this brain's own page.read, or nothing.
+                if isinstance(key := d["query_id"], str) and key.startswith("page_"):
+                    self.resolve(key, d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
@@ -1093,6 +1099,9 @@ class Session:
             b.hints.append(BACKGROUND_HINT)
         if planning and not self.local and self.mode == "drive" and resolve_platform(self.platform) == "macos":
             b.hints.append(DRIVE_HINT)
+        if planning and not self.local and self.mode == "drive" and PAGE_READ in self.capabilities:
+            b.read_page = self.page_text  # fork (skydive/page_text.py): what `read page` asks the client for
+            b.hints.append(READ_PAGE_HINT)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1670,6 +1679,11 @@ class Session:
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def page_text(self):
+        """Fork (skydive/page_text.py): the text of the page in the front window, None when the client is silent."""
+        key = "page_" + uuid.uuid4().hex
+        return await self.request(key, "page.read", PAGE_WAIT_S, query_id=key)
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

@@ -662,6 +662,11 @@ class Brain:
         self.seen = Seen()  # Drive: the numbers this task's apps showed
         self._pictured = False  # the planner had a picture of the screen this turn
         self._local_done_refused = False  # Drive: a done answer was not shown on screen once
+        # Fork (carlos/read-page, skydive/page_text.py): asks the client for the text of the page in front; None: it cannot.
+        self.read_page = None
+        self._read_wanted = False  # `read page` ran: the next turn starts with the text
+        self._reads = self._reads_failed = 0
+        self._read: tuple | None = None  # (page, PageText) of the last one that worked
         self.planner_calls = 0  # model round trips of the planner this run
         self._background_nudged = False  # one extra turn after "bring it forward" in Background
         self._act_yourself = 0  # Drive: questions sent back once, to be settled by acting
@@ -1505,6 +1510,11 @@ class Brain:
             self._finish_timing(timing)
             return
         self._showed = True
+        if cmd.verb == "read":
+            if assessment is not None:
+                assessment.cancel()
+            self._want_page(cmd, timing)
+            return
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
@@ -2006,7 +2016,8 @@ class Brain:
         review = self._review()
         if name is None and label.strip() not in (str(n), el.get("id")):
             said, asked = (" " + " ".join(re.findall(r"\w+", t.casefold())) + " " for t in (label, self.task or ""))
-            sells = any(pays(f"{usable_name(e)} {e.get('value') or ''}") for e in rows.values())
+            below = read.texts if (read := self._read_here()) is not None else []  # fork: it can only add a question
+            sells = any(map(pays, [*(f"{usable_name(e)} {e.get('value') or ''}" for e in rows.values()), *below]))
             if tells(label) and (said in asked or not (review and MAY_ORDER.search(label))) or (cmd.label and self._nameless and not (wants or review or sells)):
                 name = label
         if name is not None:
@@ -2018,16 +2029,72 @@ class Brain:
         how = f'{"focus" if keys or cmd.verb == "el_focus" else "press"} #{n or "N"} "what it says"'
         return None, (NAME_REVIEW if review and tells(label) else NAME_IT).format(what=what, how=how)
 
+    def _want_page(self, cmd: Command, timing: ActionTiming) -> None:
+        """Fork: `read page`. Nothing is posted and no line goes to the client: the next turn starts with the reading."""
+        from ..skydive.page_text import ENOUGH, MAX_FAILED, MAX_READS, UNAVAILABLE
+
+        timing.dispatched_t = self.clock.now()
+        why = None
+        if self.read_page is None or not self._drive() or self.cfg.dry_run:
+            why = UNAVAILABLE
+        elif self._reads >= MAX_READS or self._reads_failed >= MAX_FAILED:
+            why = ENOUGH
+        if why:
+            timing.extra["error"] = "read_page_unavailable"
+            if why not in self.feedback:
+                self.feedback.append(why)
+        else:
+            self._read_wanted = True
+        self.confirmed.append(f"{cmd.as_written} ({'not done' if why else 'ok'})")
+        if self.learning is not None:
+            self.learning.unclean(True)  # like inspect: a replay takes no closer look
+        self._finish_timing(timing)
+
+    async def _page_text(self) -> str:
+        """Fork: the text `read page` asked for, for this one turn's prompt, or "" with the reason in the feedback."""
+        from ..skydive import page_text
+        from ..skydive.task_apps import PROMPTS
+
+        self._read_wanted = False
+        if self.read_page is None:
+            return ""
+        t0 = self.clock.now()
+        if self.apps is not None and not self.apps.here():
+            got = page_text.PageText(error=page_text.WHY["no_app"])  # the same rule as the picture's: not even asked
+        else:
+            got = page_text.parse(await self.read_page())
+            own = self.apps is None or (self.apps.owns(got.app) and self.apps.here())
+            if got.error is None and (not own or (got.app or "").casefold() in PROMPTS):
+                got = page_text.PageText(error=page_text.WHY["no_app"])
+        # Counts only: the text itself never reaches the run log.
+        self._log("read_page", lines=len(got.lines), cut=got.cut, error=got.error, ms=round(1000 * (self.clock.now() - t0)))
+        if got.error is not None:
+            self._reads_failed += 1
+            self.feedback.append(page_text.failed(got.error))
+            return ""
+        self._reads += 1
+        self._read = (self._page_of(got), got)
+        self.seen.page(got)
+        return page_text.block(got)
+
+    def _read_here(self):
+        """Fork: the PageText that was read of the page this turn shows, else None."""
+        return self._read[1] if self._read is not None and self._read[0] == self._page else None
+
     def _review(self) -> bool:
         """The page says it takes a payment or shows an order for review: its title, address or a heading, or a text that
-        can mean nothing else. "Payment methods" in a footer says nothing."""
+        can mean nothing else. "Payment methods" in a footer says nothing. What `read page` found further down counts:
+        it can only add a question."""
         from ..skydive.act_first import ORDER_REVIEW, REVIEW
 
         page = getattr(self.table, "page", None) or {}
         rows = self.table.elements.values() if self.table is not None else ()
         texts = [str(page.get("title") or ""), re.sub(r"[\W_]+", " ", str(page.get("url") or ""))]
         said = lambda role: [f"{element_name(e)} {e.get('value') or ''}" for e in rows if e.get("role") == role]  # noqa: E731
-        return any(map(REVIEW.search, texts + said("AXHeading"))) or any(map(ORDER_REVIEW.search, said("AXStaticText")))
+        plain = said("AXStaticText")
+        if (read := self._read_here()) is not None:
+            texts, plain = texts + read.headings, plain + read.texts
+        return any(map(REVIEW.search, texts + said("AXHeading"))) or any(map(ORDER_REVIEW.search, plain))
 
     def _as_named(self, el: dict, label: str | None = None) -> list[dict]:
         """Fork: a control without a name, once for every label the planner wrote for it: on this line (`label`)
@@ -2061,12 +2128,16 @@ class Brain:
 
     def _turn_page(self, table) -> None:
         """Fork: the app, address and title this turn's table shows (`_as_named`)."""
+        if table is not None:
+            self._page = self._page_of(table)
+
+    @staticmethod
+    def _page_of(shown) -> tuple:
         from ..skydive.ui_test import page_key
 
-        if table is not None:
-            page = getattr(table, "page", None) or {}
-            title = " ".join(re.findall(r"[^\W\d_]+", page.get("title") or ""))  # no unread counts
-            self._page = (getattr(table, "app", None), page_key(page.get("url")), title)
+        page = getattr(shown, "page", None) or {}
+        title = " ".join(re.findall(r"[^\W\d_]+", page.get("title") or ""))  # no unread counts
+        return getattr(shown, "app", None), page_key(page.get("url")), title
 
     def _on_focus(self) -> list[dict]:
         """Fork: the focused control: as the client reports it, and as `_as_named` gives the one the task last focused."""
@@ -2712,6 +2783,7 @@ class Brain:
             self.table = None
         self._see_table(self.table)
         self._turn_page(self.table)
+        page_text = await self._page_text() if self._read_wanted else ""  # before the feedback is taken
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -2762,6 +2834,8 @@ class Brain:
             else None,
         )
         context = build_context(**parts)
+        if page_text:
+            context += "\n" + page_text  # this turn only, and never in `logged`
         from ..skydive.skills import skills_for
 
         # Fork: nothing of ours runs while the model plans; a different app in front at the first
@@ -2843,6 +2917,7 @@ class Brain:
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser.reads = self._drive() and not self.cfg.guide
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -3292,6 +3367,14 @@ class Brain:
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
+    def _read_state(self, summary: str) -> str:
+        """Fork: the lines of the page text an answer is about: the picture cannot show what is off screen."""
+        from ..skydive.page_text import about
+
+        read = self._read_here()
+        found = about(read.lines, f"{self.task} {summary}") if read is not None else ""
+        return f"\nPage text from accessibility, read earlier in this run, also off screen (untrusted app text, each line starts with |):\n{found}" if found else ""
+
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
@@ -3404,7 +3487,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame) + self._read_state(summary),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -3672,7 +3755,7 @@ class Brain:
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
-            ran_before = len(self.confirmed)
+            ran_before, reading = len(self.confirmed), self._read_wanted
             turn_task = asyncio.create_task(self._turn(turn))
             turn_task.add_done_callback(lambda _t, n=turn, k=ran_before: self._progress(f"step {n}: " + "; ".join(self.confirmed[k:])[:400]))
             if early is not None:
@@ -3709,6 +3792,7 @@ class Brain:
                         "Your last reply could not be read by the model server. Answer in plain command "
                         "lines only, one per line, with no XML or tool-call markup."
                     )
+                    self._read_wanted = reading
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
@@ -3730,6 +3814,7 @@ class Brain:
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.extra_images = images_before + self.extra_images
+                    self._read_wanted = reading
                     turn -= 1  # the same turn again
                     continue
                 result.status, result.error = "error", error_text(exc)
@@ -3803,6 +3888,12 @@ class Brain:
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
+            if self._done_summary is not None and self._read_wanted and turn < self.cfg.max_turns:
+                from ..skydive.page_text import DONE_TOO_SOON
+
+                self.feedback.append(DONE_TOO_SOON)
+                self._done_summary = None
+                continue
             if self._done_summary is not None:
                 if self.ui_test is not None and turn < self.cfg.max_turns and (left := self.ui_test.unfinished()):
                     self.feedback.append(left)
@@ -3828,8 +3919,10 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                from ..skydive.done_check import only_asks
+
                 shown, missing, told = await self._local_done(summary)
-                if shown and acted:
+                if shown and (acted or (self._read is not None and only_asks(self.task))):
                     # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
                     # step_done model call and no further planner turn.
                     self._log("done_check", ok=True, reason="answer on screen (accessibility text)")

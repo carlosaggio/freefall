@@ -54,6 +54,16 @@ _TOKEN = re.compile(
 _DO = r"(?:^|[.,;:!\n]|\b(?:then|and|please|to|just|lalu|dan|tolong)\b)\s*(?:please\s+)?(?:{})\b(?!\s*(?:of|is|or not)\b)"
 _TYPES = re.compile(_DO.format("type|paste|ketik|ketikkan|escribe|digite"), re.I)
 _PRESSES = re.compile(_DO.format("press|click|tap|fill(?: in| out)?|enter|write|send|submit|tekan|klik|isi|kirim"), re.I)
+# Fork (carlos/read-page): what changes something. "open", "go to", "find", "scroll" and "read" only lead to an answer.
+_CHANGES = re.compile(
+    _DO.format(
+        "add|book|buy|order|pay|reserve|cancel|delete|remove|clear|create|make|set|change|edit|update|switch|turn|enable|disable|save|move|rename"
+        "|copy|duplicate|download|upload|install|play|start|stop|close|quit|reply|post|share|forward|sign|log|subscribe|select"
+        "|choose|pick|put|insert|replace|drag|draw|check out|tick|apply|accept|confirm|approve|print|export|import|format|empty"
+        "|tambah|tambahkan|beli|pesan|bayar|hapus|buat|ubah|ganti|simpan|pindahkan|unduh|balas|pilih|matikan|nyalakan|batalkan"
+    ),
+    re.I,
+)
 _QUOTED_TEXT = re.compile(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]")
 
 
@@ -69,6 +79,12 @@ def nothing_done(task: str, ran: list) -> str | None:
     if (types or presses) and not (did & {"type", "el_type", "paste"} or (acts and presses) or any(c.args.get("keys") == ["cmd", "v"] for c in ran)):
         return "nothing was typed" if types and not presses else "nothing the task asks for was done"
     return None
+
+
+def only_asks(task: str) -> bool:
+    """The task wants an answer and nothing changed: reading it is all there is to do."""
+    text = re.sub(r"\b(?:send|write|kirim|answer) (?:me|us|saya|kami)\b", " ", _QUOTED_TEXT.sub(" ", task or ""), flags=re.I)
+    return bool(text.strip()) and not any(r.search(text) for r in (_TYPES, _PRESSES, _CHANGES))
 
 
 _FAILED = re.compile(r"\b(?:could(?:n['\u2019]t| not)|can(?:['\u2019]t|not| not)|unable to|(?:was|were|is|are)(?:n['\u2019]t| not) (?:able|visible|shown|open)|tidak (?:bisa|dapat|terlihat))\b", re.I)
@@ -183,6 +199,7 @@ class Seen:
         self.outside: set[str] = set()  # anywhere but in a text field
         self.in_fields: set[frozenset[str]] = set()
         self.entered: set[str] = set()
+        self.read: set[str] = set()  # fork (carlos/read-page): in the text of a whole page, on screen or not
         self._keys = ""  # typed or pressed in a row
 
     def table(self, table) -> None:
@@ -204,6 +221,13 @@ class Seen:
                 else:
                     self.outside |= values(v)
 
+    def page(self, text) -> None:
+        """What `read page` gave (skydive/page_text.py, untrusted). A field's text follows the rule for fields."""
+        for t in (*text.headings, *text.texts):
+            self.read |= values(t)
+        for t in text.fields:
+            self.in_fields |= {shows for _, _, shows, _ in tokens(t)}
+
     def line(self, cmd) -> None:
         """A line that ran."""
         keys = [str(k) for k in cmd.args.get("keys", [])]
@@ -219,7 +243,7 @@ class Seen:
 
     def shown(self) -> set[str]:
         """What the planner typed itself does not count while only a text field holds it."""
-        return self.outside.union(*(t for t in self.in_fields if not t & self.entered))
+        return self.outside.union(self.read, *(t for t in self.in_fields if not t & self.entered))
 
     def missing(self, summary: str, task: str) -> list[str]:
         """The claimed numbers the app did not show, as the answer writes them, but for those the answer says
@@ -236,7 +260,7 @@ class Seen:
     def left_out(self, task: str) -> list[str]:
         """The task's own numbers that were neither shown nor entered while others were: a part of the task
         that may have been skipped. None of them seen says nothing ("the top 10 articles", an app without text)."""
-        known = self.outside.union(self.entered, *self.in_fields)
+        known = self.outside.union(self.entered, self.read if only_asks(task) else (), *self.in_fields)
         asked = {t: means for t, means, _, _ in tokens(_ADDRESS.sub(" ", task or "")) if _checked(means)}
         left = [t for t, means in asked.items() if not means & known]
         return left if len(left) < len(asked) else []

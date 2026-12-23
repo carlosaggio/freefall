@@ -168,6 +168,17 @@ The user interrupts by touching the mouse (takeover stop) or saying stop.
   is stored, and a repeated request is not shown its own earlier result. UI tests are never replayed. A run is learned only when
   it was clean: no refused or failed line, no delete, clear, undo, back or cancel after its first step, no `inspect` between steps,
   no unverified answer and no part of the task left out. A replay whose answer was not on screen drops its routine.
+- **`read page`.** The Elements list and the picture hold what is on screen, so a question about a page of three screens
+  meant scrolling (23 Dec 2026: 38 s, 20 steps for "the cheapest blue mug"). The planner writes `read page`; the next turn starts with
+  the text of the front window's page or document in reading order, a table row or list item on one line, controls and headings marked.
+  Only when asked, only for that turn, never in the run log. At most 12,000 characters, 4,000 elements, 0.7 s, 6 times a run; a cut is
+  said. Same app and window as the Elements list; in a browser only the page of the tab in front. No password field, no value of a field
+  named after a credential, nothing the picture masks; addresses without user name and query. While a password field cannot be hidden
+  nothing is read. Every page line starts with `| ` and is quoted, so a page cannot write a line of Freefall's own.
+  A number read this way counts as shown, and an answer to a task that only asks ends the job at once. Off-screen text makes a page count as a payment page; it
+  never names, allows or excuses a control, a password field, a macOS prompt or a second Send (`skydive/page_text.py` says why for each).
+  An older app has no `page.read` capability: the planner is not told of it and scrolls as before. Not read: what a page loads only on scrolling,
+  text in pictures and canvases, other tabs.
 - **Two instances of one app** (a second Chrome with its own `--user-data-dir`): `open "Google Chrome"` brings back the one the
   task works in, or fails. A web address still goes to whichever instance macOS picks.
 - **Known limits.** Drive works on one display: a window on another one is not in the picture. Controls without a name are listed as "(no name)".

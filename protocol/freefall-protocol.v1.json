@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "ax.elements.front", "capture.scoped", "type.checked", "prompts.checked"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "ax.elements.front", "capture.scoped", "type.checked", "prompts.checked", "page.read"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "hidden_window", "type_unverified", "type_joined", "caret_unplaced", "press_unverified", "password_field", "system_prompt", "prompt_opened", "prompt_covers", "prompt_gone", "prompt_stays", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -73,10 +73,10 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set", "page.text",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "page.read"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -97,6 +97,7 @@
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
+        {"if": {"properties": {"type": {"const": "page.text"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/PageText"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
@@ -114,7 +115,8 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
-        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
+        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
+        {"if": {"properties": {"type": {"const": "page.read"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/PageQuery"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -380,6 +382,51 @@
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
+    "PageText": {
+      "x-events": ["page.text"], "x-direction": "client-to-brain", "x-swift": "PageText",
+      "description": "Fork, Drive: the answer to page.read: the accessibility text of the front window's page or document in reading order, off-screen parts included. Untrusted app text. Same app and window rules as ax.elements; never a password field or what is hidden in the picture. error instead of lines when nothing was read.",
+      "type": "object", "required": ["query_id", "lines"], "additionalProperties": false,
+      "properties": {
+        "query_id": {"type": "string"},
+        "app": {"type": "string", "maxLength": 256},
+        "page": {
+          "type": "object", "required": ["url"], "additionalProperties": false,
+          "description": "As in ax.elements.",
+          "properties": {"url": {"type": "string", "maxLength": 300}, "title": {"type": "string"}}
+        },
+        "lines": {"type": "array", "maxItems": 1000, "items": {"$ref": "#/$defs/PageLine"}},
+        "cut": {"enum": ["characters", "nodes", "time"], "description": "Which limit ended the reading early; left out for a whole page."},
+        "error": {"enum": ["no_app", "no_window", "no_text", "held", "changed"]}
+      },
+      "examples": [
+        {"query_id": "page_1", "app": "Safari", "page": {"url": "http://127.0.0.1:3978/shop", "title": "Test shop"}, "lines": [
+          {"kind": "heading", "parts": [{"text": "Mugs"}]},
+          {"kind": "item", "parts": [{"role": "link", "text": "Blue mug"}, {"text": "Rp 45.000"}, {"role": "button", "text": "Add to cart"}]},
+          {"parts": [{"role": "field", "text": "Search", "value": "mug"}]}
+        ], "cut": "characters"},
+        {"query_id": "page_2", "app": "Preview", "lines": [], "error": "no_text"}
+      ]
+    },
+    "PageLine": {
+      "x-direction": "client-to-brain", "x-swift": "PageLine",
+      "description": "One line: a heading, a table row, a list item, or a run of text.",
+      "type": "object", "required": ["parts"], "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["heading", "row", "item"]},
+        "parts": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/PagePart"}}
+      },
+      "examples": [{"kind": "row", "parts": [{"text": "Red mug"}, {"text": "Rp 52.000"}]}]
+    },
+    "PagePart": {
+      "x-direction": "client-to-brain", "x-swift": "PagePart",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": {"enum": ["link", "button", "field", "checkbox", "switch", "radio", "menu", "tab", "slider", "image"]},
+        "text": {"type": "string"},
+        "value": {"type": "string", "description": "What stands in a field, or on or off."}
+      },
+      "examples": [{"role": "link", "text": "Blue mug"}]
+    },
 
     "SessionCreated": {
       "x-events": ["session.created"], "x-direction": "brain-to-client", "x-swift": "SessionCreated",
@@ -546,6 +593,13 @@
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
       "examples": [{"query_id": "ax_1"}]
+    },
+    "PageQuery": {
+      "x-events": ["page.read"], "x-direction": "brain-to-client", "x-swift": "PageQuery",
+      "description": "Fork, Drive: sent when the planner wrote read page, only to clients whose session.create capabilities include page.read. Answered once by page.text.",
+      "type": "object", "required": ["query_id"], "additionalProperties": false,
+      "properties": {"query_id": {"type": "string"}},
+      "examples": [{"query_id": "page_1"}]
     }
   }
 }

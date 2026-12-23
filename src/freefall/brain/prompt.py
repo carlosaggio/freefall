@@ -163,6 +163,13 @@ DRIVE_HINT = (
     "site has one) instead of typing into the address bar. Plain command lines only: never XML or tool-call markup."
 )
 
+# Fork (carlos/read-page): only for a client that can (capability `page.read`).
+READ_PAGE_HINT = (
+    "Is the question about a page or document longer than the screen, or a comparison across it (the cheapest, all, how many, "
+    "is there)? Then write read page, alone in the turn, instead of scrolling: the next turn has the whole text of the front "
+    "window, also what is off screen. Then answer with done, or act. It gives no #N: to press something found there, scroll to it first."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """
