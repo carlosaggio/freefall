@@ -53,6 +53,16 @@ DRIVE_FORWARD = (
     'I brought "{app}" to the front myself (Drive mode). Carry on with the task. Never ask the user to bring an '
     'app or window forward: write open "{app}" (or the app you need) and it comes to the front.'
 )
+# Fork (23 Dec 2026): "Skydive isn't showing a window. Please open its text launcher" ended a run after one step, though the
+# launcher was one click away in the menu bar. A question ends a Drive run only once the planner has been told this.
+ACT_YOURSELF = (
+    "Nobody is at the Mac to do that, and you can press everything on it yourself. Do not hand a step back. An app that shows no window "
+    "opens one from its icon in the menu bar (top right) or in the Dock, from its own menus (New Window, Show ...), or with its shortcut; "
+    "something hidden, scrolled away or behind another window you can open, scroll to or bring forward. Look for it and go on with the task. "
+    "Ask again only if the task itself says to ask or wait, if it needs a password, a code or a payment, or if a choice is open that the "
+    "task and the screen do not settle and a wrong guess would matter: then write the same question again."
+)
+MAX_ACT_YOURSELF = 3
 # The only hard stop (it holds whatever the app's confirmation setting is): Freefall never types into a
 # password or credential field. HARD_STOP_PROMPT is kept for old logs and callers; hard_stop no longer
 # returns it (carlos/drive-10x: Drive answers the macOS prompts of its own task, see prompts.py).

@@ -212,7 +212,8 @@ public enum DriveScope {
     /// (moving, minimised, on another Space) hides everything until it does.
     static func mainWindow(_ mine: [ScopeWindow], focus: ScopeFocus?) -> ScopeWindow? {
         let normal = mine.filter { $0.layer == 0 && $0.w >= 40 && $0.h >= 40 }
-        guard let f = focus else { return normal.first { !$0.title.isEmpty } ?? normal.first }
+        // An app that lives in the menu bar has only a panel, a popover or a menu.
+        guard let f = focus else { return normal.first { !$0.title.isEmpty } ?? normal.first ?? mine.first { $0.w >= 40 && $0.h >= 45 } }
         let near = mine.filter { abs($0.x - f.x) <= 3 && abs($0.y - f.y) <= 3 && abs($0.w - f.w) <= 3 && abs($0.h - f.h) <= 3 }
         if near.isEmpty {  // mid-animation: only an exact, unique title still tells
             let named = normal.filter { !f.title.isEmpty && $0.title == f.title }

@@ -331,9 +331,10 @@ def test_a_question_to_the_user_ends_the_run_instead_of_asking_again():
     question = 'say "Should I search YouTube or Google?"\n'
     brain, provider, backend, _ = make(question, max_turns=6, dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("search for news"))
-    assert result.status == "asked" and result.turns == 1
+    # Fork: sent back once ("you can press everything yourself"); asked again with nothing done since, it stands.
+    assert result.status == "asked" and result.turns == 2
     assert result.summary == "Should I search YouTube or Google?"
-    assert len(provider.calls) == 1
+    assert len(provider.calls) == 2 and "Do not hand a step back" in provider.calls[1]["messages"][-1].content
 
 
 def test_saying_while_acting_or_waiting_is_not_a_question():
@@ -368,7 +369,22 @@ def test_a_question_after_some_work_still_hands_over():
         app_response_timeout_s=0.01,
     )
     result = asyncio.run(brain.run("open the result"))
-    assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+    assert result.status == "asked" and result.turns == 3 and len(provider.calls) == 3
+
+
+def test_a_step_handed_to_the_user_is_done_by_the_planner():
+    """Fork, live run 23 Dec 2026: "Skydive isn't showing a window. Please open its text launcher" ended the run after one step."""
+    asks = 'say "It shows no window. Please open its launcher."\n'
+    options = dict(decider=FakeDecider({"risk": 0, "step_done": 0.95}), dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None)
+    brain, provider, backend, _ = make([asks, "click 10 10\n", 'done "typed"\n'], max_turns=8, **options)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("select its launcher"))
+    assert (result.status, result.error) == ("done", None) and len(clicks(backend)) == 1
+    # It tried, and still needs the user: each try earns one more, three at most.
+    brain, provider, *_ = make([asks, "click 10 10\n", asks, "click 20 20\n", asks, "click 30 30\n", asks, "click 40 40\n", 'done "no"\n'], max_turns=12, **options)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("type hello in its launcher"))
+    assert result.status == "asked" and result.turns == 7
 
 
 def _live(script, decider=None, **cfg):

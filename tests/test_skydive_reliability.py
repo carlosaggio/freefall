@@ -258,7 +258,7 @@ def test_background_bring_forward_question_gets_one_more_turn():
 
 
 def test_outside_background_a_question_still_hands_over():
-    brain, provider, backend, _ = make(['say "Please bring it to the front."\n', 'done "x"\n'], dry_run=False)
+    brain, provider, backend, _ = make('say "Please bring it to the front."\n', dry_run=False)
     assert asyncio.run(brain.run("x")).status == "asked"
 
 

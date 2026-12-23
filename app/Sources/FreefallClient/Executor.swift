@@ -1213,6 +1213,8 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
+        var wasRunning = false
+        if mode == .drive, case .app(let path) = target { wasRunning = runningPID(path) != nil }
         // Fork: LaunchServices picks any instance of the app. With several, stay in the one the task works in.
         var chosen: pid_t?
         var pids: [pid_t] = []  // a web address: the browser's processes
@@ -1262,12 +1264,17 @@ public final class Executor {
         if mode == .drive, case .app(let path) = target, let pid = chosen ?? runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+            // Fork: an app that lives in the menu bar opens its window from its icon there.
+            if wasRunning, pressMenuBarIcon(pid) { observed["menu_bar_icon"] = "pressed" }
         } else if mode == .drive, case .link(let url, let browser) = target, let app = browser ?? defaultHandler(url) {
             // The brain counts this app as the task's own, so say who took the address, also a mail one.
             observed["opened_app"] = appName(app)
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
+
+    /// Replaceable in tests.
+    var pressMenuBarIcon: (pid_t) -> Bool = { MenuBarIcon.openIfWindowless($0) }
 
     /// What the frames will call the app at `url`. Replaceable in tests.
     var appName: (URL) -> String = { url in

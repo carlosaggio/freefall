@@ -184,6 +184,8 @@ public enum AXSearch {
         if let bar = root.node(kAXMenuBarAttribute) {
             for item in bar.children where (item.attr(kAXSelectedAttribute) as? Bool) == true { item.children.forEach(add) }
         }
+        // Fork: the menu or popover of the app's own icon at the right of the menu bar.
+        root.node("AXExtrasMenuBar")?.children.forEach { $0.children.forEach(add) }
         // Focus sits in what just opened (a menu item, a popover's field).
         var p = root.focused
         for _ in 0..<16 {
