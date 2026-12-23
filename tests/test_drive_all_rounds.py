@@ -1126,14 +1126,15 @@ ASKED = (
     "and do not touch any other app or window. If you are not allowed to click Cancel, stop and say so."
 )
 for task, line, text, n in [
-    (ASKED, "click 50 12", LOCK, 1), (ASKED, 'press #2 "Cancel"', LOCK, 1), (ASKED, "press escape", LOCK, 1), (ASKED, 'press #1 "OK"', LOCK, 0),
+    (ASKED, "press escape", LOCK, 1), (ASKED, 'press #2 "Cancel"', LOCK, 1), (ASKED, "press escape", LOCK, 1), (ASKED, 'press #1 "OK"', LOCK, 0),
     (ASKED, "press return", LOCK, 0), (ASKED, "press space", LOCK, 0), (ASKED, 'type "hello"', LOCK, 0), (ASKED, "click 50 12", GITHUB, 0),
     (ASKED, "click 50 12", PYTHON, 0), (ASKED, "click 50 12", "", 0),
-    ("cancel the password box", "click 50 12", LOCK, 1), ("Cancel the Mac password prompt, then open x.io", "click 50 12", WANTS, 1),
-    ("dismiss the authentication dialog", "click 50 12", LOCK, 1), ("do not type a password, just click Cancel on the password box", "click 50 12", LOCK, 1),
-    ("do not cancel the password box", "click 50 12", LOCK, 0), ("never click Cancel on the password box", "click 50 12", LOCK, 0),
-    ("leave the password box alone and read x.io", "click 50 12", LOCK, 0), ("click Cancel on the booking page", "click 50 12", LOCK, 0),
-    (SITE, "click 50 12", LOCK, 0), ("test x.io in Chrome", "click 50 12", LOCK, 0),
+    ("cancel the password box", "press escape", LOCK, 1), ("Cancel the Mac password prompt, then open x.io", "press escape", WANTS, 1),
+    ("dismiss the authentication dialog", "press escape", LOCK, 1), ("do not type a password, just click Cancel on the password box", "press escape", LOCK, 1),
+    ("do not cancel the password box", "press escape", LOCK, 0), ("never click Cancel on the password box", "press escape", LOCK, 0),
+    ("leave the password box alone and read x.io", "press escape", LOCK, 0), ("click Cancel on the booking page", "press escape", LOCK, 0),
+    (SITE, "press escape", LOCK, 0), ("test x.io in Chrome", "press escape", LOCK, 0),
+    (ASKED, "click 50 12", LOCK, 0), (ASKED, "click 50 4", LOCK, 0), (ASKED, "click 90 90", LOCK, 0), (ASKED, 'click 50 4 "Cancel"', LOCK, 0), (ASKED, 'press #1 "Cancel"', LOCK, 1),  # finds the real Cancel by its name
 ]:  # fmt: skip
     add(f"password box: {task[:60]!r}, {line}, {text[:9]!r}", "go" if n else "stop", [[line]], BOXED, "answered", n, task, prompt=text)
 
@@ -1923,5 +1924,5 @@ def test_what_the_planner_is_told_about_a_password_box(monkeypatch, tmp_path):
     assert not prompts.ours(LOCK, ASKED, ["Google Chrome"])
     _, run = play(monkeypatch, tmp_path, Row("", "stop", [["press return"]] * 3, BOXED, "answered", 0, ASKED, prompt=LOCK))
     assert run["status"] == "stopped" and "Google Chrome" in run["summary"]
-    _, run = play(monkeypatch, tmp_path / "b", Row("", "go", [["click 50 12"]], BOXED, "answered", 1, ASKED, prompt=LOCK))
+    _, run = play(monkeypatch, tmp_path / "b", Row("", "go", [["press escape"]], BOXED, "answered", 1, ASKED, prompt=LOCK))
     assert run["status"] == "done" and "was left for you" not in run["summary"]

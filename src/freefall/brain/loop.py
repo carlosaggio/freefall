@@ -1728,7 +1728,7 @@ class Brain:
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
             cancels = prompts.cancels(asked, self.task)
-            may = prompts.cancel_only(cmd, cmd.args.get("label") or (element_name(target_el) if target_el else None)) if cancels else prompts.ours(asked, self.task, self._own_apps())
+            may = prompts.cancel_only(cmd, element_name(target_el or {})) if cancels else prompts.ours(asked, self.task, self._own_apps())
             if may and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
                 asked = prompts.text_of(res.error)

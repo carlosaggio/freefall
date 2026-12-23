@@ -39,10 +39,10 @@ COVERED = (
 COVERS_IT = "the macOS prompt from {who} covers what this task has to press. Answer it, then try again"
 LOOK = "a macOS prompt opened while this line ran, so the rest of it was not sent. Look at the screen first"
 CANCEL_IT = (
-    "this task asks for the macOS password box from {who} to be cancelled: click its Cancel button, by its place in the picture. "
+    "this task asks for the macOS password box from {who} to be cancelled: send `press escape`, not a click by position. "
     "Never press OK on it and never type into it. If it comes back after it was cancelled, stop and say so"
 )
-CANCEL_ONLY = "a macOS password box is only ever cancelled: click its Cancel button or press escape, and send it nothing else"
+CANCEL_ONLY = "a macOS password box is only ever cancelled: press escape, and send it nothing else"
 NOT_NAMED = "this test does not open {app}: the task does not name it. Stay in the app the test runs in"
 
 # The sentences macOS writes, from the start of the text.
@@ -167,12 +167,11 @@ def cancels(text: str, task: str) -> bool:
 
 
 def cancel_only(cmd, label: str | None) -> bool:
-    """May this line go to a password box the task cancels? A click, and not on a control that is named something else."""
+    """May this line go to a password box the task cancels? Escape, or a control read as Cancel. Never a click by
+    position: what lies under it is not known, and OK is beside Cancel."""
     if cmd.verb == "press" and [k.casefold() for k in cmd.args.get("keys") or []] in (["escape"], ["esc"]):
         return True
-    if cmd.verb not in ("click", "el_press"):
-        return False
-    return not label or label.strip().casefold() in ("cancel", "batal", "batalkan")
+    return cmd.verb == "el_press" and (label or "").strip().casefold() in ("cancel", "batal", "batalkan")
 
 
 def ours(text: str, task: str, own: list[str] | tuple = ()) -> bool:
