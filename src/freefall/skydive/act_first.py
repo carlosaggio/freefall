@@ -147,13 +147,13 @@ _VALUE = rf"(?:[\"\u201c]([^\"\u201c\u201d]{{1,200}})[\"\u201d]|(?<!\w)'([^'\n]{
 _ADDRESSED = r"(?:(?<=\bto )|(?<=\bas )|(?<=mail )|(?<=\bke )|(?<=user )|(?<=username )|(?<=login ))[\w.+-]+@(?:[a-z\d-]+\.)+[a-z]{2,}(?![^\s,;.!?)])"
 _PASSWORD = r"\b(?:pass ?(?:word|code)|(?:kata )?sandi)\b"
 _STATE = (
-    r"(?:\w+ed|not|still|now|always|never|hidden|wrong|(?:in)?correct|(?:in)?valid|missing|shown|(?:in)?visible|empty|blank|optional|mandatory"
+    r"(?:\w+ed|\w+ing|new|old|safe|secret|private|public|easy|unique|here|not|still|now|always|never|hidden|wrong|(?:in)?correct|(?:in)?valid|missing|shown|(?:in)?visible|empty|blank|optional|mandatory"
     r"|how|what|where|same|strong|weak|long|short|set|sent|kept|ok(?:ay)?|fine|good|ready|yes|no|field|box|manager"
     r"|belum|sudah|wajib|kosong|salah|benar|diperlukan|tersembunyi)\b"
 )
 # "password: tips and tricks" goes on; "password: X and log in" does not.
 _NEXT = r"(?:and|dan) (?:then|log|sign|press|click|tap|hit|type|enter|submit|open|go|choose|select|use|fill|save|send|masuk|tekan|klik|buka|kirim)\b"
-_ENDS = r"[^\S\n]*(?:$|[\n,;.!?)]|(?:then|lalu)\b|"
+_ENDS = r"[^\S\n]*(?:$|[\n,;.!?()]|(?:then|lalu|so|please)\b|(?<=\s)[-\u2013\u2014]\s|\w+:|"
 _LAST = rf"\s*(?!{_STATE})((?>[\w!@#$%^&*](?:[^\s\",;.!?)]|[.!?)](?=\w))*))(?={_ENDS}"
 _GIVES = re.compile(
     rf"(?<!called )(?<!named )(?<!titled ){_CREDENTIAL}(?:(?: (?:field|box))?\s*(?:is\b|adalah\b|dengan\b|[:=/])?| for (?:the |my )?\w+(?: is\b| ?[:=]))\s*{_VALUE}"
@@ -165,7 +165,7 @@ _GIVES = re.compile(
 )
 # "use X as the password", "type X into the password field": X, whatever it is.
 _AS_PASSWORD = re.compile(
-    rf"\buse\s+(?!(?:it|this|that)\s)([^\s,;](?:(?!\.\s)[^,;\n]){{0,80}}?)\s+as\s+(?:(?:the|my|a|your)\s+)?{_PASSWORD}"
+    rf"\buse\s+(?!(?:it|this|that)\s)([^\s,;](?:(?!\.\s)[^,;\n]){{0,80}}?)\s+as\s+(?:(?:the|my|a|your)\s+)?{_PASSWORD}(?!\s+(?:manager|hint|app|policy|generator|reset)\b)"
     rf"|\b(?:type|enter|put|write|fill|input|ketik|isi|masukkan|and|then|dan|lalu)\s+(?!(?:it|this|that)\s)((?:(?!\b(?:in|into|and|then|ke|di|dan|lalu)\b|{_PASSWORD}|\.\s)[^,;\n]){{1,80}}?)"
     rf"\s+(?:in|into|ke|di)\s+(?:(?:the|my|a|your)\s+)?(?:{_PASSWORD} (?:field|box)|(?:kolom|kotak) {_PASSWORD})",
     re.I,
