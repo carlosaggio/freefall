@@ -2071,23 +2071,25 @@ class Brain:
     async def _unasked_page_text(self, first: bool = False) -> str:
         """Fork: the page text a task needs that no `read page` asked for, or ""."""
         from ..skydive.page_text import MAX_READS
-        from ..skydive.whole_page import MAX_UNASKED
+        from ..skydive.whole_page import MAX_UNASKED, names_other_app
 
         w = self.whole
         if not self._needs_whole() or self.read_page is None or w.cut(self._page) or (first and w.elsewhere):
             return ""
+        if first and names_other_app(self.task, self._page[0], self._page[2]):
+            return ""  # the page of an app the task did not ask about
         if w.unasked >= MAX_UNASKED or self._reads_failed or self._reads >= MAX_READS:
             return ""
         return await self._page_text(asked=False)
 
     async def _hold_for_whole(self, turn: int) -> bool:
-        """Fork: an answer about a page of which only a part was seen does not count, once in a run. The page is read here,
+        """Fork: an answer about a page of which only a part was seen does not count, once in a run, and never after a deed. The page is read here,
         so the next turn has it; a page that turns out to be all on the screen holds nothing."""
         from ..skydive.page_text import MAX_FAILED, MAX_READS
-        from ..skydive.whole_page import HOLD, HOLD_CUT, HOLD_SCROLL
+        from ..skydive.whole_page import HOLD, HOLD_CUT, HOLD_MORE, HOLD_SCROLL
 
         w = self.whole
-        if w.held or not w.answers or turn >= self.cfg.max_turns or not self._needs_whole():
+        if w.held or not w.may_hold or turn >= self.cfg.max_turns or not self._needs_whole():
             return False
         if self._last_mutating_cmd is not None:
             await self._settle()
@@ -2097,7 +2099,8 @@ class Brain:
             if not text and (self._shown_whole or not self._needs_whole()):
                 return False
         w.held, self._read_ready = True, text
-        self.feedback.append((HOLD_CUT if self._read[1].cut else HOLD) if text else HOLD_CUT if cut else HOLD_SCROLL)
+        read = self._read[1] if self._read is not None and (text or cut) else None
+        self.feedback.append(HOLD_SCROLL if read is None else HOLD_MORE if read.more else HOLD_CUT if read.cut else HOLD)
         self._log("whole_page", turn=turn, held=True, text=bool(text))
         self.print("done held: only a part of the page was seen")
         return True
@@ -2127,7 +2130,7 @@ class Brain:
             if asked:
                 self.feedback.append(page_text.failed(got.error))
             return ""
-        self.whole.read(self._page_of(got), got.cut is not None)
+        self.whole.read(self._page_of(got), got.cut is not None, got.more)
         if got.shown:
             self._shown_whole = True
             return ""
@@ -3840,7 +3843,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not (self.whole.needed and self.whole.answers):
+                if p is not None and p >= self.cfg.early_done_threshold and not self.seen.left_out(self.task) and not (self.whole.needed and self.whole.may_hold):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -4000,12 +4003,12 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                from ..skydive.done_check import ASKS_COUNT, only_asks
+                from ..skydive.done_check import ASKS_COUNT, plain_question
 
                 shown, missing, told = await self._local_done(summary)
-                # Fork (carlos/read-page): a reading counts for an answer when nothing else was asked for, the page is still in
-                # front and all of it was read. A number that only another reading showed goes to the check below.
-                read = self._read_here() if only_asks(self.task) else None
+                # Fork (carlos/read-page): a reading counts for an answer when the whole task is one plain question, the page is
+                # still in front and all of it was read. A number that only another reading showed goes to the check below.
+                read = self._read_here() if plain_question(self.task) and not self.whole.more else None
                 read = read if read is not None and read.cut is None and not ASKS_COUNT.search(self.task) else None
                 if shown and self.seen.only_read(summary, self.task, read):
                     shown = False
@@ -4021,7 +4024,7 @@ class Brain:
                         self.feedback.append(NOT_THE_BEST.format(price=best))
                         self._done_summary = None
                         continue
-                    if best is not None and best is not True:
+                    if best is not True and (best is not None or self.whole.needed):
                         shown = False
                 if shown and (acted or read is not None):
                     # Fork (skydive/done_check.py): the answer is on screen in the app's own text; no
@@ -4081,7 +4084,7 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
-        if (result.status in ("done", "unverified") or (result.status == "asked" and "?" not in (result.summary or ""))) and self._needs_whole():
+        if (result.status in ("done", "unverified") or (result.status == "asked" and "?" not in (result.summary or ""))) and (self._needs_whole() or (self.whole.needed and self.whole.more)):
             result.summary = sentences(result.summary, self.whole.note(self._page))  # Fork: the answer says what it is about
         from ..skydive.done_check import nothing_done
 

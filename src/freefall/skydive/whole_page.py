@@ -17,9 +17,11 @@ Seen whole: the text was read and not cut; or the window shows all it has (the c
 was scrolled to where it stops, in steps no taller than the picture. Unknown counts as going on. Without a client that can
 read, only a browser page does.
 
-A task that wants an answer needs the page in front now, as it is after the last change. One that changes something
-("add the cheapest to the cart") needed it to choose: once in the run is enough, and its done is never held (after the deed
-that could only do it twice); what was not looked at is said.
+A done after a press or a typed text is never held: the planner could do it twice. Then the page is one the task needed to
+choose, so once in the run is enough; what was not looked at is said. Two exceptions: opening an app or a page and scrolling are
+no deeds, and a task that is one plain question (`plain_question`) has none, so it needs the page in front as it is now.
+
+A list that goes on ("Next", "Load more", "Page 1 of 5") is never seen whole by one page's text, nor by scrolling.
 
 Pure: no I/O.
 """
@@ -27,9 +29,10 @@ Pure: no I/O.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from ..commands import MUTATING
-from .done_check import _ADDRESS, _DO, _QUOTED_TEXT, _number, only_asks, tokens
+from .done_check import _ADDRESS, _DO, _QUOTED_TEXT, _number, plain_question, tokens
 
 MAX_UNASKED = 3  # texts put into a turn unasked, one run: the way to the page may lead over others
 
@@ -59,13 +62,32 @@ def needs_whole(task: str) -> bool:
 
 def wants_answer(task: str) -> bool:
     """Not "open the latest issue": getting there is all of it."""
-    return only_asks(task, going=True)
+    return plain_question(task, going=True)
 
 
 def leads_elsewhere(task: str) -> bool:
     """It names a page or app to go to first, so what is in front at the start says nothing."""
     text = _QUOTED_TEXT.sub(" x ", task or "")
     return bool(_GOES.search(text) or _SITE.search(task or ""))
+
+
+_IN = re.compile(r"\b(?i:in|on|from|via|using|with|di|dari|dalam|pada|lewat|pakai|em|n[oa]|d[oa]|pel[oa])\s+(?i:the\s+|o\s+|a\s+)?(?i:app\s+|aplikasi\s+)?([A-Z]\w+(?: [A-Z]\w+)*)")
+
+
+def names_other_app(task: str, front: str | None, title: str = "") -> bool:
+    """The task says to look in an app ("in WhatsApp") and that is not the one in front: its page is nobody's question. Any
+    name with a capital counts, for the app may not be installed; not one that the page itself has in its title."""
+    from . import scope
+    from .task_apps import same
+
+    text = _QUOTED_TEXT.sub(" x ", task or "")
+    installed = {n.casefold(): n for n in (*scope.installed_apps(), "WhatsApp", "Mail", "Slack")}
+    said = {installed.get(m[1].casefold(), m[1]) for m in _IN.finditer(text)}
+    for low, name in installed.items():  # "in whatsapp"
+        if re.search(rf"\b(?:in|on|from|via|using|di|dari|lewat|pakai|em|n[oa]|pel[oa])\s+(?:the\s+)?{re.escape(low)}(?!\w)", text.casefold()):
+            said.add(name)
+    said = {n for n in said if not re.search(rf"\b{re.escape(n)}\b", title, re.I)}
+    return bool(said) and not any(same(front, n) or (front or "").casefold().endswith(" " + n.casefold()) for n in said)
 
 
 _LOW = re.compile(
@@ -81,50 +103,113 @@ _MONEY = re.compile(
 )
 
 
-def _prices(line: str) -> list[tuple[str, float, str]]:
-    """(currency, amount, as written) of every price in it."""
-    out = []
-    for m in _MONEY.finditer(line):
-        amount = float(_number(m[2] or m[3])[0])
-        out.append(((m[1] or m[4]).rstrip(".").casefold(), amount, m[0]))
-    return out
+# What says nothing about which thing a price is of.
+_PLAIN = frozenset(
+    ("price prices only now new sale from was each per harga cuma hanya baru dari mulai pre\u00e7o por apenas agora novo "
+     "the and for how much many what which its this that does cost costs tell find are there with berapa yang cari saya com uma qual quanto custa").split()
+)  # fmt: skip
+# Colours that are surely not each other. Any other word may be one of them: a "navy" mug is blue.
+_COLOURS = {
+    w: i
+    for i, ws in enumerate(
+        "blue biru azul|red merah vermelho vermelha|green hijau verde|yellow kuning amarelo amarela|black hitam preto preta|white putih branco branca"
+        "|orange oranye laranja|purple ungu roxo roxa|pink rosa|brown cokelat coklat marrom|grey gray abu cinza".split("|")
+    )
+    for w in ws.split()
+}
+_SAID = re.compile(r'(?:(\w+) )?"((?:[^"\\]|\\.)*)"')
+_FROM = re.compile(r"\b(?:from|starting at|starts at|mulai(?: dari)?|dari|a partir de|desde|up to|hingga|at[e\u00e9])\W*$", re.I)
+_EXTRA = r"(?:shipping|delivery|ongkir|ongkos kirim|frete|save|saved|hemat|economi[sz]e|discount|diskon|desconto)"
+_NO_PRICE = re.compile(rf"\b{_EXTRA}\b(?: \w+)?\W*$", re.I)
+_NO_PRICE_AFTER = re.compile(rf"\W{{0,2}}(?:off\b|de desconto\b|{_EXTRA}\b)", re.I)
+_BARE = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)*(?![\w%]|[.,]\d)")
 
 
 def _names(text: str) -> set[str]:
-    return {w.rstrip("s") for w in re.findall(r"[^\W\d_]{3,}", text.casefold())}
+    return {w if w in _COLOURS else w.rstrip("s") for w in re.findall(r"[^\W\d_]{3,}", text.casefold()) if w not in _PLAIN}
+
+
+@dataclass(frozen=True)
+class _Line:
+    names: frozenset[str]
+    prices: tuple  # (currency, amount, as written) of what is offered at that price
+    vague: tuple  # amounts of which that cannot be told: "from $9", or no currency
+    bare: tuple  # numbers without a currency that are not written like a price: "2", "12"
+    whole: bool  # an item or a table row: its texts belong together
+
+
+def _line(line: str) -> _Line:
+    parts = [(m[1], m[2]) for m in _SAID.finditer(line)]
+    text = " | ".join(t for role, t in parts if role != "button")
+    prices, vague, bare, extra = [], [], [], False
+    for m in _MONEY.finditer(text):
+        p = ((m[1] or m[4]).rstrip(".").casefold(), float(_number(m[2] or m[3])[0]), m[0])
+        if _NO_PRICE.search(text[: m.start()]) or _NO_PRICE_AFTER.match(text[m.end() :]):
+            extra = True
+        elif _FROM.search(text[: m.start()]):
+            vague.append(p[1])
+        else:
+            prices.append(p)
+    names = frozenset(_names(text))
+    if not prices and not vague and not extra:
+        for m in _BARE.finditer(text):
+            (vague if re.search(r"[.,]\d\d", m[0]) else bare).append(float(_number(m[0])[0]))
+    return _Line(names, tuple(prices), tuple(vague), tuple(bare), line.startswith(("| item: ", "| row: ")))
+
+
+def _other_thing(line: _Line, key: set[str], asked: set[str]) -> bool:
+    """This line is surely of something else than what `key` names. Not when in doubt."""
+    lacks, own = key - line.names, line.names - asked
+    hues = {_COLOURS[w] for w in lacks if w in _COLOURS}
+    if lacks and len(hues) and {_COLOURS[w] for w in own if w in _COLOURS} - {_COLOURS[w] for w in key if w in _COLOURS}:
+        return True  # red, and blue was asked for
+    # No word of the thing itself, but a name of its own: the page tells a bowl from a mug.
+    things = {w for w in key if w not in _COLOURS}
+    return line.whole and bool(things) and not things & line.names and bool({w for w in own if w not in _COLOURS})
 
 
 def pick(lines: list[str], task: str, answer: str) -> bool | str | None:
     """Is the price in the answer the lowest (or highest) the page shows for what the task names? None: the task asks for no
-    such price. True: no line with the same of the task's words has a better one. A str: one that has, as the page writes it.
-    False: the lines cannot tell."""
+    such price. True: every better amount on the page is surely of something else. A str: a better one with the same of the
+    task's words, as the page writes it. False: it cannot be told, so the completion check judges."""
     low, high = _LOW.search(task or ""), _HIGH.search(task or "")
     if not low and not high:
         return None
     if low and high:
         return False
-    said = {v for _, means, _, _ in tokens(answer) for v in means}
+    said = {f"{float(v):g}" for _, means, _, _ in tokens(answer) for v in means if re.fullmatch(r"\d+(?:\.\d+)?", v)}
     asked, sign = _names(task), 1 if low else -1
-    found = [(line, asked & _names(line), p) for line in lines for p in _prices(line)]
+    found = [_line(t) for t in lines]
     # The line the answer is about: the one with most of the words of the task and of the answer.
     mine = [
-        (len(k) + len(_names(line) & _names(answer)), k, p)
-        for line, k, p in found
-        if k and f"{p[1]:g}" in {f"{float(v):g}" for v in said if re.fullmatch(r"\d+(?:\.\d+)?", v)}
+        (len(t.names & asked) + len(t.names & _names(answer)), t.names & asked, p)
+        for t in found
+        for p in t.prices
+        if t.names & asked and f"{p[1]:g}" in said
     ]
     if not mine:
         return False
     _, key, best = max(mine, key=lambda m: (m[0], -sign * m[2][1]))
-    if max(len(k) for _, k, _ in found) > len(key):
-        return False  # another line fits the task better
-    # A line with two prices has an old one beside the new: the lower is the one to pay.
-    offers: dict[str, list] = {}
-    for line, k, p in found:
-        if key <= k and p[0] == best[0]:
-            offers.setdefault(line, []).append(p)
-    rivals = [min(ps, key=lambda p: p[1]) for ps in offers.values()]
-    better = [p for p in rivals if sign * p[1] < sign * best[1]]
-    return min(better, key=lambda p: sign * p[1])[2] if better else True
+    better, unsure = [], False
+    for t in found:
+        if len(t.names & asked) > len(key) and (t.prices or t.vague):
+            return False  # another line fits the task better
+        # A line with two prices has an old one beside the new: the lower is the one to pay.
+        p = min(t.prices, key=lambda p: p[1]) if t.prices else None
+        # "Blue mug 5" may be a price; "Page 2 of 2" and "12 reviews" are none.
+        vague = t.vague + (t.bare if t.names & key else ())
+        if key <= t.names:
+            if p and p[0] == best[0]:
+                better += [p] if sign * p[1] < sign * best[1] else []
+            elif p:
+                unsure = True  # US$ and $, Rp and IDR: not compared
+            unsure = unsure or any(sign * v < sign * best[1] for v in vague)
+        elif not _other_thing(t, set(key), asked):
+            unsure = unsure or any(q[0] != best[0] or sign * q[1] < sign * best[1] for q in t.prices)
+            unsure = unsure or any(sign * v < sign * best[1] for v in vague)
+    if better:
+        return min(better, key=lambda p: sign * p[1])[2]
+    return not unsure
 
 
 def same(a: tuple, b: tuple) -> bool:
@@ -140,10 +225,13 @@ class WholePage:
         self.answers = wants_answer(task)
         self.elsewhere = leads_elsewhere(task)
         self.held = False  # a done was held once
+        self.did = False  # something was pressed or typed: more than going somewhere
+        self.more = False  # the list went on behind a page that was read
         self.unasked = 0
         self._changes = 0  # lines that may have changed the page
         self._seen: tuple | None = None  # (page, changes) seen whole
         self._cut: tuple | None = None  # (page, changes) read, but not to its end
+        self._more: tuple | None = None  # (page, changes) whose list goes on elsewhere
         self._at: tuple | None = None  # (page, changes) the scrolling below is about
         self._rows = self._pictures = None
         self._down = self._up = 0
@@ -163,6 +251,7 @@ class WholePage:
             self._down = float("inf")  # over everything in between
         elif cmd.verb in MUTATING and cmd.verb != "copy" and not (keys and keys <= {"pageup", "up", "home", "cmd"}):
             self._changes += 1
+            self.did = self.did or cmd.verb != "open"
 
     def turn(self, page: tuple, rows, pictures: int | None, height: int) -> None:
         """A turn starts. `rows`: the element table, None without one; `pictures`: how often the picture changed so far."""
@@ -179,22 +268,32 @@ class WholePage:
             else:
                 self._still += 1
                 # One scroll that moved nothing may have been over the wrong part of the window.
-                if not self._jumped and (self._moved or self._still > 1):
+                if not self._jumped and (self._moved or self._still > 1) and not self._now(self._more, page):
                     self._seen = (page, self._changes)
         elif up and not down and not moved:
             self._jumped = False  # back at the top
         self._at = (page, self._changes)
 
-    def read(self, page: tuple, cut: bool) -> None:
-        """Its text was read, or (nothing cut) it is known to show all it has."""
+    def read(self, page: tuple, cut: bool, more: bool = False) -> None:
+        """Its text was read, or (nothing cut) it is known to show all it has. `more`: its list goes on elsewhere."""
+        at = (page, self._changes)
+        if more:
+            self._more, self.more = at, True
+        elif not cut and self._more is not None and self._now(self._more, page):
+            self._more, self.more = None, False  # it was still loading
         if cut:
-            self._cut = (page, self._changes)
+            self._cut = at
         else:
-            self._seen = (page, self._changes)
+            self._seen, self._cut = at, None
 
     # -------------------------------------------------------------- what follows
     def _now(self, at: tuple | None, page: tuple) -> bool:
-        return at is not None and (not self.answers or (at[1] == self._changes and same(at[0], page)))
+        return at is not None and (not self.may_hold or (at[1] == self._changes and same(at[0], page)))
+
+    @property
+    def may_hold(self) -> bool:
+        """A done can be sent back: nothing was done that could then be done twice."""
+        return self.answers or not self.did
 
     def unseen(self, page: tuple) -> bool:
         """The task needs a page of which a part may still be unseen."""
@@ -205,6 +304,8 @@ class WholePage:
 
     def note(self, page: tuple) -> str:
         """What an answer has to say, "" when nothing."""
+        if self.needed and self.more:
+            return PART_MORE
         if not self.unseen(page):
             return ""
         return PART_READ if self.cut(page) else PART_SEEN
@@ -212,15 +313,21 @@ class WholePage:
 
 PART_SEEN = "Only the part of the page that was on the screen was looked at; it may go on further down."
 PART_READ = "The page was longer than one reading holds; what comes after that was not looked at."
+PART_MORE = "The list goes on over more pages or loads more; it was not checked that all of it was looked at."
+AGAIN = "Do not repeat anything already done."
 NOT_THE_BEST = (
     "You wrote done, but the page also shows {price} for something with the same words. The page text is here again: check every "
-    "line that fits the task, then write done with the right one"
+    "line that fits the task, then write done with the right one. " + AGAIN
 )
 HOLD = (
     "You gave an answer, but the task needs the whole page and you had seen only a part of it, so it did not count yet. The text of the "
-    "whole page is here now: check your answer against it, then write done with the right one"
+    "whole page is here now: check your answer against it, then write done with the right one. " + AGAIN
 )
-_STEPS = "Scroll down in steps no taller than the screenshot until nothing moves any more, then write done"
+_STEPS = "Scroll down in steps no taller than the screenshot until nothing moves any more, then write done. " + AGAIN
+HOLD_MORE = (
+    "You gave an answer, but the task needs the whole list and it goes on after this page (Next, Load more, or it is still loading). "
+    "Look at the rest of it, then write done. " + AGAIN
+)
 HOLD_CUT = (
     "You gave an answer, but the task needs the whole page and its text was cut: what comes after it is still unseen. "
     + _STEPS

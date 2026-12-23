@@ -217,6 +217,7 @@ import Testing
         func a(_ s: String) -> String? { AXPage.address(s, digest: { _ in "1a2b3c4d" }) }
         #expect(a("https://me:pw@x.io:8443/a%20b?token=abc#top") == "https://x.io:8443/a%20b?~1a2b3c4d")
         #expect(a("https://x.io/#/orders?token=abc") == "https://x.io/#/orders")
+        #expect(a("https://x.io/shop;jsessionid=s3cret/a;b?x=1") == "https://x.io/shop/a;b?~1a2b3c4d")
         #expect(a("file:///tmp/a.html") == "file:///tmp/a.html")
         #expect(a("chrome://settings") == nil && a("about:blank") == nil)
     }

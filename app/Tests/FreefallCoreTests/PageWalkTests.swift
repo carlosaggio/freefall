@@ -86,6 +86,20 @@ private func group(_ c: [N]) -> N { N("AXGroup", c) }
         #expect(read(N("AXWebArea", cards)).lines == ["item: '$5' | heading 'Red'", "item: '$6' | heading 'Blue'"])
     }
 
+    /// Reviewed 24 Dec 2026: Red got $6 instead of $5. The first name's own price stood above it, out of the group.
+    @Test func withoutACertainStartNothingIsPutTogether() {
+        let names = [("Red", "$6"), ("Blue", "$7"), ("Green", "$8")]
+        let flat = names.flatMap { [N("AXHeading", value: "2", [t($0)]), group([t($1)])] } + [group([t("Contact")])]
+        func items(_ c: [N]) -> Int { read(N("AXWebArea", c)).lines.filter { $0.hasPrefix("item") && $0.contains("Red") }.count }
+        for before in [group([t("$5")]), N("AXList", [group([t("$5")])]), N("AXRow", [t("$5")]), N("AXHeading", value: "1", [t("$5")]),
+                       N("AXHeading", value: "2", [t("Grey")]), N("AXImage", label: "$5")] {
+            #expect(items([before] + flat) == 0 && items([before, group(flat)]) == 0)
+        }
+        #expect(items([N("AXHeading", value: "1", [t("Shop")]), group(flat)]) == 1 && items(flat) == 1)
+        let cards = names.map { group([N("AXHeading", value: "2", [t($0)]), group([t($1)])]) }
+        #expect(items([group([t("$5")])] + cards) == 0 && items([group([t("$5")]), group(cards)]) == 0 && items([group([t("Mugs")])] + cards) == 1)
+    }
+
     @Test func anArticleKeepsItsHeadings() {
         let long = String(repeating: "word ", count: 60).trimmingCharacters(in: .whitespaces)
         let page = N("AXWebArea", ["One", "Two"].map { group([N("AXHeading", [t($0)]), group([t(long)]), group([t(long)])]) })
@@ -179,6 +193,10 @@ private func group(_ c: [N]) -> N { N("AXGroup", c) }
         #expect(said("See https://ana:pw@shop.io/a?token=s3cret.") == "'See https://shop.io/a?~abcd1234.'")
         #expect(said("go shop.io/a?token=s3cret now") == "'go shop.io/a?~abcd1234 now'")
         #expect(!said("postgres://ana:pw@db.io/x").contains("pw") && !said("ana:pw@shop.io").contains("pw"))
+        for host in ["localhost", "db", "10.0.0.4:5432/x", "shop.io/a"] { #expect(!said("root:s3cret@\(host)").contains("s3cret")) }
+        #expect(said("https://x.io/a;jsessionid=s3cret?b=1") == "'https://x.io/a?~abcd1234'" && said("https://x.io/a;jsessionid=s3cret") == "'https://x.io/a'")
+        for raw in ["x.io/a;jsessionid=s3cret", "/a;jsessionid=s3cret?b=1", "/a;JSESSIONID=s3cret/b", "localhost:8080/a;jsessionid=s3cret"] { #expect(!said(raw).contains("s3cret")) }
+        #expect(said("Mug; size = 3; red") == "'Mug; size = 3; red'")
         #expect(said("Is it 45? ana@shop.io") == "'Is it 45? ana@shop.io'")
         #expect(read(N("AXTextField", value: "https://x.io/?k=1")).lines == ["field =https://x.io/?~abcd1234"])
     }
