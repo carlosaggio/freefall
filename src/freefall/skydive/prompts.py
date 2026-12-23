@@ -9,7 +9,7 @@ Don't Allow, only when it belongs to the job:
   excludes something ("Do nothing in Zoom"). In doubt the prompt is left. Or the task asks for a macOS, Mac, system or
   permission prompt to be answered, whoever raised it;
 - a keychain prompt is never answered;
-- a password box is never answered either, but a task that says to cancel one may click its Cancel (`cancels`).
+- a password box is never answered either: it may only be cancelled, and the planner decides when (`password_box`).
 
 Whose it is, the Mac app reads right before a line would answer it (capability `prompts.checked`) and refuses with
 `system_prompt: <its text>`; when it is the job's and the planner has seen it, the line goes out again with that
