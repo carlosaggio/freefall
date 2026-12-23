@@ -2341,7 +2341,9 @@ class Brain:
         else:
             told = prompts.COVERED if covers else prompts.CANCEL_ONLY if box and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
         self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
-        if self._prompt_tries >= prompts.MAX_TRIES:
+        if code == prompts.GONE:  # somebody answered it: nothing waits, and it was not left
+            self.prompts_left.pop(prompts.who(text), None)
+        elif self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
 
     def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:

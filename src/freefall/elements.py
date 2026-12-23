@@ -28,6 +28,7 @@ MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this m
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
+MAX_PROMPT_TEXT = 300  # fork: a macOS prompt, as the Mac app cuts it: where a password is asked for can come late
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
 # sheet or alert around it. The safety gate reads all three.
@@ -66,7 +67,7 @@ def _printable_chars(text: str) -> Iterator[str]:
             yield " "
 
 
-def _clean_text(v: Any) -> str | None:
+def _clean_text(v: Any, limit: int = MAX_TEXT) -> str | None:
     """One line of printable text, capped; None when empty or not a string.
     Format characters (zero-width space and joiners, soft hyphen, direction
     marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
@@ -77,7 +78,7 @@ def _clean_text(v: Any) -> str | None:
     # its spaces collapsed before applying the length cap.
     if not v.isprintable():
         v = "".join(_printable_chars(v))
-    return " ".join(v.split())[:MAX_TEXT] or None
+    return " ".join(v.split())[:limit] or None
 
 
 def _int(v: Any) -> int | None:
@@ -238,7 +239,7 @@ class ElementStore:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
         the table it names still holds for a newer frame."""
         shown = data.get("prompts")
-        self.prompts = [_clean_text(t) or "" for t in shown[:8]] if isinstance(shown, list) else []
+        self.prompts = [_clean_text(t, MAX_PROMPT_TEXT) or "" for t in shown[:8]] if isinstance(shown, list) else []
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
             if (

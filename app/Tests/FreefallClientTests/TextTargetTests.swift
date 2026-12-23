@@ -337,16 +337,18 @@ import Testing
         now = .stays
         #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_stays: " + text)
         #expect(asked == [text, text, text] && poster.log.isEmpty)
-        now = .noButton  // then the key, but never into the app behind the box
+        now = .noButton(7)  // then the key, but never into the app behind the box
         let box = e.promptAt
         e.promptAt = { _, _, _ in nil }
         #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_stays: " + text && poster.log.isEmpty)
         e.promptAt = box
         #expect(e.execute(.press(keys: ["escape"]), mapping: map).ok && !poster.log.isEmpty)
+        e.promptCloses = { $0 != 7 }
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "prompt_stays: " + text)
         e.allowedPrompt = nil
-        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "system_prompt: " + text && asked.count == 5)
-        #expect(SystemPrompt.refuses(title: "", label: "Don\u{2019}t Allow") && SystemPrompt.refuses(title: "Cancel", label: ""))
-        #expect(!SystemPrompt.refuses(title: "OK", label: "Allow Access") && !SystemPrompt.same("", ""))
+        #expect(e.execute(.press(keys: ["escape"]), mapping: map).error == "system_prompt: " + text && asked.count == 6 && e.refusePrompt != nil)
+        #expect(SystemPrompt.refuses(title: "", label: "Don\u{2019}t Allow", secret: true) && SystemPrompt.refuses(title: "Cancel", label: "", secret: false))
+        #expect(!SystemPrompt.refuses(title: "OK", label: "Allow Access", secret: true) && !SystemPrompt.refuses(title: "Don\u{2019}t Allow", label: "", secret: false) && !SystemPrompt.same("", ""))
         let long = String(repeating: "word ", count: 60)
         #expect(SystemPrompt.same(long, String(long.prefix(200))) && !SystemPrompt.same(long, String(long.prefix(50))))
     }

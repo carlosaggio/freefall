@@ -1925,7 +1925,9 @@ def test_a_password_box_is_reported_cancelled_or_left(monkeypatch, tmp_path):
     def ran(task, *lines, prompt=LOCK, kind="go", sent=1):
         nonlocal n
         n += 1
-        return play(monkeypatch, tmp_path / str(n), Row("", kind, list(lines), BOXED, "answered", sent, task, prompt=prompt))[1]
+        got, run = play(monkeypatch, tmp_path / str(n), Row("", kind, list(lines), BOXED, "answered", sent, task, prompt=prompt))
+        assert got == sent, (task, lines, prompt, got, run["summary"], run["error"])
+        return run
 
     run = ran(ASKED, ["press escape"])
     assert run["status"] == "done" and "password box from \"Google Chrome\" was cancelled" in run["summary"] and "left for you" not in run["summary"]
@@ -1943,6 +1945,14 @@ def test_a_password_box_is_reported_cancelled_or_left(monkeypatch, tmp_path):
         ran("install Zoom", ["press return"], prompt=text, kind="stop", sent=0)
         ran("install Zoom", ['press #1 "OK"'], prompt=text, kind="stop", sent=0)
     assert not prompts.password_box('"1Password" would like to send you notifications.')
+    # Permission prompts that talk about passwords. macOS remembers a Don't Allow: a stranger's is left alone, the task's own is answered.
+    for text in (
+        '"Terminal" would like to administer your computer. Administration can include modifying passwords, networking, and system settings.',
+        "\u201cTerminal\u201d ingin mengakses kata sandi dan sandi Anda.", 'Allow "Terminal" to use Touch ID and your passcode?',
+    ):  # fmt: skip
+        assert not prompts.password_box(text)
+        ran("read x.io", *[["press escape"]] * 3, prompt=text, kind="stop", sent=0)
+    ran("open Terminal and set it up", ["press return"], prompt='"Terminal" would like to administer your computer. Administration can include modifying passwords.', sent=1)
     for code in ("prompt_gone", "prompt_stays"):
         _, run = play(monkeypatch, tmp_path / code, Row("", "stop", [["press escape"]], BOXED, "answered", 0, ASKED, prompt=LOCK, errors={"press escape": f"{code}: {LOCK}"}))
         assert "was cancelled" not in (run["summary"] or run["error"] or ""), run
