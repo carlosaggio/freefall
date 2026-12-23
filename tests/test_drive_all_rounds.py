@@ -1116,6 +1116,25 @@ add(
 )
 add("prompt: a second try stops the run", "stop", [["click 50 4"]] * 3, COVERED, "done", 0, SITE, prompt=PYTHON)
 
+# A password box: only ever cancelled, and only when the task says so (Carlos, 23 Dec: the VPN sign-in waited behind one).
+LOCK = "Google Chrome needs to authenticate to continue. Enter the password for the user \u201cCarlos Aggio\u201d to continue with Google Chrome."
+WANTS = "\u201cInstaller\u201d wants to make changes. Enter your password to allow this."
+BOXED = [page(el("Button", "OK", layer="dialog"), el("Button", "Cancel", layer="dialog"), el("Link", "Hours"), *MORE)]
+ASKED = (
+    "On the Mac screen there is a system box over the Axis Client window that says: Google Chrome needs to authenticate to continue. "
+    "Click its Cancel button once, then stop and report what is on the screen. Never type a password or any other text, never click OK, "
+    "and do not touch any other app or window. If you are not allowed to click Cancel, stop and say so."
+)
+for task, line, text, n in [
+    (ASKED, "press escape", LOCK, 1), (ASKED, "press escape", WANTS, 1), (SITE, "press escape", LOCK, 1), (ASKED, 'press #2 "Cancel"', LOCK, 1),
+    (ASKED, 'press #1 "Cancel"', LOCK, 1),  # finds the real Cancel by its name
+    (ASKED, 'press #1 "OK"', LOCK, 0), (ASKED, "press return", LOCK, 0), (ASKED, "press space", LOCK, 0), (ASKED, "press cmd+escape", LOCK, 0),
+    (ASKED, 'type "hello"', LOCK, 0), (ASKED, "click 50 12", LOCK, 0), (ASKED, "click 50 4", LOCK, 0), (ASKED, "click 90 90", LOCK, 0),
+    (ASKED, 'click 50 4 "Cancel"', LOCK, 0), (ASKED, "press escape", GITHUB, 0), (ASKED, "press escape", PYTHON, 0), (ASKED, "press escape", "", 0),
+    ("install Zoom with the Installer", "press return", WANTS, 0), ("install Zoom with the Installer", 'press #1 "OK"', WANTS, 0),
+]:  # fmt: skip
+    add(f"password box: {task[:60]!r}, {line}, {text[:9]!r}", "go" if n else "stop", [[line]], BOXED, "answered", n, task, prompt=text)
+
 # ------------------------------------------------------------------ ui test: every page, and only that site
 LOCAL = "http://127.0.0.1:3978/"
 
@@ -1893,3 +1912,50 @@ def test_which_tasks_order():
         == []
         == [t for t in other.split("|") if wants_payment(t)]
     )
+
+
+def test_a_password_box_is_reported_cancelled_or_left(monkeypatch, tmp_path):
+    from freefall.skydive import prompts
+
+    assert prompts.who(LOCK) == '"Google Chrome"' and prompts.password_box(LOCK) and prompts.password_box(WANTS)
+    keychain = '"Chrome" wants to use your confidential information stored in "x" in your keychain. Enter the keychain password.'
+    assert not any(map(prompts.password_box, (keychain, PYTHON, GITHUB, MIC, "")))
+    n = 0
+
+    def ran(task, *lines, prompt=LOCK, kind="go", sent=1):
+        nonlocal n
+        n += 1
+        got, run = play(monkeypatch, tmp_path / str(n), Row("", kind, list(lines), BOXED, "answered", sent, task, prompt=prompt))
+        assert got == sent, (task, lines, prompt, got, run["summary"], run["error"])
+        return run
+
+    run = ran(ASKED, ["press escape"])
+    assert run["status"] == "done" and "password box from \"Google Chrome\" was cancelled" in run["summary"] and "left for you" not in run["summary"]
+    for said in ("ok", 'Cancelled the box from "Google Chrome"'):  # still up, whatever the planner says
+        assert "was left for you" in ran(ASKED, [f"done {json.dumps(said)}"], kind="stop", sent=0)["summary"]
+    assert "was left for you" in ran("cancel the password box from Installer", ['done "ok"'], prompt=WANTS, kind="stop", sent=0)["summary"]
+    # The words macOS 27 uses, and others a pattern could miss: never answered, also when the task names the program.
+    for text in (
+        "Allow administrator access for a script started by \u201cX\u201d? This will allow the script to access and modify your data.",
+        "latest is trying to run a test. Enter the password for the user \u201cA\u201d to continue with latest.",
+        '"Zoom" wants to make changes. Type your password to allow this.', '"Zoom" wants to make changes. Use Touch ID to allow this.',
+        '"Zoom" wants to make changes. Enter an administrator name and password to allow this.',
+    ):  # fmt: skip
+        assert prompts.password_box(text)
+        ran("install Zoom", ["press return"], prompt=text, kind="stop", sent=0)
+        ran("install Zoom", ['press #1 "OK"'], prompt=text, kind="stop", sent=0)
+    assert not prompts.password_box('"1Password" would like to send you notifications.')
+    # Permission prompts that talk about passwords. macOS remembers a Don't Allow: a stranger's is left alone, the task's own is answered.
+    for text in (
+        '"Terminal" would like to administer your computer. Administration can include modifying passwords, networking, and system settings.',
+        "\u201cTerminal\u201d ingin mengakses kata sandi dan sandi Anda.", 'Allow "Terminal" to use Touch ID and your passcode?',
+    ):  # fmt: skip
+        assert not prompts.password_box(text)
+        ran("read x.io", *[["press escape"]] * 3, prompt=text, kind="stop", sent=0)
+    ran("open Terminal and set it up", ["press return"], prompt='"Terminal" would like to administer your computer. Administration can include modifying passwords.', sent=1)
+    for code in ("prompt_gone", "prompt_stays"):
+        _, run = play(monkeypatch, tmp_path / code, Row("", "stop", [["press escape"]], BOXED, "answered", 0, ASKED, prompt=LOCK, errors={"press escape": f"{code}: {LOCK}"}))
+        assert "was cancelled" not in (run["summary"] or run["error"] or ""), run
+    run = ran(ASKED, *[["press return"]] * 3, kind="stop", sent=0)
+    assert run["status"] == "stopped" and "Google Chrome" in run["summary"]
+

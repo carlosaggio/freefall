@@ -654,6 +654,7 @@ class Brain:
         self.prompts_left: dict[str, None] = {}  # Fork: who asks in the macOS prompts that are not this task's
         self._prompt_tries = 0
         self._forwarded: set[str] = set()
+        self.boxes_cancelled: dict[str, None] = {}  # who asked in the password boxes this run cancelled
         self._prompts_seen: list[str] = []  # the texts of the macOS prompts on the screen when this turn was planned
         self._askers: set[str] = set()  # the programs whose prompts were on the screen in this run
         from ..skydive.done_check import Seen
@@ -1684,6 +1685,11 @@ class Brain:
             self.apps.acting(cmd, target_el, self.clock.now())
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        # Escape with a password box up is for the box the planner has seen: named at once, or it would go to the app behind when
+        # that has the keyboard.
+        aimed = next((t for t in getattr(self.elements, "prompts", None) or [] if prompts.password_box(t) and " ".join(t.split())[:100] in self._prompts_seen), None)
+        if aimed is not None and not self.cfg.dry_run and prompts.cancel_only(cmd, None):
+            cmd = replace(cmd, args={**cmd.args, "prompt": aimed})
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
@@ -1725,10 +1731,16 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        if res.error is None and cmd.args.get("prompt"):
+            self._box_cancelled(cmd.args["prompt"])
         if (asked := prompts.text_of(res.error)) is not None:
             # Only a prompt the planner has seen: a Return meant for the page never answers the one that came up since.
-            if prompts.ours(asked, self.task, self._own_apps()) and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
+            box = prompts.password_box(asked)
+            may = prompts.cancel_only(cmd, element_name(target_el or {})) if box else prompts.ours(asked, self.task, self._own_apps())
+            if may and res.error.startswith(prompts.CODE) and " ".join(asked.split())[:100] in self._prompts_seen:
                 res = await self.executor.execute(replace(cmd, args={**cmd.args, "prompt": asked}), frame)
+                if box and res.error is None and not self.cfg.dry_run:
+                    self._box_cancelled(asked)
                 asked = prompts.text_of(res.error)
             if asked is not None:
                 await self._at_a_prompt(cmd, timing, frame, asked, res.error.partition(":")[0])
@@ -2273,13 +2285,20 @@ class Brain:
         """The apps this job works in."""
         return list(self.apps.names) if self.apps is not None else [self._front_at_plan or ""]
 
+    def _box_cancelled(self, text: str) -> None:
+        from ..skydive.prompts import who
+
+        self.boxes_cancelled[who(text)] = None
+        self.prompts_left.pop(who(text), None)
+
     def _strange_prompts(self) -> list[str]:
-        """Fork: the macOS prompts on the screen now that this task may not answer (skydive/prompts.py)."""
+        """Fork: who asks in the macOS prompts on the screen now that this task may not answer (skydive/prompts.py). A password
+        box is always one: it may be cancelled, never answered."""
         from ..skydive import prompts
 
         shown = getattr(self.elements, "prompts", None) or []
         self._askers.update(filter(None, map(prompts.asker, shown)))
-        out = [prompts.who(t) for t in shown if not prompts.ours(t, self.task or "", self._own_apps())]
+        out = [prompts.who(t) for t in shown if prompts.password_box(t) or not prompts.ours(t, self.task or "", self._own_apps())]
         self.prompts_left.update(dict.fromkeys(out))
         return out
 
@@ -2307,7 +2326,8 @@ class Brain:
         It did not; the planner works around it, and a second try in a row stops the run."""
         from ..skydive import prompts
 
-        mine, covers = prompts.ours(text, self.task, self._own_apps()), code == prompts.COVERS
+        box, covers = prompts.password_box(text), code == prompts.COVERS
+        mine = box or prompts.ours(text, self.task, self._own_apps())
         self._prompt_tries += 1
         if not mine:
             self.prompts_left[prompts.who(text)] = None
@@ -2316,9 +2336,14 @@ class Brain:
         elif (fresh := await self.ring.wait_for(lambda f: f.seq > frame.seq, 2.0)) is not None and self.elements is not None:
             # The job's own: the next turn has to see it.
             await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.8)
-        told = prompts.COVERED if covers else prompts.LOOK if mine else prompts.TOLD
+        if code in (prompts.GONE, prompts.STAYS):
+            told = prompts.IS_GONE if code == prompts.GONE else prompts.IT_STAYS
+        else:
+            told = prompts.COVERED if covers else prompts.CANCEL_ONLY if box and code == prompts.CODE else prompts.LOOK if mine else prompts.TOLD
         self._look_again(cmd, timing, told.format(who=prompts.who(text)), "macOS prompt")
-        if self._prompt_tries >= prompts.MAX_TRIES:
+        if code == prompts.GONE:  # somebody answered it: nothing waits, and it was not left
+            self.prompts_left.pop(prompts.who(text), None)
+        elif self._prompt_tries >= prompts.MAX_TRIES:
             self.killswitch.trigger((prompts.COVERS_IT if covers else prompts.WAITING).format(who=prompts.who(text)))
 
     def _look_again(self, cmd: Command, timing: ActionTiming, told: str, why: str) -> None:
@@ -2746,10 +2771,14 @@ class Brain:
 
             context += "\n" + note(frame.meta)
         self._prompts_seen = [" ".join(t.split())[:100] for t in getattr(self.elements, "prompts", None) or []]
-        if strange := self._strange_prompts():
-            from ..skydive.prompts import TOLD
+        if strange := dict.fromkeys(self._strange_prompts()):
+            from ..skydive.prompts import BOX_TOLD, TOLD, password_box, who
 
-            context += "\n" + TOLD.format(who=" and ".join(dict.fromkeys(strange))) + "."
+            boxes = dict.fromkeys(who(t) for t in self.elements.prompts if password_box(t))
+            if others := [n for n in strange if n not in boxes]:
+                context += "\n" + TOLD.format(who=" and ".join(others)) + "."
+            for n in boxes:
+                context += "\n" + BOX_TOLD.format(who=n) + "."
         if self.ui_test is not None:
             page = getattr(table, "page", None) or {}
             self.ui_test.checklist.see(page.get("url"), page.get("title"))
@@ -3406,11 +3435,16 @@ class Brain:
                 else:
                     result = await self._run(task)
                 self._strange_prompts()
-                if left := [n for n in self.prompts_left if n not in (result.summary or "")]:
-                    from ..skydive.prompts import LEFT
+                from ..skydive.prompts import CANCELLED, LEFT, password_box, who
 
-                    where = "error" if result.error and not result.summary else "summary"
-                    setattr(result, where, sentences(getattr(result, where), *(LEFT.format(who=n) for n in left)))
+                where = "error" if result.error and not result.summary else "summary"
+                # What is still up is reported whatever the planner says about it, and never as cancelled.
+                up = {who(t) for t in getattr(self.elements, "prompts", None) or [] if password_box(t)}
+                said = result.summary or ""
+                done = [CANCELLED.format(who=n) for n in self.boxes_cancelled if n not in up]
+                left = [LEFT.format(who=n) for n in self.prompts_left if n in up or n not in said]
+                if done or left:
+                    setattr(result, where, sentences(getattr(result, where), *done, *left))
                 note = result.summary or result.error or ""
                 if result.status == "unverified" and result.summary and result.error:
                     note = f"{result.summary} (not verified: {result.error})"
